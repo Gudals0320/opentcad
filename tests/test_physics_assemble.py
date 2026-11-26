@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from _equiv import assert_same, devices_1d, devices_1d_two_regions, devices_2d, snapshot
 
-from opentcad.engine import load_devsim, set_precision
+from opentcad.engine import set_precision
 from opentcad.physics import assemble, continuity
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, InterfaceSpec, PhysicsError, RegionSpec
 
@@ -25,16 +25,6 @@ BASE_MODELS = ("poisson", "continuity", "srh", "mobility.constant")
 
 TOLERANCE = 1e-6
 FLOOR_FACTOR = 1e6
-
-
-@pytest.fixture
-def ds():
-    """시작과 끝에 reset. 끝에서는 정밀도 파라미터도 먼저 꺼 같은 프로세스의 뒤 시험이 double로 돈다."""
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 @pytest.fixture

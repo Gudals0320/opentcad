@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from s2_harness import devsim_src, read_payload, read_side
+from _devsim_src import devsim_src
+from s2_harness import read_payload, read_side
 
 RUN_EXAMPLE = Path(__file__).resolve().parent / "run_example.py"
 
@@ -44,7 +45,9 @@ def _run_pair(example: str, tag: str, workdir: Path, src: Path | None, extra: li
         if src is not None:
             cmd += ["--src", str(src)]
         with log.open("wb") as handle:
-            procs[backend] = (subprocess.Popen(cmd, cwd=workdir, env=env, stdout=handle, stderr=subprocess.STDOUT), log)
+            procs[backend] = (subprocess.Popen(
+                cmd, cwd=workdir, env=env, stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT
+            ), log)
     deadline = time.monotonic() + TIMEOUTS[example]
     failures: list[str] = []
     for backend, (proc, log) in procs.items():

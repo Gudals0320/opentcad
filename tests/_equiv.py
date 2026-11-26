@@ -198,3 +198,8 @@ def assert_same(a: dict[str, object], b: dict[str, object]) -> None:
         lines += [f"  N에만 있음: {k}" for k in only_b]
         lines += [f"  값이 다름: {k}: {d}" for k, d in different.items()]
         raise AssertionError("\n".join(lines))
+
+
+def assert_same_devices(ds: ModuleType, o: str = "o", n: str = "n") -> None:
+    """소자 o와 n의 스냅샷이 비트 단위로 같다(`assert_same(snapshot(ds, o), snapshot(ds, n))`)."""
+    assert_same(snapshot(ds, o), snapshot(ds, n))

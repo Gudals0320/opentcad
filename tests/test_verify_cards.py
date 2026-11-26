@@ -379,5 +379,7 @@ def test_not_applicable_cards_are_null_with_reason_and_two_cards_are_judged(no_s
 
 def test_verify_import_does_not_load_devsim():
     code = "import sys, opentcad.verify; assert 'devsim' not in sys.modules"
-    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL
+    )
     assert done.returncode == 0, done.stderr

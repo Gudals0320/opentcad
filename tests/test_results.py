@@ -357,5 +357,7 @@ def test_writer_rejects_bad_input(tmp_path):
 
 def test_results_import_does_not_load_devsim():
     code = "import sys, opentcad.results; assert 'devsim' not in sys.modules, 'devsim loaded'"
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL
+    )
     assert done.returncode == 0, done.stderr

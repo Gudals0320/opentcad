@@ -19,7 +19,7 @@ def test_refsolver_imports_only_numpy_scipy():
         "and k != 'opentcad' and not k.startswith('opentcad.refsolver')]\n"
         "assert not bad, f'refsolver가 다른 opentcad 모듈을 불러왔다: {bad}'\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
 
 
 def test_data_layers_do_not_import_devsim():
@@ -34,7 +34,7 @@ def test_data_layers_do_not_import_devsim():
         "opentcad.units\n"
         "assert 'devsim' not in sys.modules, '데이터 레이어가 devsim을 불러왔다'\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
 
 
 def test_opentcad_never_imports_python_packages():
@@ -51,4 +51,4 @@ def test_opentcad_never_imports_python_packages():
         "bad = sorted(k for k in sys.modules if k.startswith('devsim.python_packages'))\n"
         "assert not bad, f'opentcad가 devsim.python_packages를 불러왔다: {bad}'\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)

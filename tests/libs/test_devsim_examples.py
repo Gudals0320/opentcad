@@ -7,7 +7,7 @@ density gradient와 3D MOSFET 예제는 이 저장소에 없고 별도 저장소
   - devsim/devsim_3dmos (커밋 405b058): ieee/mos90.py 등, Cubit 메쉬(msh 2.2)와 pandas 필요
 필요한 곳: 2단계(원본 예제와 상대 1e-6 일치), 3단계(2D MOS), 5단계(Gmsh 3D), 6단계(density gradient, 3D MOSFET).
 
-저장소를 저장소 밖 임시 폴더에 받는다(git, 네트워크 필요). 이미 받은 폴더가 있으면
+저장소를 저장소 밖 임시 폴더에 받는다(git, 네트워크 필요. tests/_devsim_src.py). 이미 받은 폴더가 있으면
 OPENTCAD_DEVSIM_SRC, OPENTCAD_DEVSIM_DG_SRC 환경 변수로 알려 준다. 받을 수 없으면 건너뛴다.
 예제는 tmp 폴더에 복사해서 돌린다(원본 폴더에 결과 파일을 남기지 않는다).
 """
@@ -18,17 +18,12 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
+import _devsim_src
 import pytest
 
 pytestmark = pytest.mark.slow
-
-DEVSIM_REPO = "https://github.com/devsim/devsim.git"
-DEVSIM_TAG = "v2.12.0rc2"
-DG_REPO = "https://github.com/devsim/devsim_density_gradient.git"
-DG_COMMIT = "58bc1bb471826cba97e8102adb2d3e5350bfabd3"
 
 EXAMPLES = {
     # 이름: (저장소 안 폴더, 스크립트, 실행 뒤 생겨야 할 파일)
@@ -40,47 +35,26 @@ EXAMPLES = {
 }
 
 
-def _git(*args: str, cwd: Path | None = None) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=600)
-
-
-def _checkout(env_var: str, folder: str, fetch) -> Path:
-    given = os.environ.get(env_var)
-    if given:
-        return Path(given)
-    dst = Path(tempfile.gettempdir()) / folder
-    if not (dst / ".git").exists():
-        shutil.rmtree(dst, ignore_errors=True)
-        try:
-            fetch(dst)
-        except (OSError, subprocess.SubprocessError) as e:
-            shutil.rmtree(dst, ignore_errors=True)
-            pytest.skip(f"저장소를 받을 수 없다: {e}")
-    return dst
-
-
 @pytest.fixture(scope="module")
 def devsim_src() -> Path:
-    def fetch(dst: Path) -> None:
-        _git("clone", "--depth", "1", "--branch", DEVSIM_TAG, DEVSIM_REPO, str(dst))
-
-    return _checkout("OPENTCAD_DEVSIM_SRC", f"opentcad-devsim-{DEVSIM_TAG}", fetch)
+    src = _devsim_src.devsim_src()
+    if src is None:
+        pytest.skip("저장소를 받을 수 없다: DEVSIM v2.12.0rc2(OPENTCAD_DEVSIM_SRC)")
+    return src
 
 
 @pytest.fixture(scope="module")
 def dg_src() -> Path:
-    def fetch(dst: Path) -> None:
-        dst.mkdir(parents=True)
-        _git("init", "-q", cwd=dst)
-        _git("fetch", "--depth", "1", DG_REPO, DG_COMMIT, cwd=dst)
-        _git("checkout", "-q", "FETCH_HEAD", cwd=dst)
-
-    return _checkout("OPENTCAD_DEVSIM_DG_SRC", f"opentcad-devsim-dg-{DG_COMMIT[:7]}", fetch)
+    src = _devsim_src.dg_src()
+    if src is None:
+        pytest.skip("저장소를 받을 수 없다: density gradient(OPENTCAD_DEVSIM_DG_SRC)")
+    return src
 
 
 def _run(script: str, cwd: Path, *args: str, timeout: int = 900) -> subprocess.CompletedProcess:
     env = dict(os.environ, MPLBACKEND="Agg")
-    return subprocess.run([sys.executable, script, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run([sys.executable, script, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout,
+                          stdin=subprocess.DEVNULL)
 
 
 def test_python_packages_match_installed(devsim_src):

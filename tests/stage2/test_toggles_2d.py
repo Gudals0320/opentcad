@@ -19,7 +19,6 @@ import pytest
 from s2_drivers import SETUPS, _mesh_2d
 from s2_harness import bias_name
 
-from opentcad.engine import load_devsim, set_precision
 from opentcad.physics import assemble, models as catalog
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, RegionSpec
 
@@ -44,15 +43,6 @@ ALLOWED = {
     "element+klaassen+surface": (*BASE, KLA, ELEMENT, SURFACE),
     "element+klaassen+surface+vsat": (*BASE, KLA, ELEMENT, SURFACE, VSAT),
 }
-
-
-@pytest.fixture
-def ds():
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 def _spec(models: tuple[str, ...]) -> DeviceSpec:

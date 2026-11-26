@@ -1,4 +1,4 @@
-"""2단계 O/N 하네스의 공통 부분: solve 기록, 바이어스 램프, 결과 파일 읽고 쓰기, DEVSIM 저장소 위치.
+"""2단계 O/N 하네스의 공통 부분: solve 기록, 바이어스 램프, 결과 파일 읽고 쓰기(DEVSIM 저장소 받기는 `tests/_devsim_src.py`).
 
 O(DEVSIM 원본 python_packages)와 N(opentcad.physics)이 같은 드라이버(`s2_drivers`)로 돌고, 이 모듈이 두 쪽의
 solve를 같은 방식으로 기록한다. 여기서는 `opentcad.engine`만 import한다(O 쪽 하위 프로세스가 opentcad.physics를,
@@ -13,19 +13,12 @@ RuntimeError 대신 False를 돌려 멈춘다. 매 시도를 Recorder에 남긴�
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 from types import ModuleType
 
 import numpy as np
 
 from opentcad.engine import set_precision
-
-DEVSIM_REPO = "https://github.com/devsim/devsim.git"
-DEVSIM_TAG = "v2.12.0rc2"
 
 ELECTRON_EQUATION = "ElectronContinuityEquation"
 HOLE_EQUATION = "HoleContinuityEquation"
@@ -212,26 +205,3 @@ def write_side(stem: Path | str, side: dict) -> None:
 
 def read_side(stem: Path | str) -> dict:
     return read_payload(stem)
-
-
-def devsim_src() -> Path | None:
-    """DEVSIM v2.12.0rc2 저장소 위치. `OPENTCAD_DEVSIM_SRC` 또는 임시 폴더의 받아 둔 것, 없으면 받는다(실패하면 None).
-
-    `tests/libs/test_devsim_examples.py`와 같은 폴더·방식이라 한쪽이 받아 두면 다른 쪽이 쓴다.
-    """
-    given = os.environ.get("OPENTCAD_DEVSIM_SRC")
-    if given:
-        return Path(given)
-    dst = Path(tempfile.gettempdir()) / f"opentcad-devsim-{DEVSIM_TAG}"
-    if (dst / ".git").exists():
-        return dst
-    shutil.rmtree(dst, ignore_errors=True)
-    try:
-        subprocess.run(
-            ["git", "clone", "--depth", "1", "--branch", DEVSIM_TAG, DEVSIM_REPO, str(dst)],
-            check=True, capture_output=True, text=True, timeout=600,
-        )
-    except (OSError, subprocess.SubprocessError):
-        shutil.rmtree(dst, ignore_errors=True)
-        return None
-    return dst

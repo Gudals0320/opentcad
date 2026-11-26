@@ -1,5 +1,8 @@
 """tests 공통 fixture.
 
+``ds``: DEVSIM 모듈. 시작과 끝에 ``reset_devsim()``을 부르고, 끝에서는 정밀도 파라미터도 먼저 꺼
+같은 프로세스의 뒤 시험이 double로 돈다. tests/libs는 정밀도를 다루지 않는 자기 ``ds``(tests/libs/conftest.py)를 쓴다.
+
 ``stage1_run``: 기준 소자 examples/diode1d.yaml을 ``sim run``과 같은 경로(``cli.main``)로 한 번만 풀어
 S1 시험 여럿이 같은 결과를 읽는다. run_structure가 시작과 끝에 스스로 ``reset_devsim()``을 부르므로
 tests/libs의 ``ds`` fixture와 엉키지 않는다(tests/libs는 자기 conftest를 쓴다).
@@ -13,8 +16,18 @@ from typing import NamedTuple
 import pytest
 
 from opentcad import cli
+from opentcad.engine import load_devsim, set_precision
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
+
+
+@pytest.fixture
+def ds():
+    devsim = load_devsim()
+    devsim.reset_devsim()
+    yield devsim
+    set_precision(devsim, False)
+    devsim.reset_devsim()
 
 
 class Stage1Run(NamedTuple):

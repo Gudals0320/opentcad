@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import yaml
 
-from opentcad.engine import load_devsim, set_precision
+from opentcad.engine import set_precision
 from opentcad.physics import assemble
 from opentcad.physics.contacts import set_bias
 from opentcad.results import load_run
@@ -24,15 +24,6 @@ from opentcad.structure import load_structure, validate_structure
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
 UM = 1e-4
-
-
-@pytest.fixture
-def ds():
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 # 목표 격자 ----------------------------------------------------------------

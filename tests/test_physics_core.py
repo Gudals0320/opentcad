@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from _equiv import assert_same, devices_1d, devices_1d_two_regions, seed, snapshot
+from _equiv import assert_same_devices, devices_1d, devices_1d_two_regions, seed, snapshot
 
-from opentcad.engine import load_devsim, set_precision
 from opentcad.physics import contacts, continuity, interfaces, mobility_constant, poisson, srh
 from opentcad.physics import model_create as mc
 
@@ -19,25 +18,11 @@ CONTACTS = ("a", "b")
 
 
 @pytest.fixture
-def ds():
-    """시작과 끝에 reset. 끝에서는 정밀도 파라미터도 먼저 꺼 같은 프로세스의 뒤 시험이 double로 돈다."""
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
-
-
-@pytest.fixture
 def sp(ds):
     """원본 simple_physics(소자 o와 선행 상태에 쓴다). 원본은 모듈 수준에서 devsim 함수를 가져오므로 devsim을 불러온 뒤에 가져온다."""
     from devsim.python_packages import simple_physics
 
     return simple_physics
-
-
-def _same(ds):
-    assert_same(snapshot(ds, "o"), snapshot(ds, "n"))
 
 
 def _setup_1d(ds, solutions=("Potential", "Electrons", "Holes")):
@@ -67,7 +52,7 @@ def test_equiv_potential_only(ds, sp):
     snap = snapshot(ds, "n")
     assert "region/r/equation/PotentialEquation" in snap
     assert "region/r/node/PotentialIntrinsicCharge:Potential" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_potential_only_creates_missing_solution(ds, sp):
@@ -78,7 +63,7 @@ def test_equiv_potential_only_creates_missing_solution(ds, sp):
     sp.CreateSiliconPotentialOnly("o", "r")
     poisson.create_potential_only(ds, "n", "r")
     assert "region/r/node/Potential" in snapshot(ds, "n")
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_drift_diffusion_assembly(ds, sp):
@@ -101,7 +86,7 @@ def test_equiv_drift_diffusion_assembly(ds, sp):
         "region/r/equation/HoleContinuityEquation",
     ):
         assert key in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_drift_diffusion_with_mobility_edge_model_names(ds, sp):
@@ -117,7 +102,7 @@ def test_equiv_drift_diffusion_with_mobility_edge_model_names(ds, sp):
     srh.create_srh(ds, "n", "r")
     continuity.create_electron_equation(ds, "n", "r", "mu_bulk_e")
     continuity.create_hole_equation(ds, "n", "r", "mu_bulk_h")
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_ohmic_potential_contacts(ds, sp):
@@ -132,7 +117,7 @@ def test_equiv_ohmic_potential_contacts(ds, sp):
     snap = snapshot(ds, "n")
     assert "contact/a/equation/PotentialEquation" in snap
     assert "region/r/edge/contactcharge_edge" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_ohmic_carrier_contacts(ds, sp):
@@ -145,7 +130,7 @@ def test_equiv_ohmic_carrier_contacts(ds, sp):
     snap = snapshot(ds, "n")
     assert "contact/b/equation/ElectronContinuityEquation" in snap
     assert "contact/b/equation/HoleContinuityEquation" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def _setup_si_oxide(ds, sp):
@@ -176,7 +161,7 @@ def test_equiv_oxide_potential_contact_and_interface(ds, sp):
         "interface/i/model/continuousPotential",
     ):
         assert key in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_insulator_default_update(ds, sp):
@@ -184,7 +169,7 @@ def test_equiv_insulator_default_update(ds, sp):
     _setup_si_oxide(ds, sp)
     sp.CreateOxidePotentialOnly("o", "r1")
     poisson.create_insulator(ds, "n", "r1")
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_silicon_silicon_interface(ds, sp):
@@ -207,7 +192,7 @@ def test_equiv_silicon_silicon_interface(ds, sp):
         "interface/i/model/continuousHoles",
     ):
         assert key in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_zero_generation_is_zero_and_has_srh_model_names(ds, sp):
@@ -238,4 +223,4 @@ def test_assert_same_reports_electron_current_key_when_expression_differs(ds, sp
     # 정공 전류를 mu_n(400)으로 만들어 O(mu_p = 200)와 다르게 한다.
     continuity.create_hole_equation(ds, "n", "r", "mu_n")
     with pytest.raises(AssertionError, match="HoleCurrent"):
-        _same(ds)
+        assert_same_devices(ds)

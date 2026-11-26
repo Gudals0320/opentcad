@@ -174,4 +174,4 @@ def test_카탈로그를_import해도_devsim은_불려오지_않는다():
         "    models.entry(name)\n"
         "assert 'devsim' not in sys.modules, 'devsim을 import했다'\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
