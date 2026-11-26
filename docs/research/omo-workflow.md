@@ -40,7 +40,7 @@
 4. `/ulw-execute <slug>`로 실행한다. 작은 계획은 `--light`(워크트리 하나, 끝에 한 번 검증). 페이즈마다 `<저장소>-wt/` 아래 작업용 워크트리를 만들고, 체크박스마다 게이트와 증거(`.omo/ulw-execute/ledger.jsonl`)를 남긴 뒤 통합 기준 브랜치에 합친다.
 5. head가 diff, 시험, 증거를 보고 main에 합친다.
 
-OMO 워커는 저장소 옆 별도 체크아웃에서 `omo/dev` 브랜치를 걸고 일한다. `/ulw-execute`가 합치는 "통합 기준 브랜치"가 `omo/dev`가 되고, main은 head만 고친다. 일 하나를 시작하기 전에 `omo/dev`를 main에 맞춰 두고(`git merge main`), 끝나면 head가 `omo/dev`를 검토해 main에 합친다.
+OMO 워커는 저장소 옆 별도 체크아웃에서 `omo/dev` 브랜치를 걸고 일한다. `/ulw-execute`가 합치는 "통합 기준 브랜치"가 `omo/dev`가 되고, main은 head만 고친다. 일 하나를 시작하기 전에 `omo/dev`를 main에 맞춰 두고(`git merge main`), 끝나면 head가 `omo/dev`를 검토해 main에 합친다. `/ulw-execute`가 도는 동안에는 head가 `omo/dev`에 커밋·병합하지 않는다. main을 합쳐야 하면 OMO에게 먼저 알린다.
 
 작은 수정은 키워드 없이 그냥 시키거나 `ulw <할 일>; verify with <명령>; stop when <관찰>`로 보낸다. 붙여 넣는 로그·인용에 ulw라는 낱말이 있으면 백틱으로 감싼다.
 
