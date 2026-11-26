@@ -38,7 +38,7 @@
    - plan-consultant·plan-reviewer는 (1) 그 세션의 사용자 입력에 ulw-plan 요청이 있고 (2) `.omo/plans/*.md`를 read·write·edit 도구로 건드린 뒤에 열린다. 보드가 넣은 글은 OMO 세션 기록에 `inputSource: interactive`로 남아 (1)을 채운다. 계획 뼈대를 셸 스크립트(scaffold-plan.mjs)로 만들면 (2)로 잡히지 않아 첫 호출이 거부되고("no plan artifact … was touched"), 계획 파일을 도구로 고친 뒤에는 열린다.
 3. 승인되면 `.omo/plans/<slug>.md`가 생기고 plan-consultant와 plan-reviewer가 검토한다. head는 계획을 판정 기준과 대조한다(물리 판정이 빠졌는지, 범위를 넘는지).
 4. 사람이 계획을 승인하면 mass-ulw로 실행을 맡긴다(아래 "mass-ulw로 시키기"의 단계 일 글). ulw-execute 계약은 그대로다: 파동마다 `<저장소>-wt/` 아래 작업용 워크트리를 만들고, 체크박스마다 게이트와 증거(`.omo/ulw-execute/ledger.jsonl`)를 남긴 뒤 통합 기준 브랜치에 합친다. mass-ulw는 각 파동을 workflow run 하나로 정의하고 돌리는 일을 맡는다.
-5. head가 diff, 시험, 증거를 보고 main에 합친다. main은 단계가 끝날 때 origin(GitHub)에 올린다.
+5. OMO는 `atrium done` 전에 head에게 검토를 요청하고(`atrium prompt opentcad-head "검토 요청: …"`), head가 diff, 시험, 증거를 보고 승인하면 done한다. 보드 merger가 켜져 있어 done ok가 곧 `omo/dev` → main 병합이기 때문이다. main은 단계가 끝날 때 origin(GitHub)에 올린다.
 
 OMO 워커는 저장소 옆 별도 체크아웃에서 `omo/dev` 브랜치를 걸고 일한다. `/ulw-execute`가 합치는 "통합 기준 브랜치"가 `omo/dev`가 되고, main은 head만 고친다. 일 하나를 시작하기 전에 `omo/dev`를 main에 맞춰 두고(`git merge main`), 끝나면 head가 `omo/dev`를 검토해 main에 합친다. 실행이 도는 동안에는 head가 `omo/dev`에 커밋·병합하지 않는다. main을 합쳐야 하면 OMO에게 먼저 알린다.
 
@@ -65,7 +65,8 @@ OMO 워커는 저장소 옆 별도 체크아웃에서 `omo/dev` 브랜치를 걸
   ulw-execute 계약(목표, 체크박스 게이트, 증거 ledger, 파동별 작업 워크트리, omo/dev에만 합치기)을 따르고, 계획의 파동마다
   workflow run 하나를 eval 셀에서 정의한다: key <slug>-w<N>, 노드 = 그 파동의 할 일, category = 계획의 Recommended category,
   노드마다 읽기·쓰기 범위를 SCOPE에 적고 겹치지 않게 한다. run 전에 사람만 정할 것이 있으면 질문 도구(머리 "권한")로 묻는다.
-  끝나면 atrium done ok "<보고>" --record <인계·증거 파일>로 닫는다.
+  끝나면 done 전에 atrium prompt opentcad-head "검토 요청: <끝 커밋, 시험, 판정 값>"으로 검토를 요청하고, 승인을 받으면
+  atrium done ok "<보고>" --record <인계·증거 파일>로 닫는다.
   ```
 
 - 계획 없는 중간 크기 일: 브리프를 `.omo/briefs/`에 두고 "mass-ulw 스킬로 이 브리프를 실행한다. 먼저 탐색하고 노드 목록, 노드마다 쓰는 파일, quick보다 높은 category의 까닭, 끝남을 증명할 검사를 몇 줄로 말한 뒤 run을 시작한다"를 보낸다. 그래프는 작게 시작하고 검사는 메인 세션이 직접 돌린다.
