@@ -4,6 +4,8 @@ BRIEF의 단계별 완료 기준을 시험으로 옮길 수 있게 정의한다:
 
 수치 가운데 "잰 값"은 이 저장소 환경(DEVSIM 2.12.0, Windows, Python 3.14)에서 DEVSIM을 직접 돌려 얻었고, "해석값"은 아래 식을 numpy/scipy로 계산했다. 계산 스크립트는 저장소에 두지 않는다.
 
+DEVSIM 저장소(github.com/devsim/devsim)의 경로는 태그 v2.12.0rc2(커밋 ed66f03) 기준이다. 저장소에는 v2.12.0 태그가 없고, PyPI devsim 2.12.0이 GitHub 릴리스 v2.12.0rc2와 같은 커밋이다.
+
 ## 0. 공통 규칙
 
 ### 0.1 상수와 재료값
@@ -152,14 +154,14 @@ DEVSIM extended와의 비(잰 값): 0.45 V 1.024, 0.5 V 1.006, 0.55 V 0.998, 0.6
 
 - 같은 노드에서 같은 이산식을 풀면 해의 차는 반올림 수준이어야 한다(DEVSIM double 대 extended: ψ 2.2e-16 V, n·p 상대 7e-15). S1-1·S1-3의 1%는 느슨하므로, 같은 노드 비교에서 ψ 차가 1e-6 V를 넘거나 전류 차가 상대 1e-6을 넘으면 통과해도 식·상수 차이를 의심하고 진단으로 보고한다.
 - 0.5 µm 노드의 도핑을 두 솔버가 다르게 잡으면 접합 위치가 한 칸 어긋난다. 참조 솔버에는 DEVSIM의 노드 좌표와 NetDoping 배열을 그대로 넘긴다.
-- DEVSIM `log_damp`는 V_t가 아니라 고정 0.0259 V로 전위 갱신을 줄인다(`src/Equation/Equation.cc` `LogSolutionUpdate`). 수렴 경로만 바꾸고 해는 바꾸지 않는다.
+- DEVSIM `log_damp`는 V_t가 아니라 고정 0.0259 V로 전위 갱신을 줄인다(v2.12.0rc2 `src/Equation/Equation.cc` `LogSolutionUpdate`). 수렴 경로만 바꾸고 해는 바꾸지 않는다.
 - 0.75 V 이상은 고주입과 준중성 영역 저항이 커진다. 두 솔버가 같은 물리면 비교는 유효하지만 해석식(S1-7)은 맞지 않는다.
 
 ## 2단계: 물리 레이어 재구성
 
 ### 기준
 
-DEVSIM 원본 예제 스크립트(원본 `python_packages` 사용)와, 같은 예제를 opentcad `physics/` 카탈로그로 조립한 실행을 비교한다. 예제(라이브러리 검증에서 경로와 실행을 확정): `examples/diode/diode_1d.py`(1D), `examples/diode/diode_2d.py`(2D 내장 메셔), `examples/mobility/gmsh_mos2d.py`(2D MOS, Gmsh, 상수 이동도), `examples/mobility/gmsh_mos2d_kla.py`(Klaassen 도핑 의존 이동도).
+DEVSIM 원본 예제 스크립트(원본 `python_packages` 사용)와, 같은 예제를 opentcad `physics/` 카탈로그로 조립한 실행을 비교한다. 예제(DEVSIM 저장소 v2.12.0rc2 기준 경로, 실행은 라이브러리 검증에서 확정): `examples/diode/diode_1d.py`(1D), `examples/diode/diode_2d.py`(2D 내장 메셔), `examples/mobility/gmsh_mos2d.py`(2D MOS, Gmsh, 상수 이동도), `examples/mobility/gmsh_mos2d_kla.py`(Klaassen 도핑 의존 이동도).
 
 조건: 같은 메쉬(같은 메셔 호출이나 같은 메쉬 파일), 같은 파라미터, 같은 바이어스 순서. 양쪽 모두 `relative_error = 1e-12`로 조이고 extended 정밀도로 돌린다(double이면 §0.6의 잡음 때문에 작은 전류에서 1e-6을 잴 수 없다).
 
@@ -278,7 +280,9 @@ S3-1의 SS_ref는 결정 대기다. BRIEF 식(76.4 mV/dec)을 기준으로 두�
 | 밴드갭 축소 | 1단계 다이오드의 n 쪽을 1e20으로 바꾼 n+/p 다이오드, 0.5 V | 순방향 전류 증가(n+ 쪽 정공 주입 증가) | — |
 | Fermi–Dirac 통계 | 같은 n+/p 다이오드, 열평형 | V_bi 증가(축퇴 n+ 쪽 Fermi 준위가 더 높다) | 1e17 영역 ψ 차 ≤ 1 mV |
 | 충돌 이온화 | 3단계 소자 L = 0.5 µm, V_g = 1.5 V, V_d = 1.5 V | body 전류가 생기고 drain 전류 증가 | 1단계 다이오드 순방향 0–0.6 V 전류 변화 ≤ 1%(최대 전계 1.2e5 V/cm 이하). 역방향 −2 V는 전계 2.2e5 V/cm에서 증배가 % 단위라 쓰지 않는다 |
-| 양자 보정(density gradient) | 3단계 소자 L = 2 µm, V_d = 0.05 V | V_th 증가, 계면 전자 농도 감소(농도 봉우리가 Si 안쪽으로) | 1단계 다이오드 전류 변화 ≤ 1% |
+| 양자 보정(density gradient, 근거 예제 아래) | 3단계 소자 L = 2 µm, V_d = 0.05 V | V_th 증가, 계면 전자 농도 감소(농도 봉우리가 Si 안쪽으로) | 1단계 다이오드 전류 변화 ≤ 1% |
+
+density gradient의 근거 예제는 별도 저장소 devsim/devsim_density_gradient(커밋 58bc1bb, 태그 없음)의 `dg_physics.py`, `test_1d.py`, `test_2d.py`다. README상 충분히 시험된 것은 MOSCAP뿐이므로, 양자 보정 켬·끔 판정은 먼저 MOS 정전기(V_th 이동, 계면 농도)에서 하고 전류가 흐르는 조건의 결과는 진단으로 본다.
 
 ### 함정
 
@@ -317,7 +321,7 @@ S3-1의 SS_ref는 결정 대기다. BRIEF 식(76.4 mV/dec)을 기준으로 두�
 
 ### 6a. DEVSIM 3D MOSFET 예제 재현
 
-라이브러리 검증에서 정한 DEVSIM 3D MOSFET 예제(DEVSIM 저장소 v2.12.0에는 `testing/gmsh_mos3d.geo`가 있고 실행 스크립트는 확인 필요). 같은 메쉬 파일을 읽으면 2단계 판정(S2-1–S2-4), 우리 YAML·Gmsh 흐름으로 메쉬를 다시 만들면 I–V 점별 ≤ 2%(§0.4 규칙).
+재현 대상 후보: 별도 저장소 devsim/devsim_3dmos(커밋 405b058, 태그 없음)의 `ieee/mos90.py`와 `ieee/mos_create.py`. Cubit으로 만든 메쉬(Gmsh msh 2.2 형식)를 읽고 pandas가 필요하다(지금 의존성에 없음, 추가는 head와 상의). 아직 돌려 보지 않았다. DEVSIM 본 저장소 v2.12.0rc2에는 `testing/gmsh_mos3d.geo`만 있고 실행 스크립트가 없다. 같은 메쉬 파일을 읽으면 2단계 판정(S2-1–S2-4), 우리 YAML·Gmsh 흐름으로 메쉬를 다시 만들면 I–V 점별 ≤ 2%(§0.4 규칙).
 
 ### 6b. 기준 소자
 
@@ -339,6 +343,8 @@ S3-1의 SS_ref는 결정 대기다. BRIEF 식(76.4 mV/dec)을 기준으로 두�
 | S6-2 | 단채널 건전성 | L_g = 20 nm, V_th·SS·DIBL·Ion/Ioff 추출 | SS ≥ 59.3 mV/dec(열 이온 한계 59.6보다 맞춤 잡음 이상 낮으면 버그), DIBL ≥ 0, Ion > Ioff. 목표 수치는 결정 대기 |
 | S6-3 | 양자 보정 켬·끔 | 장채널 GAA, V_th 차 | ΔV_th > 0, 첫 부밴드 어림 E_1/q ≈ 21 mV와 같은 자릿수(7–63 mV) |
 | S6-4 | 운반자 분포(진단) | 양자 보정 켬에서 계면 전자 농도와 봉우리 위치 | 계면 농도 감소, 봉우리가 채널 안쪽 |
+
+근거 예제는 4단계와 같다(devsim/devsim_density_gradient 커밋 58bc1bb, README상 MOSCAP만 충분히 시험됨). 나노시트 3D에 쓰기 전에 그 예제의 MOSCAP 결과를 먼저 재현한다.
 
 E_1 어림: (100) Si Δ2 골짜기, 두께 방향 m_l = 0.916 m_0로 ħ²π²/(2 m_l T²) = 16.4 meV, 폭 방향 m_t = 0.19 m_0로 ħ²π²/(2 m_t (20 nm)²) = 5.0 meV, 합 21 meV. density gradient의 유효 질량 파라미터에 따라 바뀌므로 자릿수만 본다.
 
