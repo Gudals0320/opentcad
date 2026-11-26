@@ -4,11 +4,8 @@
 
 ## 지금
 
-- 1단계(OMO 워커, `omo/dev`): 계획 승인됨(10개 할 일, 4파동 + 최종 검증) → `/ulw-execute` → head 검토 뒤 main. 판정은 `docs/testing.md` S1-1…S1-8
-  - 1D 구조 YAML 최소판과 잘못된 입력 거부
-  - DEVSIM 1D 다이오드: 바이어스 램프, 실패 시 스텝 축소, 점마다 반복·잔차 기록
-  - 1D 참조 솔버: box 방법 + SG + Newton, DEVSIM `simple_physics`와 같은 식, 단자 전류는 재결합 적분 꼴
-  - 비교 하네스, 공통 결과 형식 첫판, 최소 report.html, 카드(KCL, 열평형, 참조 솔버 비교)
+- 1단계 후속 정리(막지 않는 것): `tests/test_engine_physics.py`의 simple_physics 줄 번호, `results.reader`가 손상 npz 오류를 감싸지 않음, `Run.fields`의 맨 ValueError, 시험 도우미 `_graded_nodes` 중복, 점별 상대 오차 그림 제목, 반복 수 그림 범례 가림
+- 2단계 브리프 준비(구현은 OMO 워커, 사람 승인 뒤)
 
 ## 다음
 
@@ -21,5 +18,4 @@
 
 ## 열린 결정
 
-- 결과 저장 형식(run.json + npz 등. DEVSIM `write_devices`에는 HDF5가 없다)과 리포트 그림 방식(인라인 SVG 또는 번들 JS): 1단계 구현에서 제안받아 정한다
 - 6단계 단채널 목표 수치와 6a 재현 예제(후보: devsim/devsim_3dmos): DEVSIM 결과가 나온 뒤 정한다

@@ -1,6 +1,6 @@
 # 판정 기준
 
-BRIEF 단계별 완료 기준을 시험으로 옮기는 정의: 기준 소자, 추출 방법, 판정에 쓰는 기준값, 허용 오차. 왜 그런지(유도, 잰 표, 근사 비교, 메쉬 근거, 함정)는 [docs/research/testing-basis.md](research/testing-basis.md)(아래 "basis")에 있다. 기준 번호(S1-1 등)는 시험 이름과 리포트 카드에서 그대로 쓴다. DEVSIM 경로는 태그 v2.12.0rc2 기준이다.
+BRIEF 단계별 완료 기준을 시험으로 옮기는 정의: 기준 소자, 추출 방법, 판정에 쓰는 기준값, 허용 오차. 왜 그런지(유도, 잰 표, 근사 비교, 메쉬 근거, 함정)는 [docs/research/testing-basis.md](research/testing-basis.md)(아래 "basis")에 있다. 기준 번호(S1-1 등)는 리포트 카드와 시험 이름(`test_S1_1_*` 꼴)에 그대로 쓴다. DEVSIM 경로는 태그 v2.12.0rc2 기준이다.
 
 ## 0. 공통 규칙
 

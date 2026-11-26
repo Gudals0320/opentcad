@@ -41,6 +41,8 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 수학 라이브러리 | Windows에서는 pip `mkl`을 함께 설치한다 | DEVSIM은 BLAS/LAPACK을 실행 중에 불러오며, 없으면 `import devsim`이 실패한다 |
 | 파이썬·환경 | Python 3.12(`.python-version`), uv(pyproject + uv.lock) | 고정·재현 가능한 환경 |
 | 3D 메쉬 | Gmsh 4.15.2 Python API, msh 2.2(`Mesh.MshFileVersion = 2.2`)로 써서 DEVSIM `create_gmsh_mesh`로 읽는다 | DEVSIM 내장 메셔는 1D·2D만 있고, DEVSIM은 msh 2.1·2.2만 읽는다 |
+| 결과 형식 | `run.json`(schema_version), 스윕마다 `.17g` CSV, `mesh.npz` 한 번, 점마다 npz(키 `region/<r>/<양>`). 명세 `src/opentcad/results/format.md` | 새 의존성 없이 1D·2D·3D를 같은 키로 담고, `.17g`는 double을 잃지 않는다 |
+| 리포트 그림 | matplotlib SVG를 data URI `<img>`로 report.html에 넣는다. 그림 글자는 ASCII, 2D·3D 필드는 래스터 | JS 없는 단일 파일이 오프라인·휴대폰에서 열리고, 같은 입력이면 바이트가 같다 |
 | 2D 메셔 전극 | 소자를 얇은 공기 영역으로 두르고 전극을 그 경계 선에 둔다 | 격자 바깥 경계의 전극은 소리 없이 안 만들어진다 |
 | 점별 수렴 기록 | `solve(info=True)`의 dict를 쓴다(값은 Newton 갱신량 노름) | 실패해도 예외 없이 `converged = False`와 기록이 남는다 |
 | 병렬 실행 | DEVSIM은 프로세스마다 한 스레드에서만 부르고, 배치는 프로세스로 나눈다 | 다른 스레드의 동시 호출은 RuntimeError |
