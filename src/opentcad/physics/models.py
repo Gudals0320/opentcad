@@ -1,18 +1,161 @@
-"""모델 카탈로그: 구조 YAML의 ``physics.models``에 쓸 수 있는 이름.
+"""모델 카탈로그: 구조 YAML의 ``physics.models``에 쓸 수 있는 이름과 조합 규칙.
 
-1단계는 DEVSIM ``python_packages.simple_physics``를 그대로 부르므로 네 모델을 함께 켜는 조합만
-돈다(simple_physics의 드리프트-확산 조립에 SRH와 상수 이동도가 묶여 있다). 하나씩 켜고 끄는 일은
-2단계(물리 레이어 재구성)에서 한다.
+모델마다 이름, 설명, 유도 노트 파일, 대표 조립 함수(``entry``), 의존(``requires``), 배타 묶음
+(``group``), 쓸 수 있는 차원을 갖는다. 켜고 끄는 단위가 이 표의 모델이고, 조합이 맞는지는
+``check``가 본다(구조 검사 ``sim check``가 부른다). 이 모듈은 devsim을 import하지 않는다:
+진입 함수는 이름만 갖고 있다가 ``entry``가 불려 올 때 풀며, 풀리는 physics 모듈도 devsim을
+모듈 수준에서 import하지 않는다(devsim은 함수의 첫 인자 ``ds``로 받는다).
 """
 
 from __future__ import annotations
 
-MODELS: dict[str, str] = {
-    "poisson": "Poisson 방정식(전위)",
-    "continuity": "전자·정공 연속 방정식(드리프트-확산, Scharfetter–Gummel)",
-    "srh": "Shockley–Read–Hall 재결합",
-    "mobility.constant": "상수 이동도(mu_n, mu_p)",
+import importlib
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from opentcad.physics.params import MATERIALS
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """카탈로그 모델 하나."""
+
+    name: str
+    description: str
+    note: str  # physics/ 안의 유도 노트 파일 이름
+    entry: str | None  # "모듈:함수"(그 모델의 대표 조립 함수). 조립 함수가 없는 모델은 None
+    requires: tuple[str, ...] = ()
+    group: str | None = None  # 같은 group의 모델은 하나만 켤 수 있다
+    dimensions: frozenset[int] = frozenset({1, 2})
+
+
+_P = "opentcad.physics"
+
+# 이름·순서 고정. 이 순서가 "아는 모델" 안내 순서이기도 하다.
+MODELS: dict[str, ModelSpec] = {
+    spec.name: spec
+    for spec in (
+        ModelSpec("poisson", "Poisson 방정식(전위)", "poisson.md", f"{_P}.poisson:create_dd_charge"),
+        ModelSpec(
+            "continuity",
+            "전자·정공 연속 방정식(드리프트-확산, Scharfetter–Gummel)",
+            "continuity.md",
+            f"{_P}.continuity:create_electron_equation",
+            requires=("poisson",),
+        ),
+        ModelSpec(
+            "srh",
+            "Shockley–Read–Hall 재결합",
+            "srh.md",
+            f"{_P}.srh:create_srh",
+            requires=("continuity",),
+        ),
+        ModelSpec(
+            "mobility.constant",
+            "상수 이동도(mu_n, mu_p)",
+            "mobility_constant.md",
+            None,
+            requires=("continuity",),
+            group="mobility.bulk",
+        ),
+        ModelSpec(
+            "mobility.klaassen",
+            "Klaassen bulk 이동도(불순물·캐리어 산란)",
+            "klaassen.md",
+            f"{_P}.klaassen:create_klaassen",
+            requires=("continuity",),
+            group="mobility.bulk",
+        ),
+        ModelSpec(
+            "continuity.electron_element",
+            "요소 기반 전자 연속 방정식(전류 방향 전계에 쓰는 요소 전류)",
+            "element_continuity.md",
+            f"{_P}.element_continuity:create_electron_equation",
+            requires=("continuity",),
+            dimensions=frozenset({2}),
+        ),
+        ModelSpec(
+            "mobility.philips_surface",
+            "Philips 표면 이동도(수직 전계에 따른 표면 산란)",
+            "philips_surface.md",
+            f"{_P}.philips_surface:create_philips_surface",
+            requires=("mobility.klaassen", "continuity.electron_element"),
+            dimensions=frozenset({2}),
+        ),
+        ModelSpec(
+            "velocity_saturation.philips",
+            "Philips 속도 포화(평행 전계에 따른 이동도 감소)",
+            "velocity_saturation.md",
+            f"{_P}.velocity_saturation:create_philips_vsat",
+            requires=("continuity.electron_element",),
+            dimensions=frozenset({2}),
+        ),
+    )
 }
 
-# 1단계에서 실행할 수 있는 조합.
-STAGE1_MODELS: frozenset[str] = frozenset(MODELS)
+# 접촉·계면 종류(DeviceSpec이 고른다) → 조립 함수("모듈:함수").
+CONTACT_TYPES: dict[str, str] = {
+    "ohmic": f"{_P}.contacts:create_ohmic_dd",
+    "oxide": f"{_P}.contacts:create_oxide",
+}
+INTERFACE_TYPES: dict[str, str] = {
+    "semiconductor_insulator": f"{_P}.interfaces:create_potential_continuity",
+    "semiconductor_semiconductor": f"{_P}.interfaces:create_carrier_continuity",
+}
+
+
+def parameters(name: str, material: str = "Si") -> tuple[str, ...]:
+    """``name`` 모델이 쓰는 재료 파라미터 이름(params.MATERIALS에서 model 칸이 ``name``인 것)."""
+    return tuple(p for p, spec in MATERIALS[material].items() if spec.model == name)
+
+
+def entry(name: str) -> Callable | None:
+    """``name`` 모델의 대표 조립 함수. 조립 함수가 없는 모델(``mobility.constant``)은 None."""
+    target = MODELS[name].entry
+    if target is None:
+        return None
+    module, function = target.split(":")
+    return getattr(importlib.import_module(module), function)
+
+
+def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
+    """모델 조합을 규칙 R1–R7로 검사한다. 돌려주는 값: [(위치 접미사, 까닭)].
+
+    접미사는 ``physics.models`` 뒤에 붙는 목록 번호이고, 목록 전체의 문제는 빈 문자열이다.
+    같은 문제를 두 번 말하지 않는다: 모르는 이름과 중복은 다른 규칙에서 빼고, 이 차원에서 쓸 수 없는
+    모델은 차원 규칙(R7)만 말하고 그 모델의 의존(R4)은 따지지 않는다.
+    """
+    issues: list[tuple[str, str]] = []
+    known: list[tuple[int, ModelSpec]] = []  # 모르는 이름과 중복을 뺀 목록
+    seen: set[str] = set()
+    for i, name in enumerate(models):
+        if name not in MODELS:
+            issues.append((f"{i}", f"모르는 모델 '{name}' (아는 모델: {', '.join(MODELS)})"))  # R1
+        elif name in seen:
+            issues.append((f"{i}", f"모델 '{name}'이 중복이다"))  # R2
+        else:
+            seen.add(name)
+            known.append((i, MODELS[name]))
+
+    if "poisson" not in seen:
+        issues.append(("", "poisson은 뺄 수 없다(전위 방정식)"))  # R3
+    for i, spec in known:  # R4: 이 차원에서 쓸 수 있는 모델의 의존만 따진다(poisson은 R3이 말한다)
+        if dimension not in spec.dimensions:
+            continue
+        for required in spec.requires:
+            if required not in seen and required != "poisson" and dimension in MODELS[required].dimensions:
+                issues.append((f"{i}", f"'{spec.name}'는 '{required}'가 필요하다"))
+    groups: dict[str, list[str]] = {}
+    for _, spec in known:
+        if spec.group is not None:
+            groups.setdefault(spec.group, []).append(spec.name)
+    for members in groups.values():  # R5
+        if len(members) > 1:
+            issues.append(("", f"이동도 bulk 모델은 하나만 켠다: {', '.join(members)}"))
+    if "continuity" in seen and "mobility.bulk" not in groups:  # R6
+        issues.append(("", "continuity는 이동도 bulk 모델 하나가 필요하다(mobility.constant 또는 mobility.klaassen)"))
+    for i, spec in known:  # R7
+        if dimension not in spec.dimensions:
+            only = "·".join(f"{d}D" for d in sorted(spec.dimensions))
+            issues.append((f"{i}", f"'{spec.name}'는 {only}에서만 쓴다"))
+    return issues

@@ -130,6 +130,43 @@ def test_run_refuses_directory_without_run_json(tmp_path):
     assert (target / "keep.txt").read_text(encoding="utf-8") == "내 파일"
 
 
+# (j) 참조 솔버가 풀 수 없는 모델 조합 -> ref 없이 해당 없음 카드, 종료 0 ----------------------------------
+
+KLAASSEN_BACKGROUND = (  # Klaassen은 donor·acceptor가 영역 전체에 있어야 한다: 반대 종 배경 1e5 cm^-3
+    "  - {region: si, species: donor,    profile: uniform, conc: 1e5, x: [0 um, 0.5 um]}\n"
+    "  - {region: si, species: acceptor, profile: uniform, conc: 1e5, x: [0.5 um, 1 um]}\n"
+)
+
+
+def write_no_srh(tmp_path: Path) -> Path:
+    return write_variant(tmp_path, "[poisson, continuity, srh, mobility.constant]", "[poisson, continuity, mobility.constant]")
+
+
+def write_klaassen(tmp_path: Path) -> Path:
+    path = write_variant(tmp_path, "mobility.constant", "mobility.klaassen")
+    text = path.read_text(encoding="utf-8")
+    anchor = "conc: 1e17, x: [0.5 um, 1 um]}\n"  # 마지막 도핑 줄
+    assert text.count(anchor) == 1
+    path.write_text(text.replace(anchor, anchor + KLAASSEN_BACKGROUND), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("write", [write_no_srh, write_klaassen], ids=["srh-off", "klaassen"])
+def test_run_unsolvable_models_skips_reference_and_marks_six_cards_not_applicable(tmp_path, write):
+    path = write(tmp_path)
+    result = sim(["run", str(path)], tmp_path)
+    assert result.returncode == 0, result.stderr
+    run_dir = tmp_path / "runs" / "pn-diode-1d"
+    doc = json.loads((run_dir / "verify.json").read_text(encoding="utf-8"))
+    passed = {c["id"]: c["passed"] for c in doc["cards"]}
+    assert [k for k, v in passed.items() if v is None] == ["S1-1", "S1-3", "S1-4", "S1-6", "S1-7", "S1-8"]
+    assert [k for k, v in passed.items() if v is True] == ["S1-2", "S1-5"]
+    assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["children"] == []
+    assert not (run_dir / "ref").exists() and (run_dir / "report.html").is_file()
+    card_lines = [line for line in result.stdout.splitlines() if line.startswith("S1-")]
+    assert sum("해당 없음" in line for line in card_lines) == 6 and sum("통과" in line for line in card_lines) == 2
+
+
 # (g) 종료 코드 표 --------------------------------------------------------------------------
 
 

@@ -1,0 +1,9 @@
+{
+  "commit": "66286e0e0838e4b88bdd7dcd2484f89cee819dfb",
+  "equals_main": "89a3398",
+  "command": "sim run examples/diode1d.yaml",
+  "devsim": "2.12.0",
+  "python": "3.12.10",
+  "host": "GUDALS",
+  "date": "2026-11-27T02:17:38+09:00"
+}

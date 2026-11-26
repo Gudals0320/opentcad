@@ -14,39 +14,39 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _graded import graded_nodes
 from opentcad.physics.params import CONSTANTS, MATERIALS, parse_overrides, resolve_material
 from opentcad.refsolver import Device1D, Parameters, solve_equilibrium, solve_sweep
 from opentcad.results import RunWriter, load_run
 from opentcad.structure import load_structure, net_doping
 from opentcad.verify import run_cards, run_reference, write_verify
 from opentcad.verify.cards import CARDS, card_s1_3, card_s1_5, card_s1_7, card_s1_8
+from opentcad.verify.reference import REFERENCE_MODELS, reference_applicable
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "diode1d.yaml"
 IDS = list(CARDS)
+NOT_APPLICABLE = ["S1-1", "S1-3", "S1-4", "S1-6", "S1-7", "S1-8"]  # 참조 솔버·해석식에 기대는 카드
+NO_SRH = ["poisson", "continuity", "mobility.constant"]
 UNITS = {"length": "cm", "potential": "V", "concentration": "cm^-3",
          "edge_current_density": "A/cm^2", "terminal_current": "A/cm^2"}
 
 
-def _graded_nodes() -> np.ndarray:
-    """간격이 0 -> 0.5 um에서 10 nm -> 1 nm, 0.5 -> 1 um에서 1 -> 10 nm로 선형 변하는 노드(접합 노드 정확히 0.5 um)."""
-
-    def half(a: float, b: float, s_a: float, s_b: float) -> np.ndarray:
-        xs = np.linspace(a, b, 200001)
-        spacing = s_a + (s_b - s_a) * (xs - a) / (b - a)
-        density = 1.0 / spacing
-        cum = np.concatenate([[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(xs))])
-        t = np.linspace(0.0, cum[-1], int(round(cum[-1])) + 1)
-        out = np.interp(t, cum, xs)
-        out[0], out[-1] = a, b
-        return out
-
-    return np.concatenate([half(0.0, 0.5e-4, 1e-6, 1e-7), half(0.5e-4, 1e-4, 1e-7, 1e-6)[1:]])
+def _input_text(models: list[str] | None) -> str:
+    """기준 예제의 입력. models를 주면 physics.models만 그 목록으로 바꾼다."""
+    text = EXAMPLE.read_text(encoding="utf-8")
+    if models is None:
+        return text
+    old = "[poisson, continuity, srh, mobility.constant]"
+    assert old in text
+    return text.replace(old, f"[{', '.join(models)}]")
 
 
-def _make_primary(path: Path, *, tau_actual: float = 1e-7) -> None:
-    """가짜 primary. run.json은 입력의 τ(1e-7, 출처 input:)를 적지만 실제로는 tau_actual로 푼다(변이용)."""
+def _make_primary(path: Path, *, tau_actual: float = 1e-7, models: list[str] | None = None) -> None:
+    """가짜 primary. run.json은 입력의 τ(1e-7, 출처 input:)를 적지만 실제로는 tau_actual로 푼다(변이용).
+
+    models를 주면 input.yaml의 physics.models만 그 목록이다(푸는 물리는 그대로 srh를 켠 참조 솔버)."""
     structure = load_structure(EXAMPLE)
-    x = _graded_nodes()
+    x = graded_nodes()
     donors, acceptors = net_doping(structure, "si", x)
     device = Device1D(x, donors - acceptors, Parameters(taun=tau_actual, taup=tau_actual), ("anode", "cathode"))
     resolved = resolve_material("Si", parse_overrides(structure.physics.params)[0]["Si"])
@@ -65,7 +65,7 @@ def _make_primary(path: Path, *, tau_actual: float = 1e-7) -> None:
         "sweeps": [{k: v for k, v in s.items() if k != "biases"} for s in sweeps],
     }
     writer = RunWriter(path, meta)
-    writer.write_input(EXAMPLE.read_text(encoding="utf-8"))
+    writer.write_input(_input_text(models))
     n_nodes = len(x)
     h = np.diff(x)
     edges = np.stack([np.arange(n_nodes - 1), np.arange(1, n_nodes)], axis=1)
@@ -104,6 +104,15 @@ def primary_dir(base_dir, tmp_path_factory) -> Path:
 @pytest.fixture(scope="module")
 def cards(primary_dir) -> dict:
     return {c.id: c for c in run_cards(primary_dir)}
+
+
+@pytest.fixture(scope="module")
+def no_srh_dir(tmp_path_factory) -> Path:
+    """models가 [poisson, continuity, mobility.constant]인 primary에 run_reference를 돌린 폴더."""
+    path = tmp_path_factory.mktemp("no-srh") / "run"
+    _make_primary(path, models=NO_SRH)
+    run_reference(path)
+    return path
 
 
 def _read_iv(path: Path) -> tuple[list[str], list[list[str]]]:
@@ -334,6 +343,38 @@ def test_reference_table_matches_opentcad_parameter_table():
         assert getattr(ref, name) == si[name], name
     assert ref.n1 == ref.n_i == si["n_i"] and ref.p1 == ref.n_i
     assert ref.T == 300.0
+
+
+def test_reference_applicable_only_for_the_reference_models(base_dir, no_srh_dir, tmp_path):
+    assert REFERENCE_MODELS == {"poisson", "continuity", "srh", "mobility.constant"}
+    assert reference_applicable(load_run(base_dir)) == (True, "")
+    applicable, reason = reference_applicable(load_run(no_srh_dir))
+    assert applicable is False and "mobility.constant" in reason and "srh" in reason
+    reordered = tmp_path / "run"  # 순서는 상관없다(집합이 같으면 적용 가능)
+    _make_primary(reordered, models=["mobility.constant", "srh", "continuity", "poisson"])
+    assert reference_applicable(load_run(reordered)) == (True, "")
+
+
+def test_run_reference_makes_no_children_when_models_are_not_solvable(no_srh_dir):
+    assert not (no_srh_dir / "ref").exists() and not (no_srh_dir / "ref-fine").exists()
+    assert load_run(no_srh_dir).meta["children"] == []
+
+
+def test_not_applicable_cards_are_null_with_reason_and_two_cards_are_judged(no_srh_dir, tmp_path):
+    result = {c.id: c for c in run_cards(no_srh_dir)}
+    assert list(result) == IDS
+    reason = reference_applicable(load_run(no_srh_dir))[1]
+    for card_id in NOT_APPLICABLE:
+        card = result[card_id]
+        assert card.passed is None and card.value is None, card_id
+        assert card.details == {"reason": reason} and (card.limit, card.unit) == CARDS[card_id][1:]
+    assert result["S1-2"].passed is True and result["S1-5"].passed is True
+    copy = tmp_path / "run"
+    shutil.copytree(no_srh_dir, copy)
+    write_verify(copy, list(result.values()))
+    doc = json.loads((copy / "verify.json").read_text(encoding="utf-8"))
+    assert [c["id"] for c in doc["cards"] if c["passed"] is None] == NOT_APPLICABLE
+    assert doc["noise_floor"]["ref"] is None and doc["noise_floor"]["ref_fine"] is None
 
 
 def test_verify_import_does_not_load_devsim():

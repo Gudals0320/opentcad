@@ -6,10 +6,14 @@
 - ref-fine/(role reference-fine): 같은 노드를 두 번 반분(``refine_nodes(x, 2)``)하고 도핑은 primary input.yaml에서
   ``net_doping``으로 다시 평가한다.
 둘 다 primary와 같은 결과 형식으로 쓰고 primary run.json children에 올린다. devsim을 import하지 않는다.
+
+참조 솔버는 상수 이동도·SRH 물리(``refsolver/params.py``)만 푼다. primary의 ``physics.models``가 그 조합과 다르면
+(srh를 끄거나 Klaassen을 켠 실행) ``run_reference``는 ref/를 만들지 않는다. 카드 쪽 처리는 ``cards.run_cards``다.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -31,7 +35,6 @@ from opentcad.refsolver import (
 )
 from opentcad.results import Run, RunWriter, load_run
 from opentcad.structure import load_structure, net_doping
-from opentcad.units import INTERNAL_UNIT
 
 TOL = 1e-10
 MAX_ITERATIONS = 50
@@ -41,6 +44,17 @@ REFINE_LEVELS = 2  # 257 -> 1025 노드(S1-6)
 
 SAME_NODES = ("ref", "reference-same-nodes")
 FINE = ("ref-fine", "reference-fine")
+
+# 참조 솔버가 푸는 물리: Poisson·연속, 상수 이동도, SRH(refsolver/params.py의 mu_n·mu_p, taun·taup).
+REFERENCE_MODELS = frozenset({"poisson", "continuity", "srh", "mobility.constant"})
+
+
+def reference_applicable(primary: Run) -> tuple[bool, str]:
+    """(참조 솔버·해석식을 쓸 수 있는가, 쓸 수 없을 때의 까닭). primary input.yaml의 ``physics.models`` 집합이 REFERENCE_MODELS와 같을 때만 참이다."""
+    models = set(load_structure(primary.path / "input.yaml").physics.models)
+    if models == REFERENCE_MODELS:
+        return True, ""
+    return False, f"참조 솔버·해석식은 {sorted(REFERENCE_MODELS)} 조합만 푼다(이 실행: {sorted(models)})"
 
 
 def single_region(primary: Run) -> str:
@@ -69,15 +83,23 @@ def _parameters(primary: Run, material: str) -> tuple[Parameters, set[str]]:
     if temperature is None:
         raise ValueError("primary run.json에 temperature가 없다")
     table = (primary.meta.get("parameters") or {}).get(material, {})
-    overrides = {name: entry["value"] for name, entry in table.items() if str(entry["source"]).startswith("input:")}
+    fields = {f.name for f in dataclasses.fields(Parameters)}
+    overrides = {
+        name: entry["value"]
+        for name, entry in table.items()
+        if name in fields and str(entry["source"]).startswith("input:")
+    }
     return Parameters(T=float(temperature), **overrides), set(overrides)
 
 
 def _parameter_record(params: Parameters, material: str, overridden: set[str]) -> dict:
+    fields = {f.name for f in dataclasses.fields(Parameters)}
     record = {}
     for name, spec in MATERIALS[material].items():
+        if name not in fields:  # 참조 솔버가 모르는 모델 파라미터(Klaassen 등)
+            continue
         source = "primary run.json(input:)" if name in overridden else "opentcad.refsolver.Parameters 기본값"
-        record[name] = {"value": getattr(params, name), "unit": INTERNAL_UNIT[spec.kind], "source": source}
+        record[name] = {"value": getattr(params, name), "unit": spec.display_unit, "source": source}
     return {material: record}
 
 
@@ -174,9 +196,14 @@ def _add_children(primary_dir: Path, children: list[dict]) -> None:
 
 
 def run_reference(primary_dir: Path) -> None:
-    """primary_dir에 ref/(같은 노드)와 ref-fine/(두 번 반분)을 만들고 run.json children에 올린다."""
+    """primary_dir에 ref/(같은 노드)와 ref-fine/(두 번 반분)을 만들고 run.json children에 올린다.
+
+    참조 솔버가 풀 수 없는 모델 조합(``reference_applicable``이 거짓)이면 아무것도 만들지 않고 돌아간다.
+    """
     primary_dir = Path(primary_dir)
     primary = load_run(primary_dir)
+    if not reference_applicable(primary)[0]:
+        return
     region = single_region(primary)
     material = primary.mesh.regions[region].material
     x = primary.mesh.regions[region].coords[:, 0]

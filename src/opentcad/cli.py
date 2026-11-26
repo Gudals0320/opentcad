@@ -18,7 +18,7 @@ from opentcad.report import build_report
 from opentcad.results import load_run
 from opentcad.run import run_structure, targets
 from opentcad.structure import Structure, StructureError, load_structure
-from opentcad.units import INTERNAL_UNIT, format_length
+from opentcad.units import format_length
 from opentcad.verify import Card, run_cards, run_reference, write_verify
 
 EXIT_OK, EXIT_INPUT, EXIT_USAGE, EXIT_SWEEP, EXIT_CARD, EXIT_INTERNAL = range(6)
@@ -64,7 +64,7 @@ def _summary(structure: Structure) -> str:
         )
     overrides, _ = parse_overrides(structure.physics.params or {})
     changed = [
-        f"{material}.{name} = {value:.4g} {INTERNAL_UNIT[MATERIALS[material][name].kind]}"
+        f"{material}.{name} = {value:.4g} {MATERIALS[material][name].display_unit}"
         for material, table in overrides.items()
         for name, value in table.items()
     ]

@@ -1,6 +1,7 @@
 """검증된 1D 구조를 DEVSIM 소자로 조립한다(메쉬, 도핑, 재료 파라미터).
 
-방정식·노드 모델은 만들지 않는다. 식은 ``opentcad.physics.devsim_simple``이 만든다(ARCH 경계).
+구조 파일을 물리 조립의 입력(``DeviceSpec``)으로 바꾸는 일도 여기서 한다. 방정식·노드 모델은 만들지 않는다.
+식은 ``opentcad.physics.assemble``이 모델 카탈로그의 순서로 만든다(ARCH 경계).
 메쉬 선 값과 전극 위치는 구조 파일의 내부 단위(cm)를 그대로 DEVSIM에 넣는다.
 """
 
@@ -12,7 +13,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from opentcad.physics import devsim_simple
+from opentcad.physics import assemble
+from opentcad.physics.assemble import ContactSpec, DeviceSpec, RegionSpec
+from opentcad.physics.params import parse_overrides
 from opentcad.structure import Structure, net_doping
 
 MESH = "mesh"
@@ -30,11 +33,22 @@ class DeviceInfo:
     contacts: list[str]
 
 
-def build_device(ds: types.ModuleType, structure: Structure, params: dict[str, float]) -> DeviceInfo:
-    """1D 구조(영역 하나, 양끝 전극 둘)로 DEVSIM 소자를 만들고 도핑과 파라미터를 넣는다.
+def structure_spec(structure: Structure) -> DeviceSpec:
+    """1D 구조(영역 하나)의 물리 조립 명세. 켠 모델과 파라미터 덮어쓰기는 구조 파일의 ``physics``에서 온다."""
+    region = structure.regions[0]
+    return DeviceSpec(
+        device=DEVICE,
+        dimension=1,
+        models=tuple(structure.physics.models),
+        regions=(RegionSpec(region.name, region.material),),
+        contacts=tuple(ContactSpec(c.name, region.name, c.type) for c in structure.contacts),
+        temperature=structure.temperature,
+        overrides=parse_overrides(structure.physics.params or {})[0],
+    )
 
-    ``params``는 ``opentcad.physics.params.devsim_parameters``가 만든 DEVSIM 이름 → 값 dict다.
-    """
+
+def build_device(ds: types.ModuleType, structure: Structure, spec: DeviceSpec) -> DeviceInfo:
+    """1D 구조(영역 하나, 양끝 전극 둘)로 DEVSIM 소자를 만들고 도핑과 재료 파라미터를 넣는다."""
     lines = structure.mesh.x
     region = structure.regions[0]
     ds.create_1d_mesh(mesh=MESH)
@@ -50,6 +64,6 @@ def build_device(ds: types.ModuleType, structure: Structure, params: dict[str, f
 
     x = np.asarray(ds.get_node_model_values(device=DEVICE, region=region.name, name="x"))
     donors, acceptors = net_doping(structure, region.name, x)
-    devsim_simple.set_doping(ds, DEVICE, region.name, donors, acceptors)
-    devsim_simple.set_silicon_parameters(ds, DEVICE, region.name, params, structure.temperature)
+    assemble.set_doping(ds, DEVICE, region.name, donors, acceptors)
+    assemble.set_parameters(ds, spec)
     return DeviceInfo(DEVICE, region.name, [c.name for c in structure.contacts])

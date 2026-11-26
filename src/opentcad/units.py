@@ -17,6 +17,7 @@ UNITS: dict[str, dict[str, float]] = {
     "temperature": {"K": 1.0},
     "concentration": {"cm^-3": 1.0},
     "mobility": {"cm^2/(V*s)": 1.0, "cm^2/V/s": 1.0},
+    "velocity": {"cm/s": 1.0},
     "dimensionless": {},
 }
 
@@ -28,11 +29,12 @@ INTERNAL_UNIT: dict[str, str] = {
     "temperature": "K",
     "concentration": "cm^-3",
     "mobility": "cm^2/(V*s)",
+    "velocity": "cm/s",
     "dimensionless": "1",
 }
 
 # 단위를 생략할 수 있는 종류: 생략하면 내부 단위로 읽는다.
-BARE_ALLOWED = {"concentration", "mobility", "dimensionless"}
+BARE_ALLOWED = {"concentration", "mobility", "velocity", "dimensionless"}
 
 _KIND_KO = {
     "length": "길이",
@@ -41,6 +43,7 @@ _KIND_KO = {
     "temperature": "온도",
     "concentration": "농도",
     "mobility": "이동도",
+    "velocity": "속도",
     "dimensionless": "무차원 수",
 }
 

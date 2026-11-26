@@ -24,7 +24,7 @@ from opentcad.verify.compare import (
     noise_floor,
     zero_bias_points,
 )
-from opentcad.verify.reference import end_contacts, single_region
+from opentcad.verify.reference import end_contacts, reference_applicable, single_region
 
 SCHEMA_VERSION = 1
 
@@ -302,6 +302,11 @@ def _unjudged(card_id: str, reason: str) -> Card:
     return Card(card_id, title, False, None, limit, unit, {"reason": reason})
 
 
+def _not_applicable(card_id: str, reason: str) -> Card:
+    title, limit, unit = CARDS[card_id]
+    return Card(card_id, title, None, None, limit, unit, {"reason": reason})
+
+
 def _child(primary: Run, label: str) -> tuple[Run | None, str | None]:
     try:
         return primary.child(label), None
@@ -310,8 +315,16 @@ def _child(primary: Run, label: str) -> tuple[Run | None, str | None]:
 
 
 def run_cards(primary_dir: Path) -> list[Card]:
-    """primary_dir과 그 children(ref, ref-fine)을 읽어 카드 8장을 만든다. 없는 하위 실행에 기대는 카드는 passed False."""
+    """primary_dir과 그 children(ref, ref-fine)을 읽어 카드 8장을 만든다. 없는 하위 실행에 기대는 카드는 passed False.
+
+    참조 솔버가 풀 수 없는 모델 조합이면(``reference_applicable``) 참조 솔버·해석식에 기대는 S1-1·3·4·6·7·8은
+    그 까닭으로 해당 없음(None)이고, 참조 실행 없이 판정하는 S1-2·S1-5만 판정한다.
+    """
     d = load_run(primary_dir)
+    applicable, reason = reference_applicable(d)
+    if not applicable:
+        judged = {"S1-2": card_s1_2(d), "S1-5": card_s1_5(d)}
+        return [judged[card_id] if card_id in judged else _not_applicable(card_id, reason) for card_id in CARDS]
     r, r_reason = _child(d, "ref")
     f, f_reason = _child(d, "ref-fine")
 

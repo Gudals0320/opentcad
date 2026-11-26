@@ -5,7 +5,7 @@ pydantic 스키마(schema.py)가 필드 하나로 알 수 있는 오류를 걸�
 ``StructureError``로 돌려주고, 줄마다 ``<파일>: <위치>: <까닭>``이다. 위치는 점으로 잇는다(``doping.1.x``).
 
 검사 순서: 스키마 오류 → 구간 검사(메쉬·영역 겹침·도핑·전극 범위) → 일관성 검사(재료·이름·참조·
-스윕 값) → 1단계 제한(dimension, 영역 수, 전극 배치, 모델 조합, 스윕 시작점). 구간 검사를 제한보다
+스윕 값) → 1단계 제한(dimension, 영역 수, 전극 배치, 모델 조합·도핑, 스윕 시작점). 구간 검사를 제한보다
 먼저 하되 모두 보고한다. 스키마 오류가 있어도 나머지 검사는 값을 하나씩 느슨하게 읽어(읽히지 않는
 값은 건너뛰고) 계속한다. 같은 오류를 두 번 말하지 않는다.
 
@@ -22,8 +22,8 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from opentcad.physics.models import MODELS, STAGE1_MODELS
-from opentcad.physics.params import MATERIALS, parse_overrides
+from opentcad.physics.models import check
+from opentcad.physics.params import MATERIAL_CLASS, MATERIALS, parse_overrides
 from opentcad.structure.schema import AXES, Structure, _conv, _extent, _interval
 from opentcad.units import format_length
 
@@ -307,10 +307,6 @@ def _consistency(raw: dict) -> list[Issue]:
 
     physics = raw.get("physics")
     if isinstance(physics, dict):
-        if isinstance(physics.get("models"), list):
-            for i, name in enumerate(physics["models"]):
-                if isinstance(name, str) and name not in MODELS:
-                    issues.append(Issue(f"physics.models.{i}", f"모르는 모델 '{name}' (아는 모델: {', '.join(MODELS)})"))
         if isinstance(physics.get("params"), dict):
             issues.extend(Issue(loc, message) for loc, message in parse_overrides(physics["params"])[1])
 
@@ -333,18 +329,84 @@ def _stage1_limits(raw: dict, dimension: object) -> list[Issue]:
     if dimension == 1:
         if len(_items(raw, "regions")) >= 2:
             issues.append(Issue("regions", "1D 다중 영역은 아직 지원하지 않음(영역은 1개만 쓴다)"))
+        for i, d in _items(raw, "regions"):
+            if _material_class(d.get("material")) == "insulator":
+                issues.append(Issue(f"regions.{i}.material", "1D 실행은 반도체 영역 하나만 받는다"))
         issues.extend(_contact_limits(raw))
-
-    physics = raw.get("physics")
-    models = physics.get("models") if isinstance(physics, dict) else None
-    if isinstance(models, list) and models and all(isinstance(m, str) and m in MODELS for m in models):
-        if set(models) != STAGE1_MODELS:
-            issues.append(
-                Issue("physics.models", f"1단계는 {', '.join(MODELS)} 네 모델을 함께 켠 조합만 실행한다")
-            )
+    issues.extend(_model_issues(raw, dimension))
     for i, sweep, start, *_ in _sweeps(raw):
         if start is not None and start != 0:
             issues.append(Issue(f"solve.{i}.sweep.from", f"1단계는 from 0 V만(열평형에서 시작) 받는다: {sweep['from']!r}"))
+    return issues
+
+
+def _material_class(material: object) -> str | None:
+    return MATERIAL_CLASS.get(material) if isinstance(material, str) else None
+
+
+def _model_issues(raw: dict, dimension: object) -> list[Issue]:
+    """``physics.models`` 조합 규칙(카탈로그), 1D 실행 조건, 꺼진 모델의 파라미터 덮어쓰기, Klaassen 도핑."""
+    physics = raw.get("physics")
+    models = physics.get("models") if isinstance(physics, dict) else None
+    if not (isinstance(models, list) and all(isinstance(m, str) for m in models)):
+        return []  # 형이 틀린 목록은 스키마가 이미 말했다
+    # 3D는 "아직 지원하지 않음" 한 줄로 거부되므로 모델 차원 검사는 하지 않는다(2D 기준으로 이름·조합만 본다).
+    issues = [
+        Issue(f"physics.models.{suffix}" if suffix else "physics.models", message)
+        for suffix, message in check(models, 1 if dimension == 1 else 2)
+    ]
+    if dimension == 1:
+        if "continuity" not in models:
+            issues.append(Issue("physics.models", "1D 실행은 continuity가 필요하다(단자 전류)"))
+        if "mobility.klaassen" in models:
+            issues.extend(_klaassen_doping(raw, models.index("mobility.klaassen")))
+    if isinstance(physics.get("params"), dict):
+        for material, table in parse_overrides(physics["params"])[0].items():
+            for name in table:
+                model = MATERIALS[material][name].model
+                if model is not None and model not in models:
+                    issues.append(Issue(f"physics.params.{material}.{name}", f"모델 '{model}'이 꺼져 있어 쓰이지 않는다"))
+    return issues
+
+
+def _uncovered(span: tuple[float, float], intervals: list[tuple[float, float]], eps: float) -> tuple[float, float] | None:
+    """``span``에서 ``intervals``의 합집합이 덮지 못하는 첫 구간(모두 덮으면 None)."""
+    cursor = span[0]
+    for start, stop in sorted(intervals):
+        if start > cursor + eps:
+            return cursor, start
+        cursor = max(cursor, stop)
+    return (cursor, span[1]) if cursor < span[1] - eps else None
+
+
+def _klaassen_doping(raw: dict, index: int) -> list[Issue]:
+    """``mobility.klaassen``은 반도체 영역 전체에서 donor와 acceptor가 모두 양수여야 한다.
+
+    원본 식(Klaassen.py)이 Donors 또는 Acceptors가 0인 곳에서 0으로 나눠(Z_D·Z_A) DEVSIM이 치명 오류를
+    내므로(klaassen.md), YAML에서 한 종류의 도핑 구간 합집합이 영역을 덮지 못하면 거부한다.
+    """
+    issues: list[Issue] = []
+    materials = {i: d.get("material") for i, d in _items(raw, "regions")}
+    for i, name, (lo, hi) in _region_intervals(raw):
+        if _material_class(materials[i]) != "semiconductor":
+            continue
+        for species in ("donor", "acceptor"):
+            intervals = [
+                iv
+                for _, d in _items(raw, "doping")
+                if d.get("region") == name and d.get("species") == species
+                for iv in [_lenient(_interval, d.get("x"))]
+                if iv is not None
+            ]
+            gap = _uncovered((lo, hi), intervals, _LENGTH_REL_TOL * (hi - lo))
+            if gap is not None:
+                issues.append(
+                    Issue(
+                        f"physics.models.{index}",
+                        "mobility.klaassen은 donor·acceptor가 영역 전체에서 양수여야 한다(원본 식이 0 도핑에서 0으로 나눈다): "
+                        f"영역 '{name}'에 {species} 도핑이 없는 구간 {_span(gap)}",
+                    )
+                )
     return issues
 
 

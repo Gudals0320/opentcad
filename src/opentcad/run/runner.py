@@ -1,6 +1,7 @@
 """DEVSIM 실행 루프: 열평형, 스윕마다 열평형에서 시작하는 바이어스 램프, 점별 기록.
 
-순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 소자 조립 -> 열평형(전위만 -> 드리프트-확산) -> 열평형 해 보관
+순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` ->
+``assemble.drift_diffusion``, 켠 모델은 구조 파일의 ``physics.models``) -> 열평형 해 보관
 -> 구조 파일의 solve 항목마다 (모든 전극 0 V로 열평형 해를 되돌려 0 V에서 한 번 풀어 점 0으로 저장 ->
 ``ramp``로 목표 바이어스를 따라가며 수렴한 요청 점마다 기록). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
@@ -18,12 +19,12 @@ from importlib import metadata
 from pathlib import Path
 
 from opentcad.engine import EXTENDED_PARAMETERS, engine_info, load_devsim, set_precision
-from opentcad.physics import devsim_simple
-from opentcad.physics.params import devsim_parameters, parse_overrides, resolve_material
+from opentcad.physics import assemble
+from opentcad.physics.contacts import set_bias
 from opentcad.results import RunWriter
 from opentcad.results.writer import KIND
 from opentcad.run import extract
-from opentcad.run.device import DeviceInfo, build_device
+from opentcad.run.device import DeviceInfo, build_device, structure_spec
 from opentcad.run.sweep import SolveOutcome, ramp, targets
 from opentcad.structure import Structure
 
@@ -92,9 +93,8 @@ class _Run:
         self.source_text = source_text
         self.solver = structure.solver
         region = structure.regions[0]
-        overrides, _ = parse_overrides(structure.physics.params or {})
-        self.resolved = resolve_material(region.material, overrides.get(region.material))
-        self.params = devsim_parameters(self.resolved, structure.temperature)
+        self.spec = structure_spec(structure)
+        self.resolved = assemble.resolved_parameters(self.spec)[region.material]
         self.info: DeviceInfo
         self.state: dict | None = None
         self.writer: RunWriter
@@ -158,7 +158,7 @@ class _Run:
     def _execute(self) -> None:
         region = self.structure.regions[0]
         self.writer.write_input(self.source_text)
-        self.info = build_device(self.ds, self.structure, self.params)
+        self.info = build_device(self.ds, self.structure, self.spec)
         regions, contacts = extract.mesh_arrays(self.ds, self.info)
         self.writer.write_mesh(
             regions,
@@ -180,8 +180,8 @@ class _Run:
 
     def _equilibrate(self) -> dict | None:
         """전위만 -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None."""
-        s, info = self.solver, self.info
-        devsim_simple.setup_potential_only(self.ds, info.device, info.region, info.contacts)
+        s = self.solver
+        assemble.potential_only(self.ds, self.spec)
         outcome = extract.dc_solve(
             self.ds,
             absolute_error=s.potential_absolute_error,
@@ -191,16 +191,16 @@ class _Run:
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
         if not outcome.converged:
             return None
-        devsim_simple.setup_drift_diffusion(self.ds, info.device, info.region, info.contacts)
+        assemble.drift_diffusion(self.ds, self.spec)
         outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
-        return extract.solution_values(self.ds, info) if outcome.converged else None
+        return extract.solution_values(self.ds, self.info) if outcome.converged else None
 
     def _rebuild(self) -> None:
         """소자를 새로 만들고 열평형을 다시 푼다(``self.state``가 None이면 실패)."""
         self.ds.reset_devsim()
         set_precision(self.ds, True)
-        self.info = build_device(self.ds, self.structure, self.params)
+        self.info = build_device(self.ds, self.structure, self.spec)
         self.state = self._equilibrate()
 
     # 스윕 -----------------------------------------------------------------
@@ -210,7 +210,7 @@ class _Run:
         sweep = entry.sweep
         grid = targets(sweep.start, sweep.stop, sweep.step)
         for contact in self.info.contacts:
-            devsim_simple.set_bias(self.ds, self.info.device, contact, 0.0)
+            set_bias(self.ds, self.info.device, contact, 0.0)
         extract.restore_solution(self.ds, self.info, self.state)
         outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
         self._record(entry.name, 0, sweep.contact, grid[0], 0.0, outcome)
@@ -222,7 +222,7 @@ class _Run:
         self._store_point(entry.name, 0, sweep.contact, grid[0])
 
         def solve_at(bias: float) -> SolveOutcome:
-            devsim_simple.set_bias(self.ds, self.info.device, sweep.contact, bias)
+            set_bias(self.ds, self.info.device, sweep.contact, bias)
             return self._solve(self.solver.max_iterations)
 
         def log(point: int | None, bias: float, step: float, outcome: SolveOutcome) -> None:

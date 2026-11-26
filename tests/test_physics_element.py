@@ -1,0 +1,153 @@
+"""요소 계열 모듈 등가 시험: 전류 방향 전계, Philips 표면 이동도, 속도 포화, 요소 기반 전자 연속.
+
+2D 소자 o에는 원본(devsim.python_packages)을, 소자 n에는 옮긴 함수를 같은 인자·순서로 불러 `_equiv.snapshot`을
+비트 단위로 비교한다. 선행 상태(Klaassen bulk 이동도, 전위, 드리프트-확산, 접촉 방정식)는 두 소자에 원본으로 같게 깐다.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from _equiv import assert_same, devices_1d, devices_2d, seed, snapshot
+
+from opentcad.engine import load_devsim, set_precision
+from opentcad.physics import current_direction, element_continuity, philips_surface, velocity_saturation
+
+DEVICES = ("o", "n")
+CONTACTS = ("a", "b")
+REGION = "r"
+
+
+@pytest.fixture
+def ds():
+    """시작과 끝에 reset. 끝에서는 정밀도 파라미터도 먼저 꺼 같은 프로세스의 뒤 시험이 double로 돈다."""
+    devsim = load_devsim()
+    devsim.reset_devsim()
+    yield devsim
+    set_precision(devsim, False)
+    devsim.reset_devsim()
+
+
+@pytest.fixture
+def old(ds):
+    """원본 모듈 묶음(소자 o에 쓴다). 원본은 모듈 수준에서 devsim 함수를 가져오므로 devsim을 불러온 뒤에 가져온다."""
+    from devsim.python_packages import Klaassen, mos_physics, simple_physics
+
+    return type("Old", (), {"klaassen": Klaassen, "mos": mos_physics, "sp": simple_physics})
+
+
+DOPING_FLOOR = 1e3  # cm^-3. Klaassen의 Z_D = 1 + 1/(c_D + (Nref_D/Donors)^2)는 Donors = 0에서 pow(0, -1)이라 평가되지 않는다.
+
+
+def _floor_doping(ds, device):
+    """`seed`가 0으로 둔 쪽의 Donors·Acceptors를 작은 양수로 올린다."""
+    for name in ("Donors", "Acceptors"):
+        values = np.asarray(ds.get_node_model_values(device=device, region=REGION, name=name))
+        ds.set_node_values(device=device, region=REGION, name=name, values=np.maximum(values, DOPING_FLOOR).tolist())
+
+
+def _setup_2d_prerequisites(ds, old):
+    """두 소자에 같은 선행 상태: seed, Klaassen bulk 이동도, 전위, 드리프트-확산, 접촉 a·b의 전위·캐리어 방정식."""
+    devices_2d(ds)
+    for device in DEVICES:
+        seed(ds, device, REGION)
+        _floor_doping(ds, device)
+        old.klaassen.Set_Mobility_Parameters(device, REGION)
+        old.klaassen.Klaassen_Mobility(device, REGION)
+        old.sp.CreateSiliconPotentialOnly(device, REGION)
+        old.sp.CreateSiliconDriftDiffusion(device, REGION, "mu_bulk_e", "mu_bulk_h")
+        for contact in CONTACTS:
+            ds.set_parameter(device=device, name=f"{contact}_bias", value=0.0)
+            old.sp.CreateSiliconPotentialOnlyContact(device, REGION, contact)
+            old.sp.CreateSiliconDriftDiffusionAtContact(device, REGION, contact)
+
+
+def _same(ds):
+    assert_same(snapshot(ds, "o"), snapshot(ds, "n"))
+
+
+def test_equiv_kla_element_sequence(ds, old):
+    """원본 gmsh_mos2d_kla.py의 요소 계열 호출 순서(전류 방향 전계 → 표면 이동도 → 속도 포화 → 요소 전류·방정식·접촉)."""
+    _setup_2d_prerequisites(ds, old)
+
+    old.mos.CreateNormalElectricFieldFromCurrentFlow("o", REGION, "ElectronCurrent")
+    old.mos.CreateNormalElectricFieldFromCurrentFlow("o", REGION, "HoleCurrent")
+    old.klaassen.Philips_Surface_Mobility("o", REGION, "Enormal_ElectronCurrent", "Enormal_HoleCurrent")
+    old.klaassen.Philips_VelocitySaturation("o", REGION, "mu_vsat_e", "mu_e_0", "Eparallel_ElectronCurrent", "vsat_e")
+    old.mos.CreateElementElectronCurrent2d("o", REGION, "ElementElectronCurrent", "mu_vsat_e")
+    old.mos.CreateElementElectronContinuityEquation("o", REGION, "ElementElectronCurrent")
+    for contact in CONTACTS:
+        old.mos.CreateElementContactElectronContinuityEquation("o", contact, "ElementElectronCurrent")
+
+    current_direction.create_from_current_flow(ds, "n", REGION, "ElectronCurrent")
+    current_direction.create_from_current_flow(ds, "n", REGION, "HoleCurrent")
+    philips_surface.create_philips_surface(ds, "n", REGION, "Enormal_ElectronCurrent", "Enormal_HoleCurrent")
+    velocity_saturation.create_philips_vsat(
+        ds, "n", REGION, velocity_saturation.ELECTRON, philips_surface.ELECTRON, "Eparallel_ElectronCurrent", "vsat_e"
+    )
+    element_continuity.create_electron_current(ds, "n", REGION, element_continuity.CURRENT, velocity_saturation.ELECTRON)
+    element_continuity.create_electron_equation(ds, "n", REGION, element_continuity.CURRENT)
+    for contact in CONTACTS:
+        element_continuity.create_contact(ds, "n", contact, element_continuity.CURRENT)
+
+    snap = snapshot(ds, "n")
+    for key in (
+        "region/r/element/Enormal_ElectronCurrent",
+        "region/r/element/Eparallel_ElectronCurrent",
+        "region/r/element/mu_e_0",
+        "region/r/element/mu_h_0",
+        "region/r/element/mu_vsat_e",
+        "region/r/element/ElementElectronCurrent:Potential@en2",
+        "region/r/equation/ElectronContinuityEquation",
+        "contact/a/equation/ElectronContinuityEquation",
+        "contact/b/equation/ElectronContinuityEquation",
+    ):
+        assert key in snap, key
+    # 요소 방정식이 edge 기반 정의를 대체했다(같은 이름, 요소 전류 모델을 쓴다).
+    assert snap["region/r/equation/ElectronContinuityEquation"]["element_model"] == "ElementElectronCurrent"
+    assert np.all(np.isfinite(snap["region/r/element/mu_vsat_e"]))
+    _same(ds)
+
+
+def test_equiv_vsat_without_surface_mobility(ds, old):
+    """표면 이동도 없이 속도 포화만: 입력 이동도는 Klaassen bulk `mu_bulk_e`."""
+    _setup_2d_prerequisites(ds, old)
+
+    old.mos.CreateNormalElectricFieldFromCurrentFlow("o", REGION, "ElectronCurrent")
+    old.klaassen.Philips_VelocitySaturation("o", REGION, "mu_vsat_e", "mu_bulk_e", "Eparallel_ElectronCurrent", "vsat_e")
+
+    current_direction.create_from_current_flow(ds, "n", REGION, "ElectronCurrent")
+    velocity_saturation.create_philips_vsat(
+        ds, "n", REGION, velocity_saturation.ELECTRON, "mu_bulk_e", "Eparallel_ElectronCurrent", "vsat_e"
+    )
+
+    snap = snapshot(ds, "n")
+    assert "region/r/element/mu_vsat_e:Holes@en0" in snap
+    assert "region/r/element/mu_e_0" not in snap
+    _same(ds)
+
+
+def test_equiv_element_current_with_constant_mobility(ds, old):
+    """요소 전류를 상수 이동도 이름 `mu_n`으로: 요소 전류·방정식·접촉만 부른다."""
+    _setup_2d_prerequisites(ds, old)
+
+    old.mos.CreateElementElectronCurrent2d("o", REGION, "ElementElectronCurrent", "mu_n")
+    old.mos.CreateElementElectronContinuityEquation("o", REGION, "ElementElectronCurrent")
+    for contact in CONTACTS:
+        old.mos.CreateElementContactElectronContinuityEquation("o", contact, "ElementElectronCurrent")
+
+    element_continuity.create_electron_current(ds, "n", REGION, element_continuity.CURRENT, "mu_n")
+    element_continuity.create_electron_equation(ds, "n", REGION, element_continuity.CURRENT)
+    for contact in CONTACTS:
+        element_continuity.create_contact(ds, "n", contact, element_continuity.CURRENT)
+
+    assert "region/r/element/ElementElectronCurrent" in snapshot(ds, "n")
+    _same(ds)
+
+
+def test_create_from_current_flow_rejects_1d(ds):
+    """1D 소자에서는 원본과 같이 ValueError("Supported in 2d only")."""
+    devices_1d(ds)
+    seed(ds, "n", REGION)
+    with pytest.raises(ValueError, match="Supported in 2d only"):
+        current_direction.create_from_current_flow(ds, "n", REGION, "ElectronCurrent")
