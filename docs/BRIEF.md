@@ -37,17 +37,20 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 
 | 주제 | 정한 것 | 까닭 |
 |---|---|---|
-| 엔진 | DEVSIM 2.12.0(pip, 버전 고정). 기본은 수정하지 않는다 | 검증된 엔진 위에 물리·흐름·검증을 쌓는 것이 목표. 엔진을 고칠 일은 필요성을 문서로 남긴 뒤 fork하고 upstream 기여를 우선한다 |
+| 엔진 | DEVSIM 2.12.0(pip, 버전 고정). 기본은 수정하지 않는다. 원본 예제 비교는 PyPI 2.12.0과 같은 GitHub 태그 `v2.12.0rc2` 기준 | 검증된 엔진 위에 물리·흐름·검증을 쌓는 것이 목표. 엔진을 고칠 일은 필요성을 문서로 남긴 뒤 fork하고 upstream 기여를 우선한다 |
 | 수학 라이브러리 | Windows에서는 pip `mkl`을 함께 설치한다 | DEVSIM은 BLAS/LAPACK을 실행 중에 불러오며, 없으면 `import devsim`이 실패한다 |
-| 파이썬·환경 | Python 3.12, uv(pyproject + uv.lock) | 고정·재현 가능한 환경 |
-| 3D 메쉬 | Gmsh 4.15.2 Python API로 만들고 DEVSIM `create_gmsh_mesh`로 읽는다 | DEVSIM 내장 메셔는 1D와 2D(직사각 격자)만 있다 |
+| 파이썬·환경 | Python 3.12(`.python-version`), uv(pyproject + uv.lock) | 고정·재현 가능한 환경 |
+| 3D 메쉬 | Gmsh 4.15.2 Python API, msh 2.2(`Mesh.MshFileVersion = 2.2`)로 써서 DEVSIM `create_gmsh_mesh`로 읽는다 | DEVSIM 내장 메셔는 1D·2D만 있고, DEVSIM은 msh 2.1·2.2만 읽는다 |
+| 2D 메셔 전극 | 소자를 얇은 공기 영역으로 두르고 전극을 그 경계 선에 둔다 | 격자 바깥 경계의 전극은 소리 없이 안 만들어진다 |
+| 점별 수렴 기록 | `solve(info=True)`의 dict를 쓴다(값은 Newton 갱신량 노름) | 실패해도 예외 없이 `converged = False`와 기록이 남는다 |
+| 병렬 실행 | DEVSIM은 프로세스마다 한 스레드에서만 부르고, 배치는 프로세스로 나눈다 | 다른 스레드의 동시 호출은 RuntimeError |
 | 물리 코드 출처 | DEVSIM `python_packages`(Apache-2.0)를 가져와 재구성하고, NOTICE와 파일 머리에 출처를 적는다 | 라이선스 의무와 추적성 |
 | 단위 | 내부는 DEVSIM 관례(cm, s, V, K). YAML 길이는 단위를 붙여 쓴다(예: `20 nm`), 농도는 cm^-3 | 엔진과 같은 단위로 변환 실수를 줄이고, 입력은 사람이 읽기 쉽게 |
 | 참조 솔버 독립성 | `refsolver`는 devsim을 import하지 않는다 | 교차 확인이 같은 코드를 두 번 재는 일이 되지 않게 |
 | 라이선스 | Apache-2.0, 저작권 표기는 "opentcad contributors" | DEVSIM과 같은 라이선스라 가져온 코드와 섞기 쉽다 |
 | 문서 언어 | 한국어(식별자·기술 용어는 원문) | 사용자가 정함 |
 | 1D 참조 솔버 | 기존 프로토타입 없이 새로 작성한다. box 방법 + Scharfetter–Gummel + 완전 결합 Newton, 물리식과 상수는 DEVSIM `simple_physics`와 같게 | 같은 식을 독립 구현해야 교차 확인이 된다 |
-| 1단계 일치 기준 | 열평형 전위 분포와 순·역방향 I–V의 점별 상대 오차 ≤ 1%. 수치 잡음 바닥 아래 전류는 뺀다 | 스펙의 "같은 조건에서 1% 이내"를 잴 수 있게 정함 |
+| 판정 기준 | `docs/testing.md`의 정의(S1-1…S6-4)를 따른다. 상수·재료값은 DEVSIM `simple_physics` 기본값을 쓴다 | 완료 기준을 시험으로 재고, 비교하는 쪽이 모두 같은 값을 쓰게 |
 | 구조 파일 형식 | `examples/diode1d.yaml` 머리의 규칙: 축별 구간(1D x, 2D x·y, 3D x·y·z), 반열린 구간 [시작, 끝), 단위 표기, 구조·물리·스윕을 한 파일에 | 1D·2D·3D가 같은 형식을 쓰고 `sim run <파일>` 하나로 돈다 |
-| 작업 방식 | head 세션이 디렉토리 구조, 판정 기준, 라이브러리 검증, 문서·결정·검토를 맡는다. 기능 구현은 omo 워커가 워크트리 브랜치에서 한다. 에이전트 규칙은 AGENTS.md 하나에 둔다 | 검토를 거친 것만 main에 들어가고, 어떤 에이전트든 같은 규칙을 읽는다 |
+| 작업 방식 | head 세션이 구조, 판정 기준, 라이브러리 검증, 문서·결정, 검토와 main 병합을 맡는다. 기능 구현은 OMO 워커가 별도 체크아웃의 `omo/dev`에서 한다. 에이전트 규칙은 AGENTS.md에 둔다 | `/ulw-execute`는 체크아웃된 브랜치에 바로 합치므로 main과 떼어 둔다 |
 | 만들지 않을 것 | 공정 시뮬레이션, 원자 단위 계산, NEGF 양자 수송(양자 효과는 density gradient까지), 구조 GUI 편집기(v1), 상용 TCAD 파일 형식 호환, 필요성이 입증되기 전의 엔진 재작성 | 범위 고정 |
