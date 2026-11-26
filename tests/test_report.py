@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _graded import graded_nodes
 from opentcad.physics.params import parse_overrides, resolve_material
 from opentcad.refsolver import Device1D, Parameters, solve_equilibrium, solve_sweep
 from opentcad.report import build_report
@@ -30,23 +31,9 @@ UNITS = {"length": "cm", "potential": "V", "concentration": "cm^-3",
 DATA_URI = "data:image/svg+xml;base64,"
 
 
-def _graded_nodes() -> np.ndarray:
-    """간격이 0 -> 0.5 um에서 10 nm -> 1 nm, 0.5 -> 1 um에서 1 -> 10 nm로 선형 변하는 노드(접합 노드 정확히 0.5 um)."""
-
-    def half(a: float, b: float, s_a: float, s_b: float) -> np.ndarray:
-        xs = np.linspace(a, b, 200001)
-        density = 1.0 / (s_a + (s_b - s_a) * (xs - a) / (b - a))
-        cum = np.concatenate([[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(xs))])
-        out = np.interp(np.linspace(0.0, cum[-1], int(round(cum[-1])) + 1), cum, xs)
-        out[0], out[-1] = a, b
-        return out
-
-    return np.concatenate([half(0.0, 0.5e-4, 1e-6, 1e-7), half(0.5e-4, 1e-4, 1e-7, 1e-6)[1:]])
-
-
 def _make_primary(path: Path) -> None:
     structure = load_structure(EXAMPLE)
-    x = _graded_nodes()
+    x = graded_nodes()
     donors, acceptors = net_doping(structure, "si", x)
     device = Device1D(x, donors - acceptors, Parameters(taun=1e-7, taup=1e-7), ("anode", "cathode"))  # 입력의 τ
     resolved = resolve_material("Si", parse_overrides(structure.physics.params)[0]["Si"])

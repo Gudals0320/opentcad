@@ -237,10 +237,43 @@ def test_reject_missing_iv_file(tmp_path):
 def test_reject_missing_mesh_file_and_run_json(tmp_path):
     _make_run(tmp_path / "run")
     (tmp_path / "run" / "mesh.npz").unlink()
-    with pytest.raises(ResultsError, match="mesh.npz"):
+    with pytest.raises(ResultsError, match="mesh.npz") as exc:
         load_run(tmp_path / "run")
+    assert exc.value.path == tmp_path / "run" / "mesh.npz"
     with pytest.raises(ResultsError, match="run.json이 없다"):
         load_run(tmp_path / "empty")
+
+
+def test_reject_corrupt_mesh_npz(tmp_path):
+    _make_run(tmp_path / "run")
+    mesh = tmp_path / "run" / "mesh.npz"
+    mesh.write_bytes(b"not a zip")
+    with pytest.raises(ResultsError, match="손상") as exc:
+        load_run(tmp_path / "run")
+    assert exc.value.path == mesh
+
+
+def test_reject_corrupt_field_npz(tmp_path):
+    _make_run(tmp_path / "run")
+    fpath = tmp_path / "run" / "fields" / "forward" / "0001.npz"
+    fpath.write_bytes(b"not a zip")
+    run = load_run(tmp_path / "run")
+    with pytest.raises(ResultsError, match="손상") as exc:
+        run.fields("forward", 1)
+    assert exc.value.path == fpath
+
+
+def test_reject_bad_field_key(tmp_path):
+    _make_run(tmp_path / "run")
+    fpath = tmp_path / "run" / "fields" / "forward" / "0001.npz"
+    with np.load(fpath, allow_pickle=False) as npz:
+        arrays = {k: npz[k] for k in npz.files}
+    arrays["bad"] = np.zeros(N_NODES)
+    np.savez(fpath, **arrays)
+    run = load_run(tmp_path / "run")
+    with pytest.raises(ResultsError, match="필드 키 형식") as exc:
+        run.fields("forward", 1)
+    assert exc.value.path == fpath
 
 
 def test_reject_length_mismatch_in_iv(tmp_path):

@@ -76,12 +76,16 @@ def _empty(ax: Axes) -> None:
     ax.set_axis_off()
 
 
-def _legend(ax: Axes) -> None:
-    """같은 이름의 항목(스윕마다 그린 같은 계열)은 하나로 합친다."""
+def _legend(ax: Axes, *, above: bool = False) -> None:
+    """같은 이름의 항목(스윕마다 그린 같은 계열)은 하나로 합친다. above면 범례를 축 위에 가로로 둔다(점을 가리지 않게)."""
     handles, labels = ax.get_legend_handles_labels()
     if handles:
         unique = dict(zip(labels, handles))
-        ax.legend(unique.values(), unique.keys(), **LEGEND)
+        if above:
+            ax.legend(unique.values(), unique.keys(), loc="lower left", bbox_to_anchor=(0.0, 1.02, 1.0, 0.2),
+                      mode="expand", ncols=max(1, len(unique)), borderaxespad=0.0, **LEGEND)
+        else:
+            ax.legend(unique.values(), unique.keys(), **LEGEND)
 
 
 # I-V --------------------------------------------------------------------------------------
@@ -170,6 +174,7 @@ def relative_error(data: FigureData) -> bytes:
         ax.set_yscale("log")
         ax.set_xlabel("$V$ (V)")
         ax.set_ylabel("$e_k$ vs DEVSIM")
+        ax.set_title("pointwise relative error")
         ax.grid(True, **GRID)
         _legend(ax)
 
@@ -258,7 +263,7 @@ def newton_iterations(data: FigureData) -> bytes:
         ax.set_xlabel("point")
         ax.set_ylabel("Newton iterations")
         ax.grid(True, **GRID)
-        _legend(ax)
+        _legend(ax, above=True)
 
     return _render(draw)
 

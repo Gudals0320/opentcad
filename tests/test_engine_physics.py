@@ -17,7 +17,7 @@ NM = 1e-7  # cm
 DEVICE = "diode1d"
 CONTACTS = ("anode", "cathode")
 
-# DEVSIM 이름 -> 값. simple_physics.py:44-58, 128-141의 기본값과 같고, tau만 기준 소자 값(1e-7)이다.
+# DEVSIM 이름 -> 값. simple_physics.py:34-44, 127-141의 기본값과 같고, tau만 기준 소자 값(1e-7)이다.
 K_B = 1.3806503e-23
 Q = 1.6e-19
 T = 300.0

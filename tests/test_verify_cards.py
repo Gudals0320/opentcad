@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _graded import graded_nodes
 from opentcad.physics.params import CONSTANTS, MATERIALS, parse_overrides, resolve_material
 from opentcad.refsolver import Device1D, Parameters, solve_equilibrium, solve_sweep
 from opentcad.results import RunWriter, load_run
@@ -27,26 +28,10 @@ UNITS = {"length": "cm", "potential": "V", "concentration": "cm^-3",
          "edge_current_density": "A/cm^2", "terminal_current": "A/cm^2"}
 
 
-def _graded_nodes() -> np.ndarray:
-    """간격이 0 -> 0.5 um에서 10 nm -> 1 nm, 0.5 -> 1 um에서 1 -> 10 nm로 선형 변하는 노드(접합 노드 정확히 0.5 um)."""
-
-    def half(a: float, b: float, s_a: float, s_b: float) -> np.ndarray:
-        xs = np.linspace(a, b, 200001)
-        spacing = s_a + (s_b - s_a) * (xs - a) / (b - a)
-        density = 1.0 / spacing
-        cum = np.concatenate([[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(xs))])
-        t = np.linspace(0.0, cum[-1], int(round(cum[-1])) + 1)
-        out = np.interp(t, cum, xs)
-        out[0], out[-1] = a, b
-        return out
-
-    return np.concatenate([half(0.0, 0.5e-4, 1e-6, 1e-7), half(0.5e-4, 1e-4, 1e-7, 1e-6)[1:]])
-
-
 def _make_primary(path: Path, *, tau_actual: float = 1e-7) -> None:
     """가짜 primary. run.json은 입력의 τ(1e-7, 출처 input:)를 적지만 실제로는 tau_actual로 푼다(변이용)."""
     structure = load_structure(EXAMPLE)
-    x = _graded_nodes()
+    x = graded_nodes()
     donors, acceptors = net_doping(structure, "si", x)
     device = Device1D(x, donors - acceptors, Parameters(taun=tau_actual, taup=tau_actual), ("anode", "cathode"))
     resolved = resolve_material("Si", parse_overrides(structure.physics.params)[0]["Si"])
