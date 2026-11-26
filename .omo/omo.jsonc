@@ -1,10 +1,13 @@
-// opentcad 프로젝트용 OMO 설정: Claude 구독의 Opus 5.5와 Sonnet 5.5만 쓴다.
-// 사용자 설정(~/.omo/omo.jsonc)의 GPT 배정을 이 프로젝트에서만 덮어쓴다. 확인: omo doctor --models
+// opentcad 프로젝트용 OMO 설정: Claude가 지휘·구현하고 Codex가 일반 검증·계획 검토를 맡는다.
+// 사용자 설정(~/.omo/omo.jsonc)을 이 프로젝트에서만 덮어쓴다. 확인: omo doctor --models
 {
   "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
   // 어떤 카테고리·에이전트·재시도 사다리에도 들어가면 안 되는 모델(층마다 합쳐진다)
   "exclude_models": [
-    "gpt-*",
+    "gpt-5*",
+    "gpt-6-*",
+    "gpt-6.1-*",
+    "openai/*",
     "claude-fable-*",
     "claude-haiku-*",
     "claude-opus-4-*",
@@ -22,7 +25,7 @@
     "ultrabrain":         { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "xhigh" },
     "deep-high":          { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "high" },
     "deep-low":           { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "high" },
-    "unspecified-high":   { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "medium" },
+    "unspecified-high":   { "model": "chatgpt-subscription/gpt-6.2-sol", "reasoning": "high" },
     "unspecified-low":    { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "medium" },
     "visual-engineering": { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "high" },
     "artistry":           { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "high" },
@@ -31,12 +34,12 @@
   },
   "agents": {
     "plan-consultant": { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "xhigh" },
-    "plan-reviewer":   { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "xhigh" },
+    "plan-reviewer":   { "model": "chatgpt-subscription/gpt-6.2-astra", "reasoning": "high" },
     "explore":         { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "low" },
     "librarian":       { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "low" }
   },
   // 구독 한도와 429를 막으려고 동시에 도는 하위 작업 수를 묶는다
-  "task": { "provider_concurrency": { "anthropic-subscription": 3 } },
+  "task": { "global_concurrency": 3, "provider_concurrency": { "anthropic-subscription": 3, "chatgpt-subscription": 2 } },
   "_migrations": [
     "2026-08-reasoning-unification"
   ]

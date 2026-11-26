@@ -12,22 +12,23 @@
 
 ## 모델 배정
 
-프로젝트 설정 `.omo/omo.jsonc`가 사용자 설정(`~/.omo/omo.jsonc`)을 이 저장소에서만 덮어써서 Claude 구독의 Opus 5.5와 Sonnet 5.5만 쓰게 한다. `exclude_models`로 GPT, Fable, Haiku, 옛 Claude 모델, API 키 경로(`anthropic/*`)를 모든 사다리에서 뺀다.
+프로젝트 설정 `.omo/omo.jsonc`가 사용자 설정(`~/.omo/omo.jsonc`)을 이 저장소에서만 덮어쓴다. Claude 구독의 Opus 5.5와 Sonnet 5.5가 지휘·설계·구현을 맡고, ChatGPT 구독 경로의 GPT-6.2 Sol과 Astra가 일반 검증·계획 검토를 맡는다. `exclude_models`로 GPT-5 계열, GPT-6 기본 계열, GPT-6.1 계열, Fable, Haiku, 옛 Claude 모델, API 키 경로(`anthropic/*`, `openai/*`)를 모든 사다리에서 뺀다.
 
 | 쓰임 | 모델(추론 수준) |
 |---|---|
 | 메인 세션(오케스트레이터) | Opus. 띄울 때 준 `--model`과 `--thinking`이 정한다(명시 모델이 있으면 `model_profile`은 쓰이지 않는다) |
 | architect, ultrabrain | Opus(xhigh) |
 | deep-high, 게이트 검토(gate-reviewer) | Opus(high) |
-| unspecified-high, 코드 검토(code-reviewer) | Opus(medium) |
+| unspecified-high, 코드 검토(code-reviewer) | GPT-6.2 Sol(high) |
 | artistry | Opus(high) |
 | writing(문서·유도 노트) | Opus(low) |
-| plan-consultant, plan-reviewer | Opus(xhigh) |
+| plan-consultant | Opus(xhigh) |
+| plan-reviewer | GPT-6.2 Astra(high) |
 | deep-low, QA 실행(qa-executor), visual-engineering | Sonnet(high) |
 | unspecified-low | Sonnet(medium) |
 | quick, explore, librarian, 메모리 보조(quick 사용) | Sonnet(low) |
 
-확인: 저장소에서 `omo doctor --models`를 친다. 모든 카테고리·에이전트의 "runs first"가 `anthropic-subscription/claude-opus-5-5` 또는 `anthropic-subscription/claude-sonnet-5-5`이고, 나머지 줄은 "excluded by exclude_models" 또는 "no login"이어야 한다. 하위 작업은 `task.provider_concurrency`로 동시에 3개까지만 돈다.
+확인: 저장소에서 `omo doctor --models`를 친다. `unspecified-high`와 `omo-native-code-reviewer`의 "runs first"는 `chatgpt-subscription/gpt-6.2-sol`, `plan-reviewer`는 `chatgpt-subscription/gpt-6.2-astra`여야 한다. 나머지 첫 모델은 위 표의 Claude 배정을 유지한다. GPT-6.2는 일부 기본 재시도 사다리에서도 후보가 된다. 이 진단은 저장된 로그인만 읽으므로 실제 인증 유효성을 보장하지 않는다. 하위 작업은 `task.global_concurrency`로 전체 3개, `task.provider_concurrency`로 Claude 3개·ChatGPT 2개까지 돈다.
 
 `exclude_models`가 막지 못하는 것: 메인 세션이 rate limit에 걸렸을 때의 엔진 재시도 사다리(Opus 5.5 → Fable 5.2 → Opus 5). 이것은 사용자 전역 `~/.omo/agent/settings.json`의 `retry.fallbackChains`가 정한다.
 
