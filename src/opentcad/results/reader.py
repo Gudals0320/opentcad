@@ -13,9 +13,11 @@ from pathlib import Path
 
 import numpy as np
 
-from opentcad.results.writer import KIND, SCHEMA_VERSION
+from opentcad.results.writer import KIND, SCHEMA_VERSION, SOLVER_LOG_COLUMNS
 
 _STATIC_KEYS = ("NetDoping", "Donors", "Acceptors")
+_LOG_INT = ("attempt", "point", "iterations")  # 빈 칸 -> -1
+_LOG_FLOAT = ("bias", "step", "abs_error", "rel_error")  # 빈 칸 -> nan, inf·nan은 그대로
 
 
 class ResultsError(Exception):
@@ -100,6 +102,41 @@ class Run:
                     raise ResultsError(path, f"배열 길이 불일치: {key} 모양 {arr.shape}, 기대 ({length},)")
                 target.setdefault(rname, {})[qname] = arr
         return Fields(meta=meta, node=node, edge=edge)
+
+    def solver_log(self) -> dict[str, np.ndarray]:
+        """solver_log.csv를 열 이름 -> 배열로 읽는다(행 순서 그대로).
+
+        sweep·contact·region·equation은 문자열(빈 칸 ""), attempt·point·iterations는 int64(빈 칸 -1),
+        bias·step·abs_error·rel_error는 float64(빈 칸 nan), converged는 bool(총계 행만 값이 있고 빈 칸 = False).
+        """
+        path = self.path / "solver_log.csv"
+        if not path.is_file():
+            raise ResultsError(path, "solver_log.csv가 없다")
+        with path.open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.reader(fh))
+        if not rows or tuple(rows[0]) != SOLVER_LOG_COLUMNS:
+            raise ResultsError(path, f"머리줄이 {','.join(SOLVER_LOG_COLUMNS)}가 아니다")
+        body = rows[1:]
+        for lineno, row in enumerate(body, start=2):
+            if len(row) != len(SOLVER_LOG_COLUMNS):
+                raise ResultsError(path, f"배열 길이 불일치: {lineno}번 줄 칸 수 {len(row)}, 머리줄 {len(SOLVER_LOG_COLUMNS)}")
+        columns: dict[str, np.ndarray] = {}
+        for j, name in enumerate(SOLVER_LOG_COLUMNS):
+            values = [row[j] for row in body]
+            try:
+                if name in _LOG_INT:
+                    columns[name] = np.array([int(v) if v else -1 for v in values], dtype=np.int64)
+                elif name in _LOG_FLOAT:
+                    columns[name] = np.array([float(v) if v else np.nan for v in values], dtype=np.float64)
+                elif name == "converged":
+                    if not set(values) <= {"true", "false", ""}:
+                        raise ValueError(f"true·false가 아닌 값 {sorted(set(values) - {'true', 'false', ''})}")
+                    columns[name] = np.array([v == "true" for v in values], dtype=np.bool_)
+                else:
+                    columns[name] = np.array(values, dtype=np.str_)
+            except ValueError as exc:
+                raise ResultsError(path, f"{name} 열을 읽을 수 없다: {exc}") from None
+        return columns
 
     def child(self, label: str) -> Run:
         for entry in self.meta["children"]:

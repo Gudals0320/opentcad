@@ -156,6 +156,37 @@ def test_solver_log_long_format(tmp_path):
     assert rows[1]["equation"] == "PotentialEquation" and rows[1]["converged"] == "false"
 
 
+def test_solver_log_reader_typed_columns(tmp_path):
+    # 오차 행은 러너처럼 converged·iterations·bias가 빈 칸이다
+    _make_run(tmp_path / "run").log_attempt(sweep="forward", attempt=2, point=2, region="si", equation="E",
+                                          abs_error=1.0, rel_error=2.0)
+    log = load_run(tmp_path / "run").solver_log()
+    assert log["sweep"].tolist() == ["equilibrium", "forward", "forward"]
+    assert log["point"].dtype == np.int64 and log["point"].tolist() == [-1, 1, 2]  # 빈 칸 -> -1
+    assert log["iterations"].tolist() == [12, 30, -1] and log["attempt"].tolist() == [0, 1, 2]
+    assert log["converged"].dtype == np.bool_ and log["converged"].tolist() == [True, False, False]
+    assert np.isnan(log["bias"][2]) and np.isnan(log["step"][2])
+    assert np.isnan(log["bias"][0]) and log["bias"][1] == 0.1 + 0.2  # .17g 왜복
+    assert np.isposinf(log["rel_error"][1]) and log["abs_error"][1] == 1.5e-3
+    assert log["region"].tolist() == ["", "si", "si"] and log["equation"][1] == "PotentialEquation"
+
+
+def test_solver_log_reader_rejects_bad_files(tmp_path):
+    _make_run(tmp_path / "run")
+    run = load_run(tmp_path / "run")
+    log_path = tmp_path / "run" / "solver_log.csv"
+    good = log_path.read_text(encoding="utf-8")
+    log_path.write_text(good.replace(",true,12,", ",yes,12,"), encoding="utf-8")
+    with pytest.raises(ResultsError, match="converged"):
+        run.solver_log()
+    log_path.write_text(good.splitlines()[0] + "\nforward,1\n", encoding="utf-8")
+    with pytest.raises(ResultsError, match="배열 길이 불일치"):
+        run.solver_log()
+    log_path.unlink()
+    with pytest.raises(ResultsError, match="solver_log.csv"):
+        run.solver_log()
+
+
 def test_running_status_readable_then_replaced_atomically(tmp_path):
     w = _make_run(tmp_path / "run", close=False)
     assert load_run(tmp_path / "run").meta["status"] == "running"

@@ -96,7 +96,8 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 ## 읽기 계약
 
 `load_run(path) -> Run(path, meta, mesh, sweeps)`. `Run.fields(sweep, point) -> Fields(meta, node, edge)`(`node`·`edge`는
-`{영역: {양: 배열}}`, 지연 로드), `Run.child(label) -> Run`. 형식이 어긋나면 `ResultsError(path, reason)`:
+`{영역: {양: 배열}}`, 지연 로드), `Run.solver_log() -> {열: 배열}`(문자열 열은 빈 칸 "", `attempt`·`point`·`iterations`는 int64이고
+빈 칸 -1, `bias`·`step`·`abs_error`·`rel_error`는 float64이고 빈 칸 nan, `converged`는 bool이고 총계 행만 값이 있어 빈 칸 False), `Run.child(label) -> Run`. 형식이 어긋나면 `ResultsError(path, reason)`:
 
 - `schema_version`이 1이 아님(또는 `kind`가 다름)
 - `run.json`·`mesh.npz`·`<sweep>.iv.csv`·필드 npz처럼 `run.json`이 가리키는 파일이 없음
