@@ -276,6 +276,18 @@ def test_reject_bad_field_key(tmp_path):
     assert exc.value.path == fpath
 
 
+def test_reject_field_npz_without_meta(tmp_path):
+    _make_run(tmp_path / "run")
+    fpath = tmp_path / "run" / "fields" / "forward" / "0001.npz"
+    with np.load(fpath, allow_pickle=False) as npz:
+        arrays = {k: npz[k] for k in npz.files if k != "meta"}
+    np.savez(fpath, **arrays)
+    run = load_run(tmp_path / "run")
+    with pytest.raises(ResultsError, match="meta가 없다") as exc:
+        run.fields("forward", 1)
+    assert exc.value.path == fpath
+
+
 def test_reject_length_mismatch_in_iv(tmp_path):
     _make_run(tmp_path / "run")
     iv = tmp_path / "run" / "forward.iv.csv"

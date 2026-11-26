@@ -85,6 +85,8 @@ class Run:
         node_names, edge_names = self.meta["fields"]["node"], self.meta["fields"]["edge"]
         try:
             with np.load(path, allow_pickle=False) as npz:
+                if "meta" not in npz.files:
+                    raise ResultsError(path, "필드 파일에 meta가 없다")
                 try:
                     meta = json.loads(str(npz["meta"]))
                 except ValueError as exc:
