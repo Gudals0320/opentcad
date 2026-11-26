@@ -65,7 +65,7 @@ def test_S2_1_terminal_currents(stage2_pair):
 @pytest.mark.slow
 @pytest.mark.parametrize("stage2_pair", ["gmsh_mos2d_kla"], indirect=True)
 def test_S2_1_kla_gate_electron_current_excluded(stage2_pair):
-    """Q1 예외(gate 요소 접촉): N는 gate 접촉에도 요소 전자 연속을 걸고 원본은 건다. 두 식의 gate 전자 전류는 모든 점에서 S2-1 문턱(1e6 x I_floor) 아래라
+    """Q1 예외(gate 요소 접촉): N는 사람 결정 Q1로 gate 접촉에도 요소 전자 연속을 걸고, 원본 kla는 gate에 edge 전자 접촉식을 건다. 두 식의 gate 전자 전류는 모든 점에서 S2-1 문턱(1e6 x I_floor) 아래라
     비교에서 제외된다. 이 시험이 제외가 정당한지(문턱 위로 올라오면 다른 값처럼 판정된다) 확인한다."""
     o, n = stage2_pair.o, stage2_pair.n
     threshold = s2_compare.s2_1(o, n)["threshold"]
