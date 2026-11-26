@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from opentcad.physics.models import MODELS, STAGE1_MODELS
+from opentcad.physics.models import MODELS
 from opentcad.physics.params import (
     CONSTANTS,
     MATERIAL_CLASS,
@@ -118,11 +118,17 @@ def test_parse_overrides_오류(raw, loc, fragment):
     assert any(l == loc and fragment in m for l, m in issues), issues
 
 
-def test_모델_카탈로그의_1단계_조합():
-    assert STAGE1_MODELS == frozenset(
-        {"poisson", "continuity", "srh", "mobility.constant"}
-    )
-    assert set(MODELS) == STAGE1_MODELS
+def test_모델_카탈로그_이름():
+    assert list(MODELS) == [
+        "poisson",
+        "continuity",
+        "srh",
+        "mobility.constant",
+        "mobility.klaassen",
+        "continuity.electron_element",
+        "mobility.philips_surface",
+        "velocity_saturation.philips",
+    ]
 
 
 # 확장된 표(Klaassen·속도 포화·Philips 표면·산화막) -------------------------------------

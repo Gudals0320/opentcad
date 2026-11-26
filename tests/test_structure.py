@@ -114,16 +114,42 @@ REJECTIONS = [
         {"regions": [SI_HALF, {"name": "si", "material": "Si", "x": ["0.5 um", "1 um"]}]},
         [("regions.1.name", "중복")],
     ),
-    # (16) 모르는 모델 이름, 1단계 조합 아님
+    # (16) 모델 카탈로그 규칙: 모르는 이름, 연속 방정식·이동도·차원·꺼진 모델 파라미터, Klaassen 도핑
     (
         "16a-모르는모델",
         {"physics.models": ["poisson", "continuity", "srh", "mobility.magic"]},
         [("physics.models.3", "모르는 모델")],
     ),
+    ("16b-continuity없음", {"physics.models": ["poisson"]}, [("physics.models", "continuity가 필요")]),
     (
-        "16b-조합아님",
-        {"physics.models": ["poisson", "continuity", "mobility.constant"]},
-        [("physics.models", "네 모델")],
+        "16c-이동도bulk없음",
+        {"physics.models": ["poisson", "continuity"]},
+        [("physics.models", "이동도 bulk 모델 하나가 필요")],
+    ),
+    (
+        "16d-1D에서2D전용",
+        {"physics.models": ["poisson", "continuity", "mobility.constant", "velocity_saturation.philips"]},
+        [("physics.models.3", "2D에서만")],
+    ),
+    (
+        "16e-이동도bulk둘",
+        {"physics.models": ["poisson", "continuity", "mobility.constant", "mobility.klaassen"]},
+        [("physics.models", "하나만")],
+    ),
+    (
+        "16f-꺼진모델파라미터",
+        {"physics.params.Si.mu_max_e": 1400},
+        [("physics.params.Si.mu_max_e", "꺼져 있어")],
+    ),
+    ("16g-SiO2단독", {"regions.0.material": "SiO2"}, [("regions.0.material", "반도체 영역 하나만")]),
+    (
+        "16h-klaassen도핑없음",
+        {"physics.models": ["poisson", "continuity", "srh", "mobility.klaassen"]},
+        [
+            ("physics.models.3", "donor·acceptor가 영역 전체에서 양수여야 한다"),
+            ("physics.models.3", "donor 도핑이 없는 구간 [0 um, 0.5 um]"),
+            ("physics.models.3", "acceptor 도핑이 없는 구간 [0.5 um, 1 um]"),
+        ],
     ),
     # (17) physics.params: 모르는 재료·파라미터·양수 아님
     ("17a-params모르는재료", {"physics.params": {"GaAs": {"taun": "1 s"}}}, [("physics.params.GaAs", "모르는 재료")]),
@@ -166,6 +192,34 @@ def test_거부_사례(edits, expected):
     # 영문 pydantic 문구가 그대로 나오지 않는다: 모든 까닭에 한글이 있다.
     for issue in issues:
         assert re.search("[가-힣]", issue.message), issue
+
+
+def kla_edits(*extra: dict) -> dict:
+    """diode1d에 Klaassen을 켜고 도핑 항목을 더한 수정(기준 도핑은 donor·acceptor가 반쪽씩이다)."""
+    doping = base()["doping"] + list(extra)
+    return {"physics.models": ["poisson", "continuity", "srh", "mobility.klaassen"], "doping": doping}
+
+
+def doped(species: str, x: list[str]) -> dict:
+    return {"region": "si", "species": species, "profile": "uniform", "conc": 1e10, "x": x}
+
+
+def test_klaassen은_두_종류_도핑이_영역_전체를_덮으면_통과한다():
+    # 반쪽씩인 기준 도핑에 반대쪽 반쪽을 더하면 합집합이 영역 전체다(구간 둘의 합집합도 덮는다).
+    edits = kla_edits(doped("donor", ["0 um", "0.2 um"]), doped("donor", ["0.2 um", "0.5 um"]), doped("acceptor", ["0.5 um", "1 um"]))
+    s = validate_structure(apply_edits(base(), edits), "t.yaml")
+    assert s.physics.models[-1] == "mobility.klaassen"
+
+
+def test_klaassen_도핑_빈틈은_빈_구간을_위치와_함께_말한다():
+    edits = kla_edits(doped("donor", ["0 um", "0.3 um"]), doped("donor", ["0.4 um", "0.5 um"]), doped("acceptor", ["0.5 um", "1 um"]))
+    issues = issues_of(apply_edits(base(), edits))
+    assert [(i.loc, "donor 도핑이 없는 구간 [0.3 um, 0.4 um]" in i.message) for i in issues] == [("physics.models.3", True)]
+
+
+def test_srh를_끈_조합은_통과한다():
+    edits = {"physics.models": ["poisson", "continuity", "mobility.constant"]}
+    assert validate_structure(apply_edits(base(), edits), "t.yaml").physics.models == ["poisson", "continuity", "mobility.constant"]
 
 
 # (21) YAML 문법 오류·최상위가 표 아님, (22) 파일 없음, (26) 중복 키: 텍스트나 파일 단계의 거부.

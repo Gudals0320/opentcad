@@ -1,0 +1,177 @@
+"""모델 카탈로그(physics/models.py) 시험: 표, 진입 함수, 파라미터 이름, 조합 규칙 R1–R7(devsim 없이)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from opentcad.physics import models
+from opentcad.physics.models import (
+    CONTACT_TYPES,
+    INTERFACE_TYPES,
+    MODELS,
+    ModelSpec,
+    check,
+    entry,
+    parameters,
+)
+
+PHYSICS_DIR = Path(models.__file__).parent
+
+# (이름, requires, group, dimensions, note)
+TABLE = [
+    ("poisson", (), None, {1, 2}, "poisson.md"),
+    ("continuity", ("poisson",), None, {1, 2}, "continuity.md"),
+    ("srh", ("continuity",), None, {1, 2}, "srh.md"),
+    ("mobility.constant", ("continuity",), "mobility.bulk", {1, 2}, "mobility_constant.md"),
+    ("mobility.klaassen", ("continuity",), "mobility.bulk", {1, 2}, "klaassen.md"),
+    ("continuity.electron_element", ("continuity",), None, {2}, "element_continuity.md"),
+    (
+        "mobility.philips_surface",
+        ("mobility.klaassen", "continuity.electron_element"),
+        None,
+        {2},
+        "philips_surface.md",
+    ),
+    ("velocity_saturation.philips", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
+]
+
+KLA_2D = [
+    "poisson",
+    "continuity",
+    "srh",
+    "mobility.klaassen",
+    "continuity.electron_element",
+    "mobility.philips_surface",
+    "velocity_saturation.philips",
+]
+
+
+def test_모델_8개의_이름_순서_의존_배타_차원이_표와_같다():
+    assert list(MODELS) == [row[0] for row in TABLE]
+    for name, requires, group, dimensions, note in TABLE:
+        spec = MODELS[name]
+        assert isinstance(spec, ModelSpec) and spec.name == name
+        assert (spec.requires, spec.group, spec.dimensions, spec.note) == (
+            requires,
+            group,
+            frozenset(dimensions),
+            note,
+        ), name
+        assert spec.description
+
+
+def test_모든_entry가_callable로_풀리고_상수_이동도만_없다():
+    for name, spec in MODELS.items():
+        function = entry(name)
+        if name == "mobility.constant":
+            assert spec.entry is None and function is None
+        else:
+            assert callable(function), name
+            assert spec.entry == f"{function.__module__}:{function.__name__}"
+
+
+def test_note_파일이_있다():
+    for spec in MODELS.values():
+        assert (PHYSICS_DIR / spec.note).is_file(), spec.note
+
+
+def test_접촉_계면_종류도_진입_함수로_풀린다():
+    import importlib
+
+    assert list(CONTACT_TYPES) == ["ohmic", "oxide"]
+    assert list(INTERFACE_TYPES) == ["semiconductor_insulator", "semiconductor_semiconductor"]
+    for target in (*CONTACT_TYPES.values(), *INTERFACE_TYPES.values()):
+        module, function = target.split(":")
+        assert callable(getattr(importlib.import_module(module), function)), target
+
+
+def test_모델별_파라미터_이름_개수():
+    assert len(parameters("mobility.klaassen")) == 31
+    assert len(parameters("mobility.philips_surface")) == 16
+    assert len(parameters("velocity_saturation.philips")) == 2
+    assert "r5" in parameters("mobility.klaassen") and "vsat_e" in parameters("velocity_saturation.philips")
+    assert parameters("poisson") == parameters("mobility.constant") == ()
+    assert parameters("mobility.klaassen", "SiO2") == ()
+
+
+# (모델 목록, 차원, 기대하는 (위치 접미사, 까닭 조각) 전부). 같은 문제는 한 번만 말한다.
+REJECTIONS = [
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "mobility.magic"],
+        1,
+        [("3", "모르는 모델 'mobility.magic'")],
+        id="R1-모르는이름",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "poisson"],
+        1,
+        [("3", "모델 'poisson'이 중복이다")],
+        id="R2-중복",
+    ),
+    pytest.param(
+        ["continuity", "mobility.constant"],
+        1,
+        [("", "poisson은 뺄 수 없다(전위 방정식)")],
+        id="R3-poisson없음",
+    ),
+    pytest.param(["poisson", "srh"], 1, [("1", "'srh'는 'continuity'가 필요하다")], id="R4-requires빠짐"),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "mobility.klaassen"],
+        1,
+        [("", "이동도 bulk 모델은 하나만 켠다: mobility.constant, mobility.klaassen")],
+        id="R5-같은group둘",
+    ),
+    pytest.param(
+        ["poisson", "continuity"],
+        1,
+        [("", "continuity는 이동도 bulk 모델 하나가 필요하다(mobility.constant 또는 mobility.klaassen)")],
+        id="R6-이동도없음",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "velocity_saturation.philips"],
+        1,
+        [("3", "'velocity_saturation.philips'는 2D에서만 쓴다")],
+        id="R7-1D에서2D전용",
+    ),
+]
+
+
+@pytest.mark.parametrize("names, dimension, expected", REJECTIONS)
+def test_조합_규칙_거부(names, dimension, expected):
+    issues = check(names, dimension)
+    assert len(issues) == len(expected), issues
+    for (suffix, fragment), (loc, message) in zip(expected, issues):
+        assert loc == suffix and fragment in message, (loc, message)
+
+
+@pytest.mark.parametrize(
+    "names, dimension",
+    [
+        (["poisson", "continuity", "srh", "mobility.constant"], 1),
+        (["poisson", "continuity", "mobility.constant"], 1),
+        (["poisson", "continuity", "srh", "mobility.klaassen"], 1),
+        (KLA_2D, 2),
+    ],
+    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D"],
+)
+def test_조합_통과(names, dimension):
+    assert check(names, dimension) == []
+
+
+def test_2D에서는_2D_전용_모델이_통과한다():
+    assert check([*KLA_2D[:2], "mobility.constant", "continuity.electron_element"], 2) == []
+
+
+def test_카탈로그를_import해도_devsim은_불려오지_않는다():
+    code = (
+        "import sys\n"
+        "from opentcad.physics import models\n"
+        "for name in models.MODELS:\n"
+        "    models.entry(name)\n"
+        "assert 'devsim' not in sys.modules, 'devsim을 import했다'\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
