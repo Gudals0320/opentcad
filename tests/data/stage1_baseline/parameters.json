@@ -1,0 +1,44 @@
+{
+  "Si": {
+    "eps_r": {
+      "value": 11.1,
+      "unit": "1",
+      "source": "DEVSIM 2.12.0 python_packages/simple_physics.py: eps_si = 11.1"
+    },
+    "n_i": {
+      "value": 10000000000.0,
+      "unit": "cm^-3",
+      "source": "DEVSIM 2.12.0 python_packages/simple_physics.py: n_i = 1.0e10"
+    },
+    "mu_n": {
+      "value": 400.0,
+      "unit": "cm^2/(V*s)",
+      "source": "DEVSIM 2.12.0 python_packages/simple_physics.py: mu_n = 400"
+    },
+    "mu_p": {
+      "value": 200.0,
+      "unit": "cm^2/(V*s)",
+      "source": "DEVSIM 2.12.0 python_packages/simple_physics.py: mu_p = 200"
+    },
+    "taun": {
+      "value": 1e-07,
+      "unit": "s",
+      "source": "input:physics.params"
+    },
+    "taup": {
+      "value": 1e-07,
+      "unit": "s",
+      "source": "input:physics.params"
+    },
+    "n1": {
+      "value": 10000000000.0,
+      "unit": "cm^-3",
+      "source": "DEVSIM 2.12.0 python_packages/simple_physics.py: SetSiliconParameters n1 = n_i (= n_i)"
+    },
+    "p1": {
+      "value": 10000000000.0,
+      "unit": "cm^-3",
+      "source": "DEVSIM 2.12.0 python_packages/simple_physics.py: SetSiliconParameters p1 = n_i (= n_i)"
+    }
+  }
+}
