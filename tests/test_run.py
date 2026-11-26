@@ -257,10 +257,24 @@ def test_rerun_into_same_directory_replaces_stale_results(example_run, tmp_path)
     out = tmp_path / "again"
     structure = example_structure()
     text = EXAMPLE.read_text(encoding="utf-8")
-    for _ in range(2):
-        run_structure(structure, out, source_text=text)
+    run_structure(structure, out, source_text=text)
+    stale = out / "fields" / "STALE.txt"
+    stale.parent.mkdir(exist_ok=True)
+    stale.write_text("이전 실행 잔재", encoding="utf-8")
+    run_structure(structure, out, source_text=text)
+    assert not stale.exists()
     forward = load_run(out).sweeps["forward"]
     assert len(forward.columns["point"]) == 17
+
+
+def test_run_sends_all_devsim_output_to_engine_log(tmp_path, capsys):
+    """초기화(reset_devsim)와 반복 출력까지 stdout에는 나오지 않고 engine.log에만 남는다."""
+    out = tmp_path / "quiet"
+    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"))
+    captured = capsys.readouterr().out
+    assert "Resetting DEVSIM" not in captured and "Iteration" not in captured
+    log = (out / "engine.log").read_text(encoding="utf-8")
+    assert "Resetting DEVSIM" in log and "Iteration" in log
 
 
 def test_run_refuses_directory_with_foreign_files(tmp_path):

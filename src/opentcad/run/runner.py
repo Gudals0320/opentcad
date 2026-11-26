@@ -51,14 +51,14 @@ def run_structure(structure: Structure, out_dir: Path, *, source_text: str) -> P
     out_dir = Path(out_dir)
     _prepare_out_dir(out_dir)
     ds = load_devsim()
-    try:
-        ds.reset_devsim()
-        with (out_dir / "engine.log").open("w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
+    with (out_dir / "engine.log").open("w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
+        try:
+            ds.reset_devsim()
             set_precision(ds, True)
             _Run(ds, structure, out_dir, source_text).execute()
-    finally:
-        set_precision(ds, False)
-        ds.reset_devsim()
+        finally:
+            set_precision(ds, False)
+            ds.reset_devsim()
     return out_dir
 
 
