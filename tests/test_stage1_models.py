@@ -136,14 +136,17 @@ def test_srh_off_usrh_field_is_zero_at_every_point(no_srh_run):
         assert usrh.size and not np.any(usrh), point
 
 
-def test_klaassen_run_records_parameters_and_changes_current(klaassen_run):
-    """(b) Klaassen 실행: 모든 스위프 ok, run.json에 Klaassen 31개(출처 Klaassen.py)와 mu_n·mu_p, 0.6 V 전류가 상수 이동도와 다르다."""
+def test_klaassen_run_records_parameters_and_changes_current(klaassen_run, no_srh_run):
+    """(b) Klaassen 실행: 모든 스위프 ok, run.json에 Klaassen 31개(출처 Klaassen.py)와 mu_n·mu_p(값은 상수 이동도 실행과 같다), 0.6 V 전류가 상수 이동도와 다르다."""
     assert klaassen_run.meta["status"] == "ok"
     assert all(sweep.status == "ok" for sweep in klaassen_run.sweeps.values())
     params = klaassen_run.meta["parameters"]["Si"]
     klaassen = {name for name, p in params.items() if "Klaassen.py:" in p["source"]}
     assert len(klaassen) == 31
     assert {"mu_n", "mu_p"} <= set(params)
+    constant = no_srh_run.meta["parameters"]["Si"]
+    for name in ("mu_n", "mu_p"):
+        assert params[name]["value"] == constant[name]["value"] > 0, name
     current, base = anode_current(klaassen_run, 0.6), baseline_current(0.6)
     print(f"Klaassen I_anode(0.6 V) = {current:.6e}, 상수 이동도(고정본) = {base:.6e}")
     assert current != base and abs(current / base - 1) > 1e-6
