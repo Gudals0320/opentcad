@@ -32,3 +32,7 @@ packages = ["src/opentcad"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = '-m "not slow"'
+markers = [
+    "slow: 느린 시험(3D 메쉬, DEVSIM 원본 예제 실행, MKL 스레드 비교). 'uv run pytest -m slow'로 돌린다",
+]
