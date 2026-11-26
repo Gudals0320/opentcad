@@ -23,6 +23,9 @@ from opentcad.units import UNITS, UnitError, format_length, parse_quantity
         (1e17, "concentration", 1e17),
         ("400 cm^2/(V*s)", "mobility", 400.0),
         ("400 cm^2/V/s", "mobility", 400.0),
+        ("1e7 cm/s", "velocity", 1e7),
+        ("1e7", "velocity", 1e7),
+        (1e7, "velocity", 1e7),
         (11.1, "dimensionless", 11.1),
         ("+.5 um", "length", 0.5e-4),
     ],
@@ -41,6 +44,8 @@ def test_변환(value, kind, expected):
         ("20 furlong", "length", "쓸 수 없는 단위"),
         ("1 V", "length", "쓸 수 없는 단위"),
         ("1 s", "dimensionless", "쓸 수 없는 단위"),
+        ("1e7 m/s", "velocity", "쓸 수 없는 단위"),
+        ("1e7 cm/s", "mobility", "쓸 수 없는 단위"),
         ("abc", "length", "숫자로 읽을 수 없다"),
         ("nan", "length", "숫자로 읽을 수 없다"),
         ("1e999 um", "length", "유한한 수가 아니다"),
@@ -60,7 +65,7 @@ def test_모르는_종류는_KeyError():
 
 
 def test_표의_종류():
-    assert set(UNITS) == {"length", "voltage", "time", "temperature", "concentration", "mobility", "dimensionless"}
+    assert set(UNITS) == {"length", "voltage", "time", "temperature", "concentration", "mobility", "velocity", "dimensionless"}
 
 
 def test_format_length는_um로_쓴다():

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.util
+import re
+from pathlib import Path
+
 import pytest
 
 from opentcad.physics.models import MODELS, STAGE1_MODELS
 from opentcad.physics.params import (
     CONSTANTS,
+    MATERIAL_CLASS,
     MATERIALS,
     devsim_parameters,
     parse_overrides,
@@ -29,7 +34,7 @@ def test_Si_기본값은_testing_0_1_표와_같다():
     assert (r["mu_n"].value, r["mu_p"].value) == (400.0, 200.0)
     assert (r["taun"].value, r["taup"].value) == (1e-5, 1e-5)
     assert (r["n1"].value, r["p1"].value) == (1.0e10, 1.0e10)
-    assert set(r) == set(MATERIALS["Si"])
+    assert set(r) == {n for n, s in MATERIALS["Si"].items() if s.model is None}  # 모델 없이는 재료 기본 8개
 
 
 def test_기본값은_출처를_갖는다():
@@ -72,7 +77,7 @@ def test_as_dict는_JSON으로_쓸_수_있다():
 
 def test_devsim_parameters_이름과_값():
     r = resolve_material("Si")
-    p = devsim_parameters(r, 300.0)
+    p = devsim_parameters("Si", r, 300.0)
     assert set(p) == {
         "Permittivity", "ElectronCharge", "n_i", "T", "kT", "V_t",
         "mu_n", "mu_p", "n1", "p1", "taun", "taup",
@@ -84,13 +89,13 @@ def test_devsim_parameters_이름과_값():
 
 @pytest.mark.parametrize("temperature", [300.0, 350.0, 250.0])
 def test_V_t는_항상_kT_q(temperature):
-    p = devsim_parameters(resolve_material("Si"), temperature)
+    p = devsim_parameters("Si", resolve_material("Si"), temperature)
     assert p["kT"] == 1.3806503e-23 * temperature
     assert p["V_t"] == 1.3806503e-23 * temperature / 1.6e-19
 
 
 def test_V_t_300K는_0_0258872():
-    assert devsim_parameters(resolve_material("Si"), 300.0)["V_t"] == pytest.approx(0.0258872, abs=1e-7)
+    assert devsim_parameters("Si", resolve_material("Si"), 300.0)["V_t"] == pytest.approx(0.0258872, abs=1e-7)
 
 
 @pytest.mark.parametrize(
@@ -102,6 +107,8 @@ def test_V_t_300K는_0_0258872():
         ({"Si": {"taun": "1e-7"}}, "physics.params.Si.taun", "단위가 없다"),
         ({"Si": {"taun": "0 s"}}, "physics.params.Si.taun", "양수"),
         ({"Si": {"taun": "-1 s"}}, "physics.params.Si.taun", "양수"),
+        ({"Si": {"mu_max_e": -1}}, "physics.params.Si.mu_max_e", "양수여야 한다"),
+        ({"Si": {"vsat_e": "1e7 m/s"}}, "physics.params.Si.vsat_e", "쓸 수 없는 단위"),
         ({"Si": 3}, "physics.params.Si", "표여야"),
         ([1], "physics.params", "표여야"),
     ],
@@ -116,3 +123,115 @@ def test_모델_카탈로그의_1단계_조합():
         {"poisson", "continuity", "srh", "mobility.constant"}
     )
     assert set(MODELS) == STAGE1_MODELS
+
+
+# 확장된 표(Klaassen·속도 포화·Philips 표면·산화막) -------------------------------------
+
+STAGE1_MODELS_LIST = ["poisson", "continuity", "srh", "mobility.constant"]
+BASE_NAMES = {"eps_r", "n_i", "mu_n", "mu_p", "taun", "taup", "n1", "p1"}
+
+
+def _original_klaassen() -> dict[str, tuple[float, int]]:
+    """설치된 DEVSIM의 Klaassen.py에서 set_parameter 줄을 읽는다(이름 -> (값, 줄 번호)). 원본이 기준이다."""
+    spec = importlib.util.find_spec("devsim")  # 최상위 패키지는 import하지 않고 위치만 찾는다
+    source = Path(spec.origin).parent / "python_packages" / "Klaassen.py"
+    pattern = re.compile(r'set_parameter\(device=device, region=region, name="(\w+)", value=([^)]+)\)')
+    out = {}
+    for number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), start=1):
+        m = pattern.search(line)
+        if m:
+            out[m.group(1)] = (float(m.group(2)), number)
+    return out
+
+
+def _model_specs(model: str | None = None) -> dict:
+    return {n: s for n, s in MATERIALS["Si"].items() if s.model is not None and model in (None, s.model)}
+
+
+def test_새_파라미터_49개의_값과_줄이_원본_Klaassen_py와_같다():
+    original = _original_klaassen()
+    specs = _model_specs()
+    assert len(original) == len(specs) == 49
+    assert set(specs) == set(original)
+    for name, spec in specs.items():
+        value, line = original[name]
+        assert spec.default == value, name
+        assert f"Klaassen.py:{line} Set_Mobility_Parameters" in spec.source, name
+
+
+def test_모델별_파라미터_개수와_출처_문헌():
+    assert len(_model_specs("mobility.klaassen")) == 31
+    assert len(_model_specs("velocity_saturation.philips")) == 2
+    assert len(_model_specs("mobility.philips_surface")) == 16
+    assert all("Klaassen, Solid-State" in s.source for s in _model_specs("mobility.klaassen").values())
+    assert all("Darwish" in s.source for s in _model_specs("mobility.philips_surface").values())
+    assert all("문헌 대조 안 함" in s.source for s in _model_specs("velocity_saturation.philips").values())
+
+
+def test_기존_8개는_model이_없고_1단계_표가_그대로다():
+    assert {n for n, s in MATERIALS["Si"].items() if s.model is None} == BASE_NAMES
+    r = resolve_material("Si", models=STAGE1_MODELS_LIST)
+    assert r == resolve_material("Si")
+    assert set(r) == BASE_NAMES
+    assert r["taun"].source == "DEVSIM 2.12.0 python_packages/simple_physics.py: SetSiliconParameters taun = 1e-5"
+
+
+def test_Klaassen을_켜면_31개가_더해진다():
+    r = resolve_material("Si", models=["mobility.klaassen"])
+    assert len(r) == 8 + 31
+    assert r["mu_max_e"].as_dict()["unit"] == "cm^2/(V*s)" and r["Nref_D"].unit == "cm^-3"
+    assert r["r5"].value == -0.01552
+    assert "vsat_e" not in r and "alpha_e" not in r
+    everything = resolve_material(
+        "Si", models=["mobility.klaassen", "mobility.philips_surface", "velocity_saturation.philips"]
+    )
+    assert len(everything) == 8 + 49
+
+
+def test_속도와_합성_단위_표시():
+    r = resolve_material("Si", models=["mobility.philips_surface", "velocity_saturation.philips"])
+    assert r["vsat_e"].unit == "cm/s" and r["B_e"].unit == "cm/s"
+    assert r["C_e"].unit == "cm^2/(V*s)*(V/cm)^(1/3)*cm^(3*tau_e)"
+    assert r["alpha_h"].unit == "cm^(3-3*eta_h)"
+    assert r["delta_e"].unit == "cm^2/(V*s)*(V/cm)^gamma_e"
+    assert r["A_e"].unit == "1"
+
+
+def test_r5는_음수와_0과_양수를_받는다():
+    for value in (-0.02, 0, 0.5):
+        overrides, issues = parse_overrides({"Si": {"r5": value}})
+        assert issues == [] and overrides["Si"]["r5"] == value
+    r = resolve_material("Si", {"r5": -0.02}, models=["mobility.klaassen"])
+    assert r["r5"].value == -0.02 and r["r5"].source == OVERRIDE
+
+
+def test_속도_덮어쓰기는_cm_s로_읽는다():
+    overrides, issues = parse_overrides({"Si": {"vsat_e": "2e7 cm/s", "vsat_h": 1e7}})
+    assert issues == [] and overrides["Si"] == {"vsat_e": 2e7, "vsat_h": 1e7}
+    r = resolve_material("Si", overrides["Si"], models=["velocity_saturation.philips"])
+    assert r["vsat_e"].value == 2e7 and r["vsat_e"].source == OVERRIDE
+
+
+def test_Si_devsim_이름은_기존_12개에_모델_파라미터를_그대로_더한다():
+    models = ["mobility.klaassen", "mobility.philips_surface", "velocity_saturation.philips"]
+    p = devsim_parameters("Si", resolve_material("Si", models=models), 300.0)
+    assert len(p) == 12 + 49
+    original = _original_klaassen()
+    assert {n: p[n] for n in original} == {n: v for n, (v, _) in original.items()}
+    assert set(devsim_parameters("Si", resolve_material("Si", models=["mobility.klaassen"]), 300.0)) == (
+        set(devsim_parameters("Si", resolve_material("Si"), 300.0)) | set(_model_specs("mobility.klaassen"))
+    )
+
+
+def test_SiO2는_비유전율만_갖고_DEVSIM_두_이름으로_사상된다():
+    r = resolve_material("SiO2")
+    assert set(r) == {"eps_r"} and r["eps_r"].value == 3.9
+    assert devsim_parameters("SiO2", r, 300.0) == {"Permittivity": 3.9 * 8.85e-14, "ElectronCharge": 1.6e-19}
+    assert MATERIAL_CLASS == {"Si": "semiconductor", "SiO2": "insulator"}
+    overrides, issues = parse_overrides({"SiO2": {"eps_r": 4.2}})
+    assert issues == [] and overrides == {"SiO2": {"eps_r": 4.2}}
+
+
+def test_모르는_재료는_devsim_parameters가_거부한다():
+    with pytest.raises(KeyError, match="GaAs"):
+        devsim_parameters("GaAs", {}, 300.0)

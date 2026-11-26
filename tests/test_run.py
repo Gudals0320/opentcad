@@ -166,7 +166,7 @@ def test_extended_jump_fails_to_converge_and_keeps_solution(ds):
     """재시도의 전제: extended에서도 한 번에 0.8 V로 뛰어 풀리지 않으면 converged False이고 해가 이전 값으로 남는다."""
     structure = example_structure()
     overrides, _ = parse_overrides(structure.physics.params)
-    params = devsim_parameters(resolve_material("Si", overrides["Si"]), structure.temperature)
+    params = devsim_parameters("Si", resolve_material("Si", overrides["Si"]), structure.temperature)
     set_precision(ds, True)
     info = build_device(ds, structure, params)
     devsim_simple.setup_potential_only(ds, info.device, info.region, info.contacts)

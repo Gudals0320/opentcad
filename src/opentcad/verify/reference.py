@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -31,7 +32,6 @@ from opentcad.refsolver import (
 )
 from opentcad.results import Run, RunWriter, load_run
 from opentcad.structure import load_structure, net_doping
-from opentcad.units import INTERNAL_UNIT
 
 TOL = 1e-10
 MAX_ITERATIONS = 50
@@ -69,15 +69,23 @@ def _parameters(primary: Run, material: str) -> tuple[Parameters, set[str]]:
     if temperature is None:
         raise ValueError("primary run.json에 temperature가 없다")
     table = (primary.meta.get("parameters") or {}).get(material, {})
-    overrides = {name: entry["value"] for name, entry in table.items() if str(entry["source"]).startswith("input:")}
+    fields = {f.name for f in dataclasses.fields(Parameters)}
+    overrides = {
+        name: entry["value"]
+        for name, entry in table.items()
+        if name in fields and str(entry["source"]).startswith("input:")
+    }
     return Parameters(T=float(temperature), **overrides), set(overrides)
 
 
 def _parameter_record(params: Parameters, material: str, overridden: set[str]) -> dict:
+    fields = {f.name for f in dataclasses.fields(Parameters)}
     record = {}
     for name, spec in MATERIALS[material].items():
+        if name not in fields:  # 참조 솔버가 모르는 모델 파라미터(Klaassen 등)
+            continue
         source = "primary run.json(input:)" if name in overridden else "opentcad.refsolver.Parameters 기본값"
-        record[name] = {"value": getattr(params, name), "unit": INTERNAL_UNIT[spec.kind], "source": source}
+        record[name] = {"value": getattr(params, name), "unit": spec.display_unit, "source": source}
     return {material: record}
 
 

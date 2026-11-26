@@ -1,12 +1,14 @@
 """재료 파라미터 표, 물리 상수, YAML 덮어쓰기 해석.
 
 기본값은 DEVSIM 2.12.0 ``devsim/python_packages/simple_physics.py``(Apache-2.0)의 모듈 상수와
-``SetSiliconParameters``가 정하는 값과 같다. 값마다 출처를 ``source``에 적는다.
+``SetSiliconParameters``가 정하는 값과 같다. 이동도·속도 포화 모델의 파라미터는 ``Klaassen.py``
+``Set_Mobility_Parameters``의 값이다. 값마다 출처를 ``source``에 적는다.
 이 모듈은 devsim을 import하지 않는다(구조 검증에서도 쓴다).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from opentcad.units import INTERNAL_UNIT, UnitError, parse_quantity
@@ -24,6 +26,13 @@ class ParamSpec:
     source: str
     description: str
     derived_from: str | None = None
+    model: str | None = None  # 이 값을 쓰는 카탈로그 모델. None이면 재료 기본(항상 설정)
+    positive: bool = True  # False이면 덮어쓰기에서 음수·0도 받는다
+    unit: str | None = None  # 표시 단위. None이면 종류의 내부 단위
+
+    @property
+    def display_unit(self) -> str:
+        return self.unit or INTERNAL_UNIT[self.kind]
 
 
 @dataclass(frozen=True)
@@ -47,6 +56,118 @@ CONSTANTS: dict[str, Constant] = {
         "진공 유전율",
     ),
 }
+
+_KL = "DEVSIM 2.12.0 python_packages/Klaassen.py"
+_KLAASSEN_REF = "D.B.M. Klaassen, Solid-State Electron. 35(7), 953-959 and 961-967 (1992)"
+_DARWISH_REF = "M.N. Darwish et al., IEEE Trans. Electron Devices 44(9), 1529-1538 (1997)"
+_VSAT_REF = "원본 코드 값(문헌 대조 안 함)"
+# 원본 값이 음수인 파라미터(F_Pe 식의 r5).
+_SIGNED = frozenset({"r5"})
+
+
+def _klaassen_table(model: str, reference: str, rows: list[tuple]) -> dict[str, ParamSpec]:
+    """``Set_Mobility_Parameters`` 행(값은 원본 그대로)을 ParamSpec 표로 만든다.
+
+    행은 (이름, 종류, 값, 원본 줄, 설명[, 표시 단위])다.
+    """
+    return {
+        name: ParamSpec(
+            name,
+            kind,
+            value,
+            f"{_KL}:{line} Set_Mobility_Parameters; 모델: {reference}",
+            description,
+            model=model,
+            positive=name not in _SIGNED,
+            unit=unit[0] if unit else None,
+        )
+        for name, kind, value, line, description, *unit in rows
+    }
+
+
+_KLAASSEN = _klaassen_table(
+    "mobility.klaassen",
+    _KLAASSEN_REF,
+    [
+        ("mu_min_e", "mobility", 52.2, 20, "전자 최소 이동도(불순물 산란 한계)"),
+        ("mu_max_e", "mobility", 1417, 21, "전자 최대 이동도(격자 산란)"),
+        ("theta1_e", "dimensionless", 2.285, 22, "전자 격자 산란 온도 지수"),
+        ("m_e", "dimensionless", 1.0, 23, "전자 유효 질량비"),
+        ("f_BH", "dimensionless", 3.828, 24, "Brooks-Herring 항 계수"),
+        ("f_CW", "dimensionless", 2.459, 25, "Conwell-Weisskopf 항 계수"),
+        ("c_D", "dimensionless", 0.21, 26, "donor 클러스터링 계수"),
+        ("Nref_D", "concentration", 4.0e20, 27, "donor 클러스터링 기준 농도"),
+        ("Nref_1_e", "concentration", 9.68e16, 28, "전자 불순물 산란 기준 농도"),
+        ("alpha_1_e", "dimensionless", 0.68, 29, "전자 불순물 산란 지수"),
+        ("mu_min_h", "mobility", 44.9, 32, "정공 최소 이동도(불순물 산란 한계)"),
+        ("mu_max_h", "mobility", 470.5, 33, "정공 최대 이동도(격자 산란)"),
+        ("theta1_h", "dimensionless", 2.247, 34, "정공 격자 산란 온도 지수"),
+        ("m_h", "dimensionless", 1.258, 35, "정공 유효 질량비"),
+        ("c_A", "dimensionless", 0.50, 36, "acceptor 클러스터링 계수"),
+        ("Nref_A", "concentration", 7.2e20, 37, "acceptor 클러스터링 기준 농도"),
+        ("Nref_1_h", "concentration", 2.2e17, 38, "정공 불순물 산란 기준 농도"),
+        ("alpha_1_h", "dimensionless", 0.719, 39, "정공 불순물 산란 지수"),
+        ("r1", "dimensionless", 0.7643, 42, "F(P) 식 계수 r1"),
+        ("r2", "dimensionless", 2.2999, 43, "F(P) 식 계수 r2"),
+        ("r3", "dimensionless", 6.5502, 44, "F(P) 식 계수 r3"),
+        ("r4", "dimensionless", 2.3670, 45, "F(P) 식 계수 r4"),
+        ("r5", "dimensionless", -0.01552, 46, "F(P) 식 계수 r5(원본 값이 음수)"),
+        ("r6", "dimensionless", 0.6478, 47, "F(P) 식 계수 r6"),
+        ("s1", "dimensionless", 0.892333, 50, "G(P) 식 계수 s1"),
+        ("s2", "dimensionless", 0.41372, 51, "G(P) 식 계수 s2"),
+        ("s3", "dimensionless", 0.19778, 52, "G(P) 식 계수 s3"),
+        ("s4", "dimensionless", 0.28227, 53, "G(P) 식 계수 s4"),
+        ("s5", "dimensionless", 0.005978, 54, "G(P) 식 계수 s5"),
+        ("s6", "dimensionless", 1.80618, 55, "G(P) 식 계수 s6"),
+        ("s7", "dimensionless", 0.72169, 56, "G(P) 식 계수 s7"),
+    ],
+)
+
+_VELOCITY_SATURATION = _klaassen_table(
+    "velocity_saturation.philips",
+    _VSAT_REF,
+    [
+        ("vsat_e", "velocity", 1.0e7, 59, "전자 포화 속도"),
+        ("vsat_h", "velocity", 1.0e7, 60, "정공 포화 속도"),
+    ],
+)
+
+_PHILIPS_SURFACE = _klaassen_table(
+    "mobility.philips_surface",
+    _DARWISH_REF,
+    [
+        ("alpha_e", "dimensionless", 6.85e-21, 63, "전자 표면 음향 포논 산란 계수", "cm^(3-3*eta_e)"),
+        ("alpha_h", "dimensionless", 7.82e-21, 64, "정공 표면 음향 포논 산란 계수", "cm^(3-3*eta_h)"),
+        ("A_e", "dimensionless", 2.58, 65, "전자 표면 음향 포논 산란 계수 A"),
+        ("A_h", "dimensionless", 2.18, 66, "정공 표면 음향 포논 산란 계수 A"),
+        ("B_e", "velocity", 3.61e7, 67, "전자 표면 음향 포논 산란 계수 B"),
+        ("B_h", "velocity", 1.51e7, 68, "정공 표면 음향 포논 산란 계수 B"),
+        (
+            "C_e",
+            "dimensionless",
+            1.70e4,
+            69,
+            "전자 표면 음향 포논 산란 계수 C",
+            "cm^2/(V*s)*(V/cm)^(1/3)*cm^(3*tau_e)",
+        ),
+        (
+            "C_h",
+            "dimensionless",
+            4.18e3,
+            70,
+            "정공 표면 음향 포논 산란 계수 C",
+            "cm^2/(V*s)*(V/cm)^(1/3)*cm^(3*tau_h)",
+        ),
+        ("kappa_e", "dimensionless", 1.7, 71, "전자 불순물 보정 지수 kappa"),
+        ("kappa_h", "dimensionless", 0.9, 72, "정공 불순물 보정 지수 kappa"),
+        ("tau_e", "dimensionless", 0.0233, 73, "전자 tau 지수"),
+        ("tau_h", "dimensionless", 0.0119, 74, "정공 tau 지수"),
+        ("eta_e", "dimensionless", 0.0767, 75, "전자 eta 지수"),
+        ("eta_h", "dimensionless", 0.123, 76, "정공 eta 지수"),
+        ("delta_e", "dimensionless", 3.58e18, 77, "전자 표면 거칠기 산란 계수", "cm^2/(V*s)*(V/cm)^gamma_e"),
+        ("delta_h", "dimensionless", 4.10e15, 78, "정공 표면 거칠기 산란 계수", "cm^2/(V*s)*(V/cm)^gamma_h"),
+    ],
+)
 
 # 재료별 파라미터 표.
 MATERIALS: dict[str, dict[str, ParamSpec]] = {
@@ -79,8 +200,22 @@ MATERIALS: dict[str, dict[str, ParamSpec]] = {
             "SRH 트랩 준위의 정공 농도(트랩이 진성 준위에 있음)",
             derived_from="n_i",
         ),
+        **_KLAASSEN,
+        **_VELOCITY_SATURATION,
+        **_PHILIPS_SURFACE,
+    },
+    "SiO2": {
+        "eps_r": ParamSpec(
+            "eps_r",
+            "dimensionless",
+            3.9,
+            f"{_SP}:39 eps_ox = 3.9 (SetOxideParameters 112-119)",
+            "비유전율(Permittivity = eps_r*eps_0)",
+        ),
     },
 }
+
+MATERIAL_CLASS: dict[str, str] = {"Si": "semiconductor", "SiO2": "insulator"}
 
 
 @dataclass(frozen=True)
@@ -124,7 +259,7 @@ def parse_overrides(raw: dict[str, object]) -> tuple[dict[str, dict[str, float]]
             except UnitError as e:
                 issues.append((ploc, str(e)))
                 continue
-            if v <= 0:
+            if specs[name].positive and v <= 0:
                 issues.append((ploc, f"양수여야 한다: {value!r}"))
                 continue
             vals[name] = v
@@ -133,10 +268,17 @@ def parse_overrides(raw: dict[str, object]) -> tuple[dict[str, dict[str, float]]
 
 
 def resolve_material(
-    material: str, overrides: dict[str, float] | None = None, override_source: str = "input:physics.params"
+    material: str,
+    overrides: dict[str, float] | None = None,
+    override_source: str = "input:physics.params",
+    models: Iterable[str] = (),
 ) -> dict[str, ResolvedParam]:
-    """재료 표에 덮어쓰기를 적용한 값을 돌려준다(유도 값은 덮어쓴 뒤의 원본 값을 따른다)."""
-    specs = MATERIALS[material]
+    """재료 표에 덮어쓰기를 적용한 값을 돌려준다(유도 값은 덮어쓴 뒤의 원본 값을 따른다).
+
+    ``model``이 None이거나 ``models``에 든 모델의 파라미터만 돌려준다.
+    """
+    enabled = set(models)
+    specs = {n: s for n, s in MATERIALS[material].items() if s.model is None or s.model in enabled}
     overrides = overrides or {}
     out: dict[str, ResolvedParam] = {}
     # 먼저 기본값이 있는 것, 다음에 유도 값.
@@ -144,25 +286,35 @@ def resolve_material(
         if spec.default is None:
             continue
         if name in overrides:
-            out[name] = ResolvedParam(overrides[name], INTERNAL_UNIT[spec.kind], override_source)
+            out[name] = ResolvedParam(overrides[name], spec.display_unit, override_source)
         else:
-            out[name] = ResolvedParam(spec.default, INTERNAL_UNIT[spec.kind], spec.source)
+            out[name] = ResolvedParam(spec.default, spec.display_unit, spec.source)
     for name, spec in specs.items():
         if spec.default is not None:
             continue
         if name in overrides:
-            out[name] = ResolvedParam(overrides[name], INTERNAL_UNIT[spec.kind], override_source)
+            out[name] = ResolvedParam(overrides[name], spec.display_unit, override_source)
         else:
             base = out[spec.derived_from]
-            out[name] = ResolvedParam(base.value, INTERNAL_UNIT[spec.kind], f"{spec.source} (= {spec.derived_from})")
+            out[name] = ResolvedParam(base.value, spec.display_unit, f"{spec.source} (= {spec.derived_from})")
     return out
 
 
-def devsim_parameters(resolved: dict[str, ResolvedParam], temperature: float) -> dict[str, float]:
-    """simple_physics 식이 쓰는 DEVSIM 파라미터 이름과 값(SetSiliconParameters와 같은 이름)."""
+def devsim_parameters(material: str, resolved: dict[str, ResolvedParam], temperature: float) -> dict[str, float]:
+    """재료의 DEVSIM 파라미터 이름과 값.
+
+    Si는 SetSiliconParameters와 같은 이름 12개에 모델 파라미터(Klaassen 이름이 곧 DEVSIM 이름)를 더하고,
+    SiO2는 SetOxideParameters와 같은 두 이름이다.
+    """
     q = CONSTANTS["q"].value
     k = CONSTANTS["k"].value
     eps_0 = CONSTANTS["eps_0"].value
+    if material == "SiO2":
+        return {"Permittivity": resolved["eps_r"].value * eps_0, "ElectronCharge": q}
+    if material != "Si":
+        raise KeyError(f"모르는 재료: {material}")
+    specs = MATERIALS[material]
+    model_values = {name: p.value for name, p in resolved.items() if specs[name].model is not None}
     return {
         "Permittivity": resolved["eps_r"].value * eps_0,
         "ElectronCharge": q,
@@ -176,4 +328,5 @@ def devsim_parameters(resolved: dict[str, ResolvedParam], temperature: float) ->
         "p1": resolved["p1"].value,
         "taun": resolved["taun"].value,
         "taup": resolved["taup"].value,
+        **model_values,
     }

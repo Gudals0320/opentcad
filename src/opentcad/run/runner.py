@@ -93,8 +93,10 @@ class _Run:
         self.solver = structure.solver
         region = structure.regions[0]
         overrides, _ = parse_overrides(structure.physics.params or {})
-        self.resolved = resolve_material(region.material, overrides.get(region.material))
-        self.params = devsim_parameters(self.resolved, structure.temperature)
+        self.resolved = resolve_material(
+            region.material, overrides.get(region.material), models=structure.physics.models
+        )
+        self.params = devsim_parameters(region.material, self.resolved, structure.temperature)
         self.info: DeviceInfo
         self.state: dict | None = None
         self.writer: RunWriter
