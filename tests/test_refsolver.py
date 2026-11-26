@@ -17,7 +17,7 @@ from opentcad.refsolver import (
     solve_sweep,
 )
 from opentcad.refsolver.bernoulli import bernoulli, bernoulli_derivative
-from opentcad.refsolver.equations import ELECTRONS, HOLES, PSI, assemble
+from opentcad.refsolver.equations import ELECTRONS, HOLES, PSI, assemble, srh_rate
 
 UM = 1e-4  # cm
 NM = 1e-7  # cm
@@ -92,13 +92,17 @@ def test_bernoulli_identity_b_minus_x():
 # 해석 Jacobian 대 유한 차분(식 (23)–(29))
 
 
-def _jacobian_case():
-    """노드 12개 비균일 급접합과 접촉값이 아닌 임의 상태."""
+def _jacobian_case(tau: float = 1e-5):
+    """노드 12개 비균일 급접합과 접촉값이 아닌 임의 상태.
+
+    τ = 1e-5(기본)에서는 SRH 항이 행 크기의 1e-11 수준이라 FD 비교에 보이지 않는다.
+    τ = 1e-12이면 SRH Jacobian 항이 행 크기의 1e-4 수준이 되어 dU/dn·dU/dp 오류도 걸린다.
+    """
     rng = np.random.default_rng(20261126)
     h = NM * np.array([1.0, 2.0, 4.0, 3.0, 1.5, 1.0, 1.2, 2.5, 4.0, 2.0, 1.0])  # 간격 비 4
     x = np.concatenate([[0.0], np.cumsum(h)])
     doping = np.where(x >= x[6], 1e17, -1e17)
-    device = Device1D(x=x, net_doping=doping)
+    device = Device1D(x=x, net_doping=doping, params=Parameters(taun=tau, taup=tau))
     vt = device.params.V_t
     psi0, _, _ = device.charge_neutral_equilibrium()
     psi = psi0 + rng.uniform(-0.1, 0.1, x.size)
@@ -122,8 +126,9 @@ def test_jacobian_case_covers_bernoulli_branches():
     assert np.any(v > 5.0)
 
 
-def test_jacobian_matches_finite_difference():
-    device, psi, n, p = _jacobian_case()
+@pytest.mark.parametrize("tau", [1e-5, 1e-12])
+def test_jacobian_matches_finite_difference(tau):
+    device, psi, n, p = _jacobian_case(tau)
     vt = device.params.V_t
     contacts = device.contact_states({})
     u = np.column_stack([psi, n, p]).ravel()  # 식 (23): u[3i] = ψ_i, u[3i+1] = n_i, u[3i+2] = p_i
@@ -144,6 +149,47 @@ def test_jacobian_matches_finite_difference():
     norm = (np.abs(jac[interior]) * scale).sum(axis=1)
     worst = (err.max(axis=1) / norm).max()
     assert worst <= 1e-6, worst
+
+    if tau < 1e-9:
+        # 이 사례에서 SRH Jacobian 항(식 (28))이 행 크기에 견줘 FD 허용(1e-6)보다 충분히 크다
+        prm = device.params
+        _, du_dn, du_dp = srh_rate(n, p, prm)
+        nodes = np.arange(1, device.n_nodes - 1)
+        srh = prm.q * device.node_volume[nodes] * np.maximum(np.abs(du_dn[nodes]) * n[nodes], np.abs(du_dp[nodes]) * p[nodes])
+        rows = 3 * nodes + HOLES
+        assert (srh / (np.abs(jac[rows]) * scale).sum(axis=1)).max() >= 1e-5
+
+
+@pytest.mark.parametrize(
+    ("n", "p"),
+    [
+        (1e3, 1e3),  # n p < n_i^2
+        (1e17, 1e2),  # n p < n_i^2, n ≫ p
+        (1e5, 1e12),  # n p < n_i^2, p ≫ n
+        (1e10, 1e10),  # n p = n_i^2
+        (1e17, 1e17),  # n p > n_i^2
+        (1e15, 1e16),  # n p > n_i^2
+        (1e17, 1e6),  # n p > n_i^2, n ≫ p
+    ],
+)
+def test_srh_derivatives_match_central_difference(n, p):
+    # 식 (28)을 식 (6)의 중앙 차분과 직접 비교한다(τ_n ≠ τ_p로 두 수명의 자리를 가른다).
+    # 차분의 기준 U는 simple_physics.py:257 식을 decimal 50자리로 계산한다. n p ≪ n_i^2(공핍 영역)에서는
+    # n p의 변화가 n_i^2 옆에서 double 반올림 아래로 사라져 double 차분이 분자 도함수를 잃는다.
+    prm = Parameters(taun=3e-7, taup=2e-6)
+
+    def u_exact(nn: Decimal, pp: Decimal) -> Decimal:
+        ni, n1, p1 = Decimal(prm.n_i), Decimal(prm.n1), Decimal(prm.p1)
+        return (nn * pp - ni**2) / (Decimal(prm.taup) * (nn + n1) + Decimal(prm.taun) * (pp + p1))
+
+    u, du_dn, du_dp = srh_rate(np.array([n]), np.array([p]), prm)
+    dn, dp = Decimal(n), Decimal(p)
+    hn, hp = dn * Decimal("1e-6"), dp * Decimal("1e-6")
+    fd_n = (u_exact(dn + hn, dp) - u_exact(dn - hn, dp)) / (2 * hn)
+    fd_p = (u_exact(dn, dp + hp) - u_exact(dn, dp - hp)) / (2 * hp)
+    assert u[0] == pytest.approx(float(u_exact(dn, dp)), rel=1e-14, abs=0.0)
+    assert du_dn[0] == pytest.approx(float(fd_n), rel=1e-6)
+    assert du_dp[0] == pytest.approx(float(fd_p), rel=1e-6)
 
 
 def test_unknowns_are_interleaved_per_node():

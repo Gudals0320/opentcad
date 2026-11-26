@@ -1,5 +1,7 @@
 """1D 노드 좌표 세분. 단위는 cm.
 
+식은 DEVSIM 2.12.0 python_packages/simple_physics.py·simple_dd.py(Apache-2.0)와 같게 독립 구현했다.
+코드는 가져오지 않았다.
 참조 솔버는 노드 좌표 배열만 받는다. 비교 하네스는 DEVSIM 메셔가 만든 노드를 그대로 넘기거나(같은 노드),
 그 노드를 여기서 세분해 넘긴다(메쉬 수렴, testing.md S1-6). 노트: src/opentcad/refsolver/derivation.md §3.
 """
