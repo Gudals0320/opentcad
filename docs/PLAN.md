@@ -7,8 +7,8 @@
 0단계 기반: 기능 개발 전에 디렉토리 구조, 단계별 판정 기준, 스펙이 기대는 라이브러리 능력을 확정하고 구현 워커(omo)에게 넘긴다.
 
 - 라이브러리 검증: `tests/libs/`에 DEVSIM 1D·2D 풀이, `solve(info=True)` 수렴 기록, Gmsh → DEVSIM 3D 읽기, 결과 꺼내기 API, DEVSIM v2.12.0 원본 예제(1D 다이오드, 2D MOS, 3D MOSFET, density gradient) 위치와 실행
-- 판정 기준: `docs/acceptance.md`에 단계별 기준 소자, 추출 방법(Vth, SS, DIBL, Ion/Ioff, g_m 이동도), 해석 기준값, 비교 방법과 허용 오차
-- 인계: `AGENTS.md` 규칙, 1단계 구현 지시
+- 판정 기준: `docs/testing.md`에 단계별 기준 소자, 추출 방법(Vth, SS, DIBL, Ion/Ioff, g_m 이동도), 해석 기준값, 비교 방법과 허용 오차
+- 인계: `AGENTS.md` 규칙, OMO 모델 배정(`.omo/omo.jsonc`, Opus 5.5·Sonnet 5.5만, `omo doctor --models`로 확인), 운용 방식(`docs/research/omo-workflow.md`), 1단계 구현 브리프
 
 ## 다음
 
@@ -25,5 +25,8 @@
 - 7단계(선택): 엔진 수준 확장
 
 ## 열린 결정
+
+- OMO 작업 브랜치: `/ulw-execute`는 통합 기준 브랜치에 직접 합친다. main을 head 검토 아래 두려면 OMO가 별도 체크아웃의 통합 브랜치에서 일해야 한다
+- 유도 노트 자리: 보드 문서 점검은 docs/ 아래 폴더를 research·experiments·log만 허락한다. docs/physics/를 쓸지, 코드 옆에 둘지
 
 - 결과 저장 형식(run.json + npz 또는 HDF5)과 리포트 그림 방식(인라인 SVG 또는 번들 JS): 1단계 구현에서 제안받아 정한다

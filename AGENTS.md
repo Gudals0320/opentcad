@@ -1,6 +1,8 @@
 # opentcad 작업 규칙
 
-모든 코딩 에이전트(Claude Code, omo/opencode 등)가 따르는 규칙이다.
+모든 코딩 에이전트(Claude Code, OMO 등)가 따르는 규칙이다. OMO 워커 운용은 docs/research/omo-workflow.md에 있다.
+
+- 이 저장소의 문서·규칙·주석에는 소문자 낱말 "o p e n c o d e"(띄어쓰기 없이)를 쓰지 않는다. Anthropic 구독 경로가 그 낱말이 든 요청을 추가 과금으로 돌릴 수 있다(OMO known issue #3435).
 
 - 목표·범위·정한 것은 docs/BRIEF.md, 구조는 docs/ARCH.md, 지금 할 일은 docs/PLAN.md에 있다. 이 셋은 head 세션이 고친다. 워커는 바꿀 문장을 done 보고에 적는다.
 - 환경은 `uv sync`, 테스트는 `uv run pytest`. 의존성 추가·버전 변경은 head와 먼저 상의한다(uv.lock 충돌 방지).

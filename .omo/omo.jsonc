@@ -1,0 +1,43 @@
+// opentcad 프로젝트용 OMO 설정: Claude 구독의 Opus 5.5와 Sonnet 5.5만 쓴다.
+// 사용자 설정(~/.omo/omo.jsonc)의 GPT 배정을 이 프로젝트에서만 덮어쓴다. 확인: omo doctor --models
+{
+  "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
+  // 어떤 카테고리·에이전트·재시도 사다리에도 들어가면 안 되는 모델(층마다 합쳐진다)
+  "exclude_models": [
+    "gpt-*",
+    "claude-fable-*",
+    "claude-haiku-*",
+    "claude-opus-4-*",
+    "claude-opus-5",
+    "claude-sonnet-4-*",
+    "claude-sonnet-5",
+    "anthropic/*"
+  ],
+  "model_profiles": {
+    "daily-normal": { "models": [{ "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "high" }] }
+  },
+  "model_profile": "daily-normal",
+  "categories": {
+    "architect":          { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "xhigh" },
+    "ultrabrain":         { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "xhigh" },
+    "deep-high":          { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "high" },
+    "deep-low":           { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "high" },
+    "unspecified-high":   { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "medium" },
+    "unspecified-low":    { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "medium" },
+    "visual-engineering": { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "high" },
+    "artistry":           { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "high" },
+    "writing":            { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "low" },
+    "quick":              { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "low" }
+  },
+  "agents": {
+    "plan-consultant": { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "xhigh" },
+    "plan-reviewer":   { "model": "anthropic-subscription/claude-opus-5-5", "reasoning": "xhigh" },
+    "explore":         { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "low" },
+    "librarian":       { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "low" }
+  },
+  // 구독 한도와 429를 막으려고 동시에 도는 하위 작업 수를 묶는다
+  "task": { "provider_concurrency": { "anthropic-subscription": 3 } },
+  "_migrations": [
+    "2026-08-reasoning-unification"
+  ]
+}
