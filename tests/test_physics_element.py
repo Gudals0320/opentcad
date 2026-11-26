@@ -8,24 +8,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from _equiv import assert_same, devices_1d, devices_2d, seed, snapshot
+from _equiv import assert_same_devices, devices_1d, devices_2d, seed, snapshot
 
-from opentcad.engine import load_devsim, set_precision
 from opentcad.physics import current_direction, element_continuity, philips_surface, velocity_saturation
 
 DEVICES = ("o", "n")
 CONTACTS = ("a", "b")
 REGION = "r"
-
-
-@pytest.fixture
-def ds():
-    """시작과 끝에 reset. 끝에서는 정밀도 파라미터도 먼저 꺼 같은 프로세스의 뒤 시험이 double로 돈다."""
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 @pytest.fixture
@@ -60,10 +49,6 @@ def _setup_2d_prerequisites(ds, old):
             ds.set_parameter(device=device, name=f"{contact}_bias", value=0.0)
             old.sp.CreateSiliconPotentialOnlyContact(device, REGION, contact)
             old.sp.CreateSiliconDriftDiffusionAtContact(device, REGION, contact)
-
-
-def _same(ds):
-    assert_same(snapshot(ds, "o"), snapshot(ds, "n"))
 
 
 def test_equiv_kla_element_sequence(ds, old):
@@ -106,7 +91,7 @@ def test_equiv_kla_element_sequence(ds, old):
     # 요소 방정식이 edge 기반 정의를 대체했다(같은 이름, 요소 전류 모델을 쓴다).
     assert snap["region/r/equation/ElectronContinuityEquation"]["element_model"] == "ElementElectronCurrent"
     assert np.all(np.isfinite(snap["region/r/element/mu_vsat_e"]))
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_vsat_without_surface_mobility(ds, old):
@@ -124,7 +109,7 @@ def test_equiv_vsat_without_surface_mobility(ds, old):
     snap = snapshot(ds, "n")
     assert "region/r/element/mu_vsat_e:Holes@en0" in snap
     assert "region/r/element/mu_e_0" not in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_element_current_with_constant_mobility(ds, old):
@@ -142,7 +127,7 @@ def test_equiv_element_current_with_constant_mobility(ds, old):
         element_continuity.create_contact(ds, "n", contact, element_continuity.CURRENT)
 
     assert "region/r/element/ElementElectronCurrent" in snapshot(ds, "n")
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_create_from_current_flow_rejects_1d(ds):

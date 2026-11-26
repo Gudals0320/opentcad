@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from opentcad.engine import EXTENDED_PARAMETERS, engine_info, load_devsim, set_precision
+from opentcad.engine import EXTENDED_PARAMETERS, engine_info, set_precision
 from opentcad.physics import assemble, contacts
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, RegionSpec
 
@@ -41,16 +41,6 @@ PARAMS = {
 # 기준값(testing.md 1단계 기준값 표, extended).
 PSI_END = 0.417252  # V, psi(1 um) = +PSI_END, psi(0) = -PSI_END
 I_06V = 6.2211e-1  # A/cm^2, anode 전체 전류 0.6 V
-
-
-@pytest.fixture
-def ds():
-    """시작과 끝에 reset. 끝에서는 정밀도 파라미터도 먼저 꺼 같은 프로세스의 뒤 시험이 double로 돈다."""
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 def _parameters(ds) -> dict[str, object]:

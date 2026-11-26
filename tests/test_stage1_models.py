@@ -19,7 +19,6 @@ import numpy as np
 import pytest
 import yaml
 
-from opentcad.engine import load_devsim, set_precision
 from opentcad.physics import assemble
 from opentcad.results import load_run
 from opentcad.run import run_structure
@@ -35,15 +34,6 @@ BACKGROUND = [
     {"region": "si", "species": "acceptor", "profile": "uniform", "conc": 1e5, "x": ["0.5 um", "1 um"]},
     {"region": "si", "species": "donor", "profile": "uniform", "conc": 1e5, "x": ["0 um", "0.5 um"]},
 ]
-
-
-@pytest.fixture
-def ds():
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 def baseline_current(voltage: float) -> float:

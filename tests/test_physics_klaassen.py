@@ -11,24 +11,13 @@ import sys
 
 import numpy as np
 import pytest
-from _equiv import assert_same, devices_1d, seed, snapshot
+from _equiv import assert_same_devices, devices_1d, seed, snapshot
 
-from opentcad.engine import load_devsim, set_precision
 from opentcad.physics import klaassen, params
 
 DEVICES = ("o", "n")
 DOPING_FLOOR = 1e5  # cm^-3. Klaassen은 Donors·Acceptors가 0이면 Z_D·Z_A에서 0으로 나눈다(klaassen.md 가정 절)
 MODELS = ("mobility.klaassen", "mobility.philips_surface", "velocity_saturation.philips")
-
-
-@pytest.fixture
-def ds():
-    """시작과 끝에 reset. 끝에서는 정밀도 파라미터도 먼저 꺼 같은 프로세스의 뒤 시험이 double로 돈다."""
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 @pytest.fixture
@@ -47,10 +36,6 @@ def _setup(ds):
         for name in ("Donors", "Acceptors"):
             values = np.maximum(ds.get_node_model_values(device=device, region="r", name=name), DOPING_FLOOR)
             ds.set_node_values(device=device, region="r", name=name, values=values.tolist())
-
-
-def _same(ds):
-    assert_same(snapshot(ds, "o"), snapshot(ds, "n"))
 
 
 def test_equiv_klaassen_with_original_parameters(ds, old):
@@ -72,7 +57,7 @@ def test_equiv_klaassen_with_original_parameters(ds, old):
         assert key in snap
     assert klaassen.ELECTRON == "mu_bulk_e"
     assert klaassen.HOLE == "mu_bulk_h"
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_bulk_mobility_between_limits_at_doped_nodes(ds):
@@ -107,11 +92,12 @@ def test_equiv_klaassen_with_params_table(ds, old):
         ds.set_parameter(device="n", region="r", name=name, value=value)
     old.Klaassen_Mobility("o", "r")
     klaassen.create_klaassen(ds, "n", "r")
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_import_does_not_load_devsim():
     """`opentcad.physics.klaassen`을 새 프로세스에서 가져와도 devsim이 로드되지 않는다."""
     code = "import sys, opentcad.physics.klaassen; assert 'devsim' not in sys.modules"
-    result = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=False,
+                            stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stderr

@@ -26,7 +26,7 @@ def sim(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> subpro
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     return subprocess.run(
         [sys.executable, "-m", "opentcad.cli", *args],
-        cwd=cwd, env=env, capture_output=True, encoding="utf-8", check=False,
+        cwd=cwd, env=env, capture_output=True, encoding="utf-8", check=False, stdin=subprocess.DEVNULL,
     )
 
 
@@ -56,7 +56,8 @@ def test_check_example_summary(tmp_path):
 def test_check_does_not_import_devsim(tmp_path):
     code = "import sys; from opentcad import cli; code = cli.main(['check', sys.argv[1]]); print('devsim' in sys.modules, code)"
     result = subprocess.run([sys.executable, "-c", code, str(EXAMPLE)], cwd=tmp_path, capture_output=True,
-                            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=False)
+                            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=False,
+                            stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == "False 0"
 

@@ -7,22 +7,11 @@
 from __future__ import annotations
 
 import pytest
-from _equiv import assert_same, devices_1d, devices_1d_two_regions, devices_2d, seed, snapshot
+from _equiv import assert_same_devices, devices_1d, devices_1d_two_regions, devices_2d, seed, snapshot
 
-from opentcad.engine import load_devsim, set_precision
 from opentcad.physics import model_create as new
 
 DEVICES = ("o", "n")
-
-
-@pytest.fixture
-def ds():
-    """시작과 끝에 reset. 끝에서는 정밀도 파라미터도 먼저 꺼 같은 프로세스의 뒤 시험이 double로 돈다."""
-    devsim = load_devsim()
-    devsim.reset_devsim()
-    yield devsim
-    set_precision(devsim, False)
-    devsim.reset_devsim()
 
 
 @pytest.fixture
@@ -45,10 +34,6 @@ def _setup_2d(ds):
         seed(ds, device, "r")
 
 
-def _same(ds):
-    assert_same(snapshot(ds, "o"), snapshot(ds, "n"))
-
-
 def test_equiv_node_model_and_derivative(ds, old):
     """(1) 노드 모델 IntrinsicElectrons와 Potential 도함수."""
     _setup_1d(ds)
@@ -59,7 +44,7 @@ def test_equiv_node_model_and_derivative(ds, old):
     new.create_node_model_derivative(ds, "n", "r", "IntrinsicElectrons", expression, "Potential")
     snap = snapshot(ds, "n")
     assert "region/r/node/IntrinsicElectrons:Potential" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_edge_model_and_derivatives(ds, old):
@@ -73,7 +58,7 @@ def test_equiv_edge_model_and_derivatives(ds, old):
     snap = snapshot(ds, "n")
     assert "region/r/edge/ElectricField:Potential@n0" in snap
     assert "region/r/edge/ElectricField:Potential@n1" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_contact_node_model_and_equation(ds, old):
@@ -99,7 +84,7 @@ def test_equiv_contact_node_model_and_equation(ds, old):
         ds.contact_equation(device=device, contact="a", name="PotentialEquation", node_model="anodenodemodel")
     snap = snapshot(ds, "n")
     assert "contact/a/equation/PotentialEquation" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_continuous_interface_model_and_equation(ds, old):
@@ -131,7 +116,7 @@ def test_equiv_continuous_interface_model_and_equation(ds, old):
     snap = snapshot(ds, "n")
     assert "interface/i/model/continuousPotential:Potential@r1" in snap
     assert "interface/i/equation/PotentialEquation" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_element_model_and_derivative_2d(ds, old):
@@ -144,7 +129,7 @@ def test_equiv_element_model_and_derivative_2d(ds, old):
     new.create_element_model_derivative_2d(ds, "n", "r", "x_el", expression, "Potential")
     snap = snapshot(ds, "n")
     assert "region/r/element/x_el:Potential@en2" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_geometric_mean_and_derivative(ds, old):
@@ -157,7 +142,7 @@ def test_equiv_geometric_mean_and_derivative(ds, old):
     snap = snapshot(ds, "n")
     assert "region/r/edge/eGM" in snap
     assert "region/r/edge/eGM:Electrons@n0" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_equiv_ensure_edge_from_node_model_and_create_solution(ds, old):
@@ -178,7 +163,7 @@ def test_equiv_ensure_edge_from_node_model_and_create_solution(ds, old):
     new.create_solution(ds, "n", "r", "Extra")
     snap = snapshot(ds, "n")
     assert "region/r/edge/Extra@n1" in snap
-    _same(ds)
+    assert_same_devices(ds)
 
 
 def test_derivative_helpers_reject_empty_variable_list(ds, old):
@@ -196,7 +181,7 @@ def test_assert_same_detects_difference(ds, old):
     old.CreateNodeModel("o", "r", "IntrinsicElectrons", "n_i*exp(Potential/V_t)")
     new.create_node_model(ds, "n", "r", "IntrinsicElectrons", "2*n_i*exp(Potential/V_t)")
     with pytest.raises(AssertionError) as caught:
-        _same(ds)
+        assert_same_devices(ds)
     message = str(caught.value)
     print(message)
     assert "region/r/node/IntrinsicElectrons" in message
@@ -208,4 +193,4 @@ def test_assert_same_detects_missing_key(ds, old):
     _setup_1d(ds)
     old.CreateNodeModel("o", "r", "Only_o", "n_i")
     with pytest.raises(AssertionError, match="O에만 있음: region/r/node/Only_o"):
-        _same(ds)
+        assert_same_devices(ds)

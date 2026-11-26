@@ -336,7 +336,7 @@ def test_모든_거부_이슈는_원본_위치를_점으로_잇는다():
 
 def test_구조_모듈은_devsim을_부르지_않는다():
     code = "import sys, opentcad.structure, opentcad.physics.params; assert 'devsim' not in sys.modules"
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
 
 
 # ---- 도핑 ----

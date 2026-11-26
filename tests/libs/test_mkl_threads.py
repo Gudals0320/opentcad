@@ -54,7 +54,8 @@ print("RESULT " + json.dumps(out))
 
 def _run(threads: int) -> dict:
     env = dict(os.environ, MKL_NUM_THREADS=str(threads), OMP_NUM_THREADS=str(threads))
-    p = subprocess.run([sys.executable, "-c", SCRIPT, str(HERE)], env=env, capture_output=True, text=True, timeout=600)
+    p = subprocess.run([sys.executable, "-c", SCRIPT, str(HERE)], env=env, capture_output=True, text=True, timeout=600,
+                       stdin=subprocess.DEVNULL)
     assert p.returncode == 0, p.stderr[-3000:]
     line = [s for s in p.stdout.splitlines() if s.startswith("RESULT ")][-1]
     return json.loads(line[len("RESULT "):])
