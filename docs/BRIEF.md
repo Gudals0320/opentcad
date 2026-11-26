@@ -49,6 +49,7 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 물리 코드 출처 | DEVSIM `python_packages`(Apache-2.0)를 가져와 재구성하고, NOTICE와 파일 머리에 출처를 적는다 | 라이선스 의무와 추적성 |
 | 단위 | 내부는 DEVSIM 관례(cm, s, V, K). YAML 길이는 단위를 붙여 쓴다(예: `20 nm`), 농도는 cm^-3 | 엔진과 같은 단위로 변환 실수를 줄이고, 입력은 사람이 읽기 쉽게 |
 | 유도 노트 | 모델·수치 방법 코드 옆 Markdown(`src/opentcad/physics/<모델>.md`, `src/opentcad/refsolver/derivation.md`), 코드 주석이 식 번호를 가리킨다 | 모델과 노트가 함께 바뀌고 함께 검토된다 |
+| 2단계 범위 | 판정 예제 4개가 쓰는 DEVSIM 물리를 모두 옮긴다(Klaassen bulk 이동도, Philips 표면 이동도·속도 포화, 요소 기반 전자 연속 포함). 예제는 줄이지 않고 비교한다 | 스펙의 "DEVSIM 물리 코드를 가져와 재구성"을 예제 그대로 증명하고, 4단계 속도 포화 모델을 검증된 상태로 미리 얻는다 |
 | 참조 솔버 독립성 | `refsolver`는 devsim을 import하지 않는다 | 교차 확인이 같은 코드를 두 번 재는 일이 되지 않게 |
 | 라이선스 | Apache-2.0, 저작권 표기는 "opentcad contributors" | DEVSIM과 같은 라이선스라 가져온 코드와 섞기 쉽다 |
 | 문서 언어 | 한국어(식별자·기술 용어는 원문) | 사용자가 정함 |

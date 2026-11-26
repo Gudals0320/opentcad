@@ -16,6 +16,5 @@
 
 ## 열린 결정
 
-- 2단계 범위: gmsh_mos2d_kla가 쓰는 Philips 표면 이동도·속도 포화·요소 기반 전자 연속까지 옮길지(예제 그대로 비교), Klaassen bulk 이동도까지만 옮기고 그 예제는 bulk 단계로 줄여 비교할지
 
 - 6단계 단채널 목표 수치와 6a 재현 예제(후보: devsim/devsim_3dmos): DEVSIM 결과가 나온 뒤 정한다
