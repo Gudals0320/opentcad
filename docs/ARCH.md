@@ -18,13 +18,12 @@
 | `src/opentcad/cli.py` | `sim` 명령(run, check, batch) |
 | `src/opentcad/engine/` | DEVSIM 불러오기(수학 라이브러리 확인), 고정 버전 확인 |
 | `src/opentcad/structure/` | YAML 스키마·검증, 1D·2D 내장 메셔, 3D Gmsh |
-| `src/opentcad/physics/` | 모델 카탈로그(켜기·끄기), 모델별 모듈, 파라미터와 출처 |
+| `src/opentcad/physics/` | 모델 카탈로그(켜기·끄기), 모델별 모듈과 그 옆의 유도 노트(`<모델>.md`), 파라미터와 출처 |
 | `src/opentcad/run/` | 바이어스 램프, 스텝 축소 재시도, 스윕·배치, 점마다 반복·잔차 기록 |
 | `src/opentcad/results/` | 1D·2D·3D 공통 결과 형식, Vth·SS·DIBL·Ion/Ioff 추출 |
 | `src/opentcad/verify/` | 검증 카드(KCL, 열평형, 해석식, 차원 간 일치, 메쉬 수렴) |
 | `src/opentcad/report/` | 단일 오프라인 HTML 리포트 |
-| `src/opentcad/refsolver/` | 1D 참조 솔버(numpy/scipy만) |
-| `docs/physics/` | 모델별 유도 노트와 파라미터 출처 |
+| `src/opentcad/refsolver/` | 1D 참조 솔버(numpy/scipy만)와 유도 노트(`derivation.md`) |
 | `examples/` | 1D 다이오드, 2D MOSFET, 3D 나노시트 구조 파일 |
 | `tests/` | 단계별 완료 기준을 재는 테스트 |
 | `tests/libs/` | 스펙이 기대는 DEVSIM·Gmsh 능력을 확인하는 시험(라이브러리 버전을 바꿀 때 먼저 돌린다) |

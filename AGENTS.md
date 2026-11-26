@@ -10,6 +10,6 @@
 - `src/opentcad/refsolver/`는 devsim도, 다른 opentcad 모듈도 import하지 않는다(독립 교차 확인 기준점).
 - DEVSIM 코드를 가져오거나 고쳐 쓰면 파일 머리에 출처(원본 경로, DEVSIM 버전, Apache-2.0)를 적는다.
 - 단위: 내부는 cm·s·V·K(DEVSIM 관례). 구조 YAML의 길이는 단위를 붙여 쓴다.
-- 물리 모델이나 수치 방법을 더하거나 바꾸면 docs/physics/에 유도 노트와 파라미터 출처를 함께 쓴다.
+- 물리 모델이나 수치 방법을 더하거나 바꾸면 그 코드 옆 Markdown(`src/opentcad/physics/<모델>.md`, `src/opentcad/refsolver/derivation.md`)에 유도 노트와 파라미터 출처를 함께 쓰고, 코드 주석이 노트의 식 번호를 가리키게 한다.
 - 문서·주석·커밋 메시지는 한국어로 쓰고, 식별자와 기술 용어는 원문을 쓴다.
 - 실행 결과물(runs/)은 커밋하지 않는다.
