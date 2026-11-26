@@ -4,8 +4,7 @@
 
 ## 지금
 
-- 3단계(브리프 준비): 2D 장채널 MOSFET, SS·이동도·열평형 검증. SS_ref를 내는 장채널 1D MOS 정밀 계산(Pao–Sah)을 검증 코드로 구현(`docs/testing.md` S3-7)
-- 2단계 후속 정리: 시험의 DEVSIM fixture·비교 도우미 중복을 `tests/conftest.py`·`tests/_equiv.py`로, `tests/stage2/s2_harness.py`와 `tests/libs/test_devsim_examples.py`의 DEVSIM 저장소 받기를 하나로, 기본 시험 시간(지금 약 95 s, 예산 120 s) 감시
+- 3단계(브리프 준비됨, OMO 계획 시작은 사람 지시 뒤): 2D 장채널 MOSFET, SS·이동도·열평형 검증. SS_ref를 내는 장채널 1D MOS 정밀 계산(Pao–Sah)을 검증 코드로 구현(`docs/testing.md` S3-7)
 
 ## 다음
 
