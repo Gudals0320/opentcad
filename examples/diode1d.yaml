@@ -1,0 +1,42 @@
+# 1D pn 다이오드: 1단계 기준 소자(DEVSIM과 1D 참조 솔버의 교차 확인용).
+#
+# 구조 파일 형식(초안, 1D·2D·3D 공통):
+#   - 길이에는 단위를 붙인다: nm, um, cm. 농도는 cm^-3(단위 생략 가능), 전압은 V, 시간은 s, 온도는 K.
+#   - 영역·도핑·전극은 좌표 축별 구간으로 쓴다. 1D는 x만, 2D는 x·y, 3D는 x·y·z를 쓴다.
+#   - 구간은 반열린 [시작, 끝)으로 읽고, 소자의 마지막 끝점만 닫힌 끝으로 본다.
+#   - 스윕의 step은 크기이고, 방향은 from에서 to 쪽이다.
+
+name: pn-diode-1d
+dimension: 1
+temperature: 300 K
+
+mesh:
+  # 메쉬 선: 위치(at)와 그 위치의 격자 간격(spacing). 사이는 DEVSIM 내장 메셔가 잇는다.
+  x:
+    - {at: 0 um,   spacing: 10 nm}
+    - {at: 0.5 um, spacing: 1 nm}
+    - {at: 1 um,   spacing: 10 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 um, 1 um]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 0.5 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e17, x: [0.5 um, 1 um]}
+
+contacts:
+  - {name: anode,   type: ohmic, x: 0 um}
+  - {name: cathode, type: ohmic, x: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+  # 재료 기본값(physics 레이어의 파라미터 표)을 덮어쓴다.
+  params:
+    Si: {taun: 1e-7 s, taup: 1e-7 s}
+
+solve:
+  # 열평형을 먼저 푼 뒤 각 스윕을 열평형에서 시작한다. 스윕하지 않는 전극은 0 V.
+  - name: forward
+    sweep: {contact: anode, from: 0 V, to: 0.8 V, step: 0.05 V}
+  - name: reverse
+    sweep: {contact: anode, from: 0 V, to: -2 V, step: 0.1 V}
