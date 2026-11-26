@@ -35,7 +35,7 @@
 
 1. head가 브리프를 쓴다: 목표, 범위 파일, 손대지 말 것, 판정 기준(`docs/testing.md`의 해당 절), 확인 명령(`uv run pytest …`), 커밋 규칙.
 2. 브리프 파일을 OMO 체크아웃의 `.omo/briefs/`에 두고, "ulw-plan 스킬을 불러 이 브리프대로 계획만 한다, high accuracy"를 보낸다. 보드가 글 앞에 머리말을 붙여서 `/ulw-plan`이 맨 앞에 오지 못하므로 스킬을 직접 부르게 한다. OMO는 탐색한 뒤 정할 것을 묻고 승인 게이트에서 멈춘다. 질문과 승인은 사람이 보드의 OMO 터미널에서 답한다.
-   - plan-consultant·plan-reviewer는 사람이 그 세션에 `ulw-plan` 낱말이 든 요청(또는 "계획부터 세워줘" 같은 말)을 직접 쳐야 열린다. 보드가 넣은 글은 사람 입력으로 인정되지 않는다. 검토 라운드가 필요하면 사람이 OMO 터미널에 한 줄을 친다.
+   - plan-consultant·plan-reviewer는 (1) 그 세션의 사용자 입력에 ulw-plan 요청이 있고 (2) `.omo/plans/*.md`를 read·write·edit 도구로 건드린 뒤에 열린다. 보드가 넣은 글은 OMO 세션 기록에 `inputSource: interactive`로 남아 (1)을 채운다. 계획 뼈대를 셸 스크립트(scaffold-plan.mjs)로 만들면 (2)로 잡히지 않아 첫 호출이 거부되고("no plan artifact … was touched"), 계획 파일을 도구로 고친 뒤에는 열린다.
 3. 승인되면 `.omo/plans/<slug>.md`가 생기고 plan-consultant와 plan-reviewer가 검토한다. head는 계획을 판정 기준과 대조한다(물리 판정이 빠졌는지, 범위를 넘는지).
 4. `/ulw-execute <slug>`로 실행한다. 작은 계획은 `--light`(워크트리 하나, 끝에 한 번 검증). 페이즈마다 `<저장소>-wt/` 아래 작업용 워크트리를 만들고, 체크박스마다 게이트와 증거(`.omo/ulw-execute/ledger.jsonl`)를 남긴 뒤 통합 기준 브랜치에 합친다.
 5. head가 diff, 시험, 증거를 보고 main에 합친다.
