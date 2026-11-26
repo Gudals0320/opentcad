@@ -1,0 +1,316 @@
+"""공통 결과 형식(opentcad.results) 시험: 합성 1D 실행을 쓰고 읽는다. devsim 불필요."""
+
+import csv
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from opentcad.results import ResultsError, RunWriter, load_run
+
+N_NODES, N_EDGES = 5, 4
+I_ODD = -6.2211074361033013e-1
+BIASES = {0: 0.0, 1: 0.1 + 0.2, 3: 1e-300}  # 점 2는 빠진다(수렴 실패 등)
+
+
+def _region_arrays() -> dict[str, np.ndarray]:
+    x = np.linspace(0.0, 1e-4, N_NODES)
+    edges = np.stack([np.arange(N_EDGES), np.arange(1, N_NODES)], axis=1)
+    return {
+        "coords": x[:, None],
+        "edges": edges,
+        "elements": edges.copy(),
+        "NodeVolume": np.full(N_NODES, 2.5e-5),
+        "EdgeCouple": np.ones(N_EDGES),
+        "EdgeLength": np.full(N_EDGES, 2.5e-5),
+        "NetDoping": np.array([-1e17, -1e17, 0.0, 1e17, 1e17]),
+        "Donors": np.array([0.0, 0.0, 0.0, 1e17, 1e17]),
+        "Acceptors": np.array([1e17, 1e17, 0.0, 0.0, 0.0]),
+    }
+
+
+def _fields(seed: int) -> dict[str, dict[str, np.ndarray]]:
+    rng = np.random.default_rng(seed)
+    return {"si": {"Potential": rng.normal(size=N_NODES), "Electrons": rng.uniform(1, 2, N_NODES),
+                   "ElectronCurrent": rng.normal(size=N_EDGES)}}
+
+
+def _meta(**over) -> dict:
+    meta = {
+        "name": "synthetic", "solver": "devsim", "role": "primary", "dimension": 1,
+        "units": {"length": "cm", "potential": "V", "concentration": "cm^-3",
+                  "edge_current_density": "A/cm^2", "terminal_current": "A/cm^2"},
+        "current_method": "contact_current",
+        "temperature": 300.0,
+        "sweeps": [{"name": "forward", "contact": "anode", "from": 0.0, "to": 0.3, "step": 0.1, "n_requested": 4}],
+    }
+    meta.update(over)
+    return meta
+
+
+def _write_mesh(w: RunWriter) -> None:
+    w.write_mesh({"si": _region_arrays()},
+                 {"anode": {"si": np.array([0])}, "cathode": {"si": np.array([N_NODES - 1])}},
+                 region_materials={"si": "Si"}, contact_types={"anode": "ohmic", "cathode": "ohmic"})
+
+
+def _make_run(path: Path, *, close: bool = True) -> RunWriter:
+    w = RunWriter(path, _meta())
+    w.write_input("name: synthetic  # 한글 주석\n")
+    _write_mesh(w)
+    for k, v in BIASES.items():
+        w.add_point("forward", k, {"anode": v, "cathode": 0.0},
+                    {"anode": (I_ODD, 1e-9 * k, I_ODD + 1e-9 * k), "cathode": (0.0, 0.0, -I_ODD)}, _fields(k))
+    w.log_attempt(sweep="equilibrium", attempt=0, converged=True, iterations=12)
+    w.log_attempt(sweep="forward", attempt=1, point=1, contact="anode", bias=0.1 + 0.2, step=0.1,
+                  converged=False, iterations=30, region="si", equation="PotentialEquation",
+                  abs_error=1.5e-3, rel_error=float("inf"))
+    w.finish_sweep("forward", "failed",
+                   {"target_bias": 0.2, "last_converged_bias": 0.1 + 0.2, "last_step": 1e-5,
+                    "attempts": 9, "reason": "min_step"})
+    if close:
+        w.close("failed", diagnostics={"note": "합성"})
+    return w
+
+
+def test_round_trip_bit_identical(tmp_path):
+    _make_run(tmp_path / "run")
+    run = load_run(tmp_path / "run")
+    ref = _region_arrays()
+    region = run.mesh.regions["si"]
+    assert region.material == "Si"
+    assert np.array_equal(region.coords, ref["coords"])
+    assert region.edges.dtype == np.int64 and np.array_equal(region.edges, ref["edges"])
+    assert np.array_equal(region.edge_couple, ref["EdgeCouple"])
+    assert np.array_equal(region.node_volume, ref["NodeVolume"])
+    assert np.array_equal(region.edge_length, ref["EdgeLength"])
+    for key in ("NetDoping", "Donors", "Acceptors"):
+        assert np.array_equal(region.static[key], ref[key])
+    assert np.array_equal(run.mesh.contacts["cathode"]["si"], [N_NODES - 1])
+    assert run.meta["schema_version"] == 1 and run.meta["status"] == "failed"
+    assert run.meta["fields"] == {"node": ["Potential", "Electrons"], "edge": ["ElectronCurrent"]}
+    assert run.meta["mesh"]["contacts"][0] == {"name": "anode", "type": "ohmic", "regions": ["si"]}
+    assert run.meta["diagnostics"] == {"note": "합성"}
+    assert run.meta["provenance"]["wall_time_s"] >= 0.0
+    for k in BIASES:
+        f = run.fields("forward", k)
+        want = _fields(k)["si"]
+        assert f.meta == {"sweep": "forward", "point": k, "bias": {"anode": BIASES[k], "cathode": 0.0}}
+        assert np.array_equal(f.node["si"]["Potential"], want["Potential"])
+        assert np.array_equal(f.node["si"]["Electrons"], want["Electrons"])
+        assert np.array_equal(f.edge["si"]["ElectronCurrent"], want["ElectronCurrent"])
+    assert (tmp_path / "run" / "input.yaml").read_text(encoding="utf-8").startswith("name: synthetic  # 한글")
+
+
+def test_npz_readable_without_pickle_and_meta_is_0d_unicode(tmp_path):
+    _make_run(tmp_path / "run")
+    with np.load(tmp_path / "run" / "mesh.npz", allow_pickle=False) as npz:
+        assert "region/si/coords" in npz.files and "contact/anode/si/nodes" in npz.files
+    with np.load(tmp_path / "run" / "fields" / "forward" / "0001.npz", allow_pickle=False) as npz:
+        assert npz["meta"].ndim == 0 and npz["meta"].dtype.kind == "U"
+        assert "region/si/Potential" in npz.files
+
+
+def test_iv_csv_dot17g_round_trip(tmp_path):
+    _make_run(tmp_path / "run")
+    path = tmp_path / "run" / "forward.iv.csv"
+    with path.open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert rows[0] == ["point", "V_anode", "V_cathode", "In_anode", "Ip_anode", "I_anode",
+                       "In_cathode", "Ip_cathode", "I_cathode"]
+    assert rows[1][1] == "0" and rows[2][1] == format(0.1 + 0.2, ".17g") and rows[3][1] == format(1e-300, ".17g")
+    assert rows[2][3] == format(I_ODD, ".17g") and float(rows[2][3]) == I_ODD
+    cols = load_run(tmp_path / "run").sweeps["forward"].columns
+    assert cols["V_anode"][1] == 0.1 + 0.2 and cols["V_anode"][2] == 1e-300
+    assert cols["In_anode"].tolist() == [I_ODD] * 3
+    assert cols["I_anode"][2] == I_ODD + 1e-9 * 3
+
+
+def test_missing_point_numbers_preserved(tmp_path):
+    _make_run(tmp_path / "run")
+    sweep = load_run(tmp_path / "run").sweeps["forward"]
+    assert sweep.columns["point"].tolist() == [0, 1, 3]
+    assert not (tmp_path / "run" / "fields" / "forward" / "0002.npz").exists()
+
+
+def test_failure_dict_preserved(tmp_path):
+    _make_run(tmp_path / "run")
+    sweep = load_run(tmp_path / "run").sweeps["forward"]
+    assert sweep.status == "failed"
+    assert sweep.failure == {"target_bias": 0.2, "last_converged_bias": 0.1 + 0.2, "last_step": 1e-5,
+                             "attempts": 9, "reason": "min_step"}
+
+
+def test_solver_log_long_format(tmp_path):
+    _make_run(tmp_path / "run")
+    with (tmp_path / "run" / "solver_log.csv").open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert list(rows[0]) == ["sweep", "attempt", "point", "contact", "bias", "step", "converged",
+                             "iterations", "region", "equation", "abs_error", "rel_error"]
+    assert rows[0]["sweep"] == "equilibrium" and rows[0]["point"] == "" and rows[0]["converged"] == "true"
+    assert rows[1]["bias"] == format(0.1 + 0.2, ".17g") and rows[1]["rel_error"] == "inf"
+    assert rows[1]["equation"] == "PotentialEquation" and rows[1]["converged"] == "false"
+
+
+def test_solver_log_reader_typed_columns(tmp_path):
+    # 오차 행은 러너처럼 converged·iterations·bias가 빈 칸이다
+    _make_run(tmp_path / "run").log_attempt(sweep="forward", attempt=2, point=2, region="si", equation="E",
+                                          abs_error=1.0, rel_error=2.0)
+    log = load_run(tmp_path / "run").solver_log()
+    assert log["sweep"].tolist() == ["equilibrium", "forward", "forward"]
+    assert log["point"].dtype == np.int64 and log["point"].tolist() == [-1, 1, 2]  # 빈 칸 -> -1
+    assert log["iterations"].tolist() == [12, 30, -1] and log["attempt"].tolist() == [0, 1, 2]
+    assert log["converged"].dtype == np.bool_ and log["converged"].tolist() == [True, False, False]
+    assert np.isnan(log["bias"][2]) and np.isnan(log["step"][2])
+    assert np.isnan(log["bias"][0]) and log["bias"][1] == 0.1 + 0.2  # .17g 왜복
+    assert np.isposinf(log["rel_error"][1]) and log["abs_error"][1] == 1.5e-3
+    assert log["region"].tolist() == ["", "si", "si"] and log["equation"][1] == "PotentialEquation"
+
+
+def test_solver_log_reader_rejects_bad_files(tmp_path):
+    _make_run(tmp_path / "run")
+    run = load_run(tmp_path / "run")
+    log_path = tmp_path / "run" / "solver_log.csv"
+    good = log_path.read_text(encoding="utf-8")
+    log_path.write_text(good.replace(",true,12,", ",yes,12,"), encoding="utf-8")
+    with pytest.raises(ResultsError, match="converged"):
+        run.solver_log()
+    log_path.write_text(good.splitlines()[0] + "\nforward,1\n", encoding="utf-8")
+    with pytest.raises(ResultsError, match="배열 길이 불일치"):
+        run.solver_log()
+    log_path.unlink()
+    with pytest.raises(ResultsError, match="solver_log.csv"):
+        run.solver_log()
+
+
+def test_running_status_readable_then_replaced_atomically(tmp_path):
+    w = _make_run(tmp_path / "run", close=False)
+    assert load_run(tmp_path / "run").meta["status"] == "running"
+    assert not (tmp_path / "run" / "run.json.tmp").exists()
+    w.close("ok")
+    assert load_run(tmp_path / "run").meta["status"] == "ok"
+    assert not (tmp_path / "run" / "run.json.tmp").exists()
+
+
+def test_run_json_utf8_and_no_nan(tmp_path):
+    w = RunWriter(tmp_path / "run", _meta(solver_settings={"비고": "한글"}))
+    assert "한글" in (tmp_path / "run" / "run.json").read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        w.close("ok", diagnostics={"bad": float("nan")})
+
+
+def test_children_load(tmp_path):
+    w = _make_run(tmp_path / "run", close=False)
+    _make_run(tmp_path / "run" / "ref")
+    w.add_child("ref", "ref", "reference-same-nodes")
+    w.close("ok")
+    run = load_run(tmp_path / "run")
+    assert run.meta["children"] == [{"label": "ref", "path": "ref", "role": "reference-same-nodes"}]
+    assert run.child("ref").meta["name"] == "synthetic"
+    with pytest.raises(ResultsError, match="하위 실행"):
+        run.child("nope")
+
+
+def test_reject_schema_version(tmp_path):
+    _make_run(tmp_path / "run")
+    bad = tmp_path / "bad"
+    shutil.copytree(tmp_path / "run", bad)
+    doc = json.loads((bad / "run.json").read_text(encoding="utf-8"))
+    doc["schema_version"] = 2
+    (bad / "run.json").write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ResultsError, match="schema_version") as exc:
+        load_run(bad)
+    assert exc.value.path == bad
+
+
+def test_reject_missing_iv_file(tmp_path):
+    _make_run(tmp_path / "run")
+    (tmp_path / "run" / "forward.iv.csv").unlink()
+    with pytest.raises(ResultsError, match="forward.iv.csv"):
+        load_run(tmp_path / "run")
+
+
+def test_reject_missing_mesh_file_and_run_json(tmp_path):
+    _make_run(tmp_path / "run")
+    (tmp_path / "run" / "mesh.npz").unlink()
+    with pytest.raises(ResultsError, match="mesh.npz"):
+        load_run(tmp_path / "run")
+    with pytest.raises(ResultsError, match="run.json이 없다"):
+        load_run(tmp_path / "empty")
+
+
+def test_reject_length_mismatch_in_iv(tmp_path):
+    _make_run(tmp_path / "run")
+    iv = tmp_path / "run" / "forward.iv.csv"
+    lines = iv.read_text(encoding="utf-8").splitlines()
+    lines[2] = ",".join(lines[2].split(",")[:-1])
+    iv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(ResultsError, match="배열 길이 불일치"):
+        load_run(tmp_path / "run")
+
+
+def test_reject_row_count_vs_run_json(tmp_path):
+    _make_run(tmp_path / "run")
+    iv = tmp_path / "run" / "forward.iv.csv"
+    lines = iv.read_text(encoding="utf-8").splitlines()
+    iv.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+    with pytest.raises(ResultsError, match="n_converged"):
+        load_run(tmp_path / "run")
+
+
+def test_reject_length_mismatch_in_mesh_and_fields(tmp_path):
+    _make_run(tmp_path / "run")
+    mesh = tmp_path / "run" / "mesh.npz"
+    with np.load(mesh, allow_pickle=False) as npz:
+        arrays = {k: npz[k] for k in npz.files}
+    arrays["region/si/EdgeCouple"] = arrays["region/si/EdgeCouple"][:-1]
+    np.savez(mesh, **arrays)
+    with pytest.raises(ResultsError, match="배열 길이 불일치.*EdgeCouple"):
+        load_run(tmp_path / "run")
+
+    _make_run(tmp_path / "run2")
+    fpath = tmp_path / "run2" / "fields" / "forward" / "0001.npz"
+    with np.load(fpath, allow_pickle=False) as npz:
+        arrays = {k: npz[k] for k in npz.files}
+    arrays["region/si/Potential"] = arrays["region/si/Potential"][:-1]
+    np.savez(fpath, **arrays)
+    run = load_run(tmp_path / "run2")
+    with pytest.raises(ResultsError, match="배열 길이 불일치.*Potential"):
+        run.fields("forward", 1)
+    with pytest.raises(ResultsError, match="필드 파일이 없다"):
+        run.fields("forward", 2)
+
+
+def test_writer_rejects_bad_input(tmp_path):
+    with pytest.raises(ValueError, match="필요한 키"):
+        RunWriter(tmp_path / "a", {"name": "x"})
+    with pytest.raises(ValueError, match="role"):
+        RunWriter(tmp_path / "b", _meta(role="other"))
+    with pytest.raises(ValueError, match="이름"):
+        RunWriter(tmp_path / "c", _meta(name="../x"))
+    w = RunWriter(tmp_path / "d", _meta())
+    with pytest.raises(ValueError, match="write_mesh"):
+        w.add_point("forward", 0, {}, {}, {})
+    _write_mesh(w)
+    ok = {"anode": (0.0, 0.0, 0.0), "cathode": (0.0, 0.0, 0.0)}
+    with pytest.raises(ValueError, match="선언하지 않은"):
+        w.add_point("nope", 0, {"anode": 0.0, "cathode": 0.0}, ok, {})
+    with pytest.raises(ValueError, match="전극"):
+        w.add_point("forward", 0, {"anode": 0.0}, ok, {})
+    with pytest.raises(ValueError, match="모양"):
+        w.add_point("forward", 0, {"anode": 0.0, "cathode": 0.0}, ok, {"si": {"Potential": np.zeros(3)}})
+    w.add_point("forward", 0, {"anode": 0.0, "cathode": 0.0}, ok, {})
+    with pytest.raises(ValueError, match="이미 쓰였다"):
+        w.add_point("forward", 0, {"anode": 0.0, "cathode": 0.0}, ok, {})
+    with pytest.raises(ValueError, match="solver_log"):
+        w.log_attempt(bogus=1)
+
+
+def test_results_import_does_not_load_devsim():
+    code = "import sys, opentcad.results; assert 'devsim' not in sys.modules, 'devsim loaded'"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
