@@ -47,17 +47,17 @@ BRIEF 단계별 완료 기준을 시험으로 옮기는 정의: 기준 소자, �
 | S1-5 | 열평형 전류 | §0.5, I_min = 9.6e-9(−0.1 V) | 전극마다 ≤ 9.6e-12 A/cm² |
 | S1-6 | 메쉬 | 참조 솔버를 두 번 반분한 노드(1025개)에서, DEVSIM 기준 메쉬와 S1-3 방식 | ≤ 1% |
 | S1-7 | 해석식(보조) | 0.45–0.65 V에서 짧은 다이오드 식(basis)과의 비 | \|비 − 1\| ≤ 5% |
-| S1-8 | 같은 노드 | 참조 솔버에 DEVSIM 노드 좌표와 NetDoping을 그대로 넘겨 열평형과 모든 바이어스 점에서 비교. 전류는 §0.4에서 I_floor 대신 점별 바닥 max(\|I_c(0 V)\|, \|Σ_c I_c(V_k)\|)(두 실행 중 큰 값)을 쓰고 제외 문턱 1e7배 | max\|Δψ\| ≤ 1e-6 V, anode 전류 max e_k ≤ 1e-6 |
+| S1-8 | 같은 노드 | 참조 솔버에 DEVSIM의 노드 좌표·NetDoping을 그대로 넘겨 모든 점에서 비교. 전류 제외 문턱은 점별 바닥 max(\|I_c(0 V)\|, \|Σ_c I_c(V_k)\|)(두 실행 중 큰 값)의 1e7배 | max\|Δψ\| ≤ 1e-6 V, anode 전류 max e_k ≤ 1e-6 |
 
-참조 솔버는 I_cathode = −I_anode로 정의되므로 S1-4는 DEVSIM에만 적용하고, 참조 솔버는 edge마다 J_n + J_p가 같은지 진단으로 보고한다.
+S1-4는 DEVSIM에만 적용한다(참조 솔버는 I_cathode = −I_anode로 정의). 기본 모델 넷이 아닌 1D 조합(srh 끔, Klaassen)은 참조 솔버·해석식이 풀지 못해 S1-1·3·4·6·7·8이 "해당 없음", S1-2·S1-5만 판정한다.
 
 ## 2단계: 물리 레이어 재구성
 
-DEVSIM 원본 예제(원본 `python_packages`)와 같은 예제를 opentcad `physics/`로 조립한 실행을 같은 메쉬·파라미터·바이어스 순서로 비교한다. 양쪽 `relative_error = 1e-12`, extended. 예제: `examples/diode/diode_1d.py`, `examples/diode/diode_2d.py`, `examples/mobility/gmsh_mos2d.py`, `examples/mobility/gmsh_mos2d_kla.py`.
+DEVSIM 원본 예제(원본 `python_packages`)와 같은 예제를 opentcad `physics/`로 조립한 실행을 같은 메쉬·파라미터·바이어스로 비교한다. 양쪽 extended, solve의 `relative_error = 1e-12`, 나머지 인자는 원본 그대로, `MKL_NUM_THREADS=1`. 예제: `examples/diode/diode_1d.py`, `examples/diode/diode_2d.py`, `examples/mobility/gmsh_mos2d.py`, `examples/mobility/gmsh_mos2d_kla.py`.
 
 | 번호 | 무엇 | 방법 | 허용 |
 |---|---|---|---|
-| S2-1 | 단자 전류 | 점·전극마다 전자·정공 전류 각각 e_k, §0.4(제외 문턱 1e6 × I_floor) | ≤ 1e-6 |
+| S2-1 | 단자 전류 | 점·전극마다 전자·정공 전류 각각 e_k, §0.4(제외 문턱 1e6 × I_floor). 덮개는 반도체로 이어진 접촉의 전압이 모두 같은 점을 뺀다 | ≤ 1e-6 |
 | S2-2 | 전위 | 모든 노드 max\|Δψ\| | ≤ 1e-6 V |
 | S2-3 | 운반자 | 반도체 노드 max\|Δn\|/n, max\|Δp\|/p | ≤ 1e-6 |
 | S2-4 | 수렴 | 원본이 수렴한 모든 점에서 재구성판도 수렴 | 모두 |
@@ -123,8 +123,3 @@ Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4�
 | S6-2 | 단채널 건전성 | L_g = 20 nm, V_th·SS·DIBL·Ion/Ioff | SS ≥ 59.3 mV/dec, DIBL ≥ 0, Ion > Ioff |
 | S6-3 | 양자 보정 켬·끔 | 장채널 GAA V_th 차 | ΔV_th > 0, 7–63 mV(E_1/q ≈ 21 mV의 자릿수) |
 | S6-4 | 운반자 분포(진단) | 켬에서 계면 n과 봉우리 위치 | 계면 n 감소, 봉우리 안쪽 |
-
-## 결정 대기
-
-- 6단계 단채널 목표 수치(S6-2)와 양자 보정 크기 범위(S6-3). DEVSIM 결과가 나온 뒤 정한다.
-- 6a의 재현 대상 예제와 실행 스크립트.
