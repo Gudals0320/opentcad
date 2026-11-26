@@ -56,5 +56,5 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 1D 참조 솔버 | 기존 프로토타입 없이 새로 작성한다. box 방법 + Scharfetter–Gummel + 완전 결합 Newton, 물리식과 상수는 DEVSIM `simple_physics`와 같게 | 같은 식을 독립 구현해야 교차 확인이 된다 |
 | 판정 기준 | `docs/testing.md`의 정의(S1-1…S6-4)를 따른다. 상수·재료값은 DEVSIM `simple_physics` 기본값을 쓴다. 비교·검증용 DEVSIM 실행은 extended(float128) 정밀도로 돌린다 | 완료 기준을 시험으로 재고 비교하는 쪽이 모두 같은 값을 쓰게. double 단자 전류는 역방향에서 1% 넘게 흔들린다 |
 | 구조 파일 형식 | `examples/diode1d.yaml` 머리의 규칙: 축별 구간(1D x, 2D x·y, 3D x·y·z), 반열린 구간 [시작, 끝), 단위 표기, 구조·물리·스윕을 한 파일에 | 1D·2D·3D가 같은 형식을 쓰고 `sim run <파일>` 하나로 돈다 |
-| 작업 방식 | head 세션이 구조, 판정 기준, 라이브러리 검증, 문서·결정, 검토와 main 병합을 맡는다. 기능 구현은 OMO 워커가 별도 체크아웃의 `omo/dev`에서 한다. 에이전트 규칙은 AGENTS.md에 둔다 | `/ulw-execute`는 체크아웃된 브랜치에 바로 합치므로 main과 떼어 둔다 |
+| 작업 방식 | head 세션이 구조, 판정 기준, 라이브러리 검증, 문서·결정, 검토와 main 병합을 맡는다. 기능 구현은 OMO 워커가 별도 체크아웃의 `omo/dev`에서 한다. 에이전트 규칙은 AGENTS.md에 둔다 | 실행은 체크아웃된 브랜치에 바로 합치므로 main과 떼어 둔다. main은 단계가 끝날 때 origin(GitHub 공개 저장소)에 올린다 |
 | 만들지 않을 것 | 공정 시뮬레이션, 원자 단위 계산, NEGF 양자 수송(양자 효과는 density gradient까지), 구조 GUI 편집기(v1), 상용 TCAD 파일 형식 호환, 필요성이 입증되기 전의 엔진 재작성 | 범위 고정 |

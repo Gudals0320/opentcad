@@ -8,7 +8,7 @@
 |---|---|
 | 사람 | 방향, 물리 판단, 계획 승인, 결과 검증 |
 | head 세션(Claude Code) | 마일스톤 항목을 브리프로 써서 OMO에 넘김, 계획 검토, 결과 검토와 main 병합, BRIEF·ARCH·PLAN 유지 |
-| OMO 워커 | `/ulw-plan`으로 계획, `/ulw-execute`로 구현·검증 |
+| OMO 워커 | ulw-plan으로 계획, mass-ulw로 실행(파동마다 workflow run 하나)과 검증 |
 
 ## 모델 배정
 
@@ -37,12 +37,39 @@
 2. 브리프 파일을 OMO 체크아웃의 `.omo/briefs/`에 두고, "ulw-plan 스킬을 불러 이 브리프대로 계획만 한다, high accuracy"를 보낸다. 보드가 글 앞에 머리말을 붙여서 `/ulw-plan`이 맨 앞에 오지 못하므로 스킬을 직접 부르게 한다. OMO는 탐색한 뒤 정할 것을 묻고 승인 게이트에서 멈춘다. 질문과 승인은 사람이 보드의 OMO 터미널에서 답한다.
    - plan-consultant·plan-reviewer는 (1) 그 세션의 사용자 입력에 ulw-plan 요청이 있고 (2) `.omo/plans/*.md`를 read·write·edit 도구로 건드린 뒤에 열린다. 보드가 넣은 글은 OMO 세션 기록에 `inputSource: interactive`로 남아 (1)을 채운다. 계획 뼈대를 셸 스크립트(scaffold-plan.mjs)로 만들면 (2)로 잡히지 않아 첫 호출이 거부되고("no plan artifact … was touched"), 계획 파일을 도구로 고친 뒤에는 열린다.
 3. 승인되면 `.omo/plans/<slug>.md`가 생기고 plan-consultant와 plan-reviewer가 검토한다. head는 계획을 판정 기준과 대조한다(물리 판정이 빠졌는지, 범위를 넘는지).
-4. `/ulw-execute <slug>`로 실행한다. 작은 계획은 `--light`(워크트리 하나, 끝에 한 번 검증). 페이즈마다 `<저장소>-wt/` 아래 작업용 워크트리를 만들고, 체크박스마다 게이트와 증거(`.omo/ulw-execute/ledger.jsonl`)를 남긴 뒤 통합 기준 브랜치에 합친다.
-5. head가 diff, 시험, 증거를 보고 main에 합친다.
+4. 사람이 계획을 승인하면 mass-ulw로 실행을 맡긴다(아래 "mass-ulw로 시키기"의 단계 일 글). ulw-execute 계약은 그대로다: 파동마다 `<저장소>-wt/` 아래 작업용 워크트리를 만들고, 체크박스마다 게이트와 증거(`.omo/ulw-execute/ledger.jsonl`)를 남긴 뒤 통합 기준 브랜치에 합친다. mass-ulw는 각 파동을 workflow run 하나로 정의하고 돌리는 일을 맡는다.
+5. head가 diff, 시험, 증거를 보고 main에 합친다. main은 단계가 끝날 때 origin(GitHub)에 올린다.
 
-OMO 워커는 저장소 옆 별도 체크아웃에서 `omo/dev` 브랜치를 걸고 일한다. `/ulw-execute`가 합치는 "통합 기준 브랜치"가 `omo/dev`가 되고, main은 head만 고친다. 일 하나를 시작하기 전에 `omo/dev`를 main에 맞춰 두고(`git merge main`), 끝나면 head가 `omo/dev`를 검토해 main에 합친다. `/ulw-execute`가 도는 동안에는 head가 `omo/dev`에 커밋·병합하지 않는다. main을 합쳐야 하면 OMO에게 먼저 알린다.
+OMO 워커는 저장소 옆 별도 체크아웃에서 `omo/dev` 브랜치를 걸고 일한다. `/ulw-execute`가 합치는 "통합 기준 브랜치"가 `omo/dev`가 되고, main은 head만 고친다. 일 하나를 시작하기 전에 `omo/dev`를 main에 맞춰 두고(`git merge main`), 끝나면 head가 `omo/dev`를 검토해 main에 합친다. 실행이 도는 동안에는 head가 `omo/dev`에 커밋·병합하지 않는다. main을 합쳐야 하면 OMO에게 먼저 알린다.
 
-작은 수정은 키워드 없이 그냥 시키거나 `ulw <할 일>; verify with <명령>; stop when <관찰>`로 보낸다. 붙여 넣는 로그·인용에 ulw라는 낱말이 있으면 백틱으로 감싼다.
+## mass-ulw로 시키기
+
+동작(OmO Native 5.1.83, 스킬 `~/.omo/binary-runtime/5.1.83/plugin/skills/mass-ulw/`):
+
+- 메인 세션이 일을 하위 작업(노드)의 의존 그래프로 나눠 `workflow` 도구로 돌린다. 그래프는 eval 셀에서 SDK(`define` → `node` → `start` → `wait`)로 정의한다. run 하나가 페이즈 하나(계획의 파동 하나)이고 다음 페이즈는 새 run이다.
+- 노드는 `id`, 영어 `prompt`(TASK, DELIVERABLE, SCOPE, VERIFY, STOP WHEN), `category`, `dependsOn`을 갖는다. category는 quick부터 일의 어려움만큼 올리고 까닭을 단다. ultrabrain은 그래프에 하나까지다. `dependsOn`은 순서만 정하고 데이터는 파일로 넘긴다. 동시에 도는 노드는 같은 파일을 쓰지 않는다.
+- 의존이 풀린 노드는 병렬로 돈다. 동시 수는 `task.provider_concurrency`(3)로 묶이고 나머지는 줄을 선다. run 하나에 노드 64개까지다.
+- 실패한 노드는 `retry`, 도는 노드의 방향은 `send`, 정의를 고치면 `amend`로 되살린다. 끝난 노드의 결과는 다시 쓴다. run은 기록되어 세션이 죽어도 같은 key로 이어진다. 사람은 OMO 화면에서 `/dag`로 노드 상태를 본다.
+- 끝남은 노드 보고가 아니라 진짜 검사(시험, 빌드, 파일)로 정한다. 범위·비용·되돌릴 수 없는 일처럼 사람만 정할 결정은 run을 시작하기 전에 질문 도구로 묻는다(머리 "권한", 필수). 답이 없거나 시간이 지나면 그 run을 시작하지 않는다.
+- ulw-execute 계약 안에서 쓰면 목표·증거·게이트는 ulw-execute가 갖고, mass-ulw는 파동마다 run을 정의하고 돌리는 일만 한다.
+
+지시법:
+
+- 보드는 글 앞에 머리말을 붙인다. 그래서 `/mass-ulw …`나 "run mass ulw …"처럼 글 맨 앞에 와야 묶이는 형태는 보드 글로 묶이지 않는다. 글에 mass-ulw라는 이름이 있으면 OMO가 "그 스킬을 읽으라"는 안내를 붙이므로, 글에 "mass-ulw 스킬의 SKILL.md와 references/planning.md를 끝까지 읽고 그 절차로"를 적는다(ulw-plan과 같은 방식).
+- "mass ulw"처럼 ulw가 낱말로 든 글은 ultrawork 모드(약 17KB 규칙)도 켠다. 켜지 않을 자리(인용, 파일 이름)의 ulw는 백틱으로 감싼다.
+- 단계 일(승인된 계획이 있을 때)의 글:
+
+  ```
+  [<단계> 실행: mass-ulw]
+  mass-ulw 스킬의 SKILL.md와 references/planning.md를 끝까지 읽고 그 절차로 승인된 계획 .omo/plans/<slug>.md를 실행한다.
+  ulw-execute 계약(목표, 체크박스 게이트, 증거 ledger, 파동별 작업 워크트리, omo/dev에만 합치기)을 따르고, 계획의 파동마다
+  workflow run 하나를 eval 셀에서 정의한다: key <slug>-w<N>, 노드 = 그 파동의 할 일, category = 계획의 Recommended category,
+  노드마다 읽기·쓰기 범위를 SCOPE에 적고 겹치지 않게 한다. run 전에 사람만 정할 것이 있으면 질문 도구(머리 "권한")로 묻는다.
+  끝나면 atrium done ok "<보고>" --record <인계·증거 파일>로 닫는다.
+  ```
+
+- 계획 없는 중간 크기 일: 브리프를 `.omo/briefs/`에 두고 "mass-ulw 스킬로 이 브리프를 실행한다. 먼저 탐색하고 노드 목록, 노드마다 쓰는 파일, quick보다 높은 category의 까닭, 끝남을 증명할 검사를 몇 줄로 말한 뒤 run을 시작한다"를 보낸다. 그래프는 작게 시작하고 검사는 메인 세션이 직접 돌린다.
+- 작은 수정은 mass-ulw 없이 그냥 시킨다. 순서 없는 노드 둘은 DAG가 아니다.
 
 ## 주의
 
