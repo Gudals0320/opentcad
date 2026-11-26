@@ -1,7 +1,7 @@
 """2단계 O/N 하위 프로세스 진입점: 예제 하나를 한쪽 백엔드로 돌려 결과 파일을 쓴다.
 
     python run_example.py --example diode_1d --backend O|N --out <파일 머리> [--src <DEVSIM 저장소>]
-                          [--assemble-only] [--stop-after po|eq|top|ext]
+                          [--assemble-only] [--stop-after po|eq|top|ext|gate|drain]
 
 `<파일 머리>.json`과 `.npz`를 쓴다(부모는 이 파일만 읽는다). `--assemble-only`면 풀지 않고 메쉬·도핑·두 단계 조립만 한 뒤
 `tests/_equiv.py`의 `snapshot`(소자의 모든 모델·방정식 상태)을 쓴다. DEVSIM 출력은 stdout으로 나간다.
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--example", required=True, choices=sorted(s2_drivers.DRIVERS))
     parser.add_argument("--backend", required=True, choices=sorted(s2_drivers.BACKENDS))
     parser.add_argument("--out", required=True, help="결과 파일 머리(.json·.npz를 붙여 쓴다)")
-    parser.add_argument("--src", type=Path, default=None, help="DEVSIM v2.12.0rc2 저장소(다이오드는 쓰지 않는다)")
+    parser.add_argument("--src", type=Path, default=None, help="DEVSIM v2.12.0rc2 저장소(MOS 예제가 msh를 읽는다. 다이오드는 쓰지 않는다)")
     parser.add_argument("--assemble-only", action="store_true")
     parser.add_argument("--stop-after", choices=s2_drivers.PHASES, default=None)
     args = parser.parse_args(argv)
