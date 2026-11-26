@@ -1,11 +1,1 @@
-# opentcad 작업 규칙
-
-- 목표·범위·정한 것은 docs/BRIEF.md, 구조는 docs/ARCH.md, 지금 할 일은 docs/PLAN.md에 있다. 이 셋은 head 세션이 고친다. 워커는 바꿀 문장을 done 보고에 적는다.
-- 환경은 `uv sync`, 테스트는 `uv run pytest`. 의존성 추가·버전 변경은 head와 먼저 상의한다(uv.lock 충돌 방지).
-- DEVSIM은 2.12.0 고정이고 엔진은 수정하지 않는다. devsim은 `opentcad.engine.load_devsim()`으로 불러온다.
-- `src/opentcad/refsolver/`는 devsim도, 다른 opentcad 모듈도 import하지 않는다(독립 교차 확인 기준점).
-- DEVSIM 코드를 가져오거나 고쳐 쓰면 파일 머리에 출처(원본 경로, DEVSIM 버전, Apache-2.0)를 적는다.
-- 단위: 내부는 cm·s·V·K(DEVSIM 관례). 구조 YAML의 길이는 단위를 붙여 쓴다.
-- 물리 모델이나 수치 방법을 더하거나 바꾸면 docs/physics/에 유도 노트와 파라미터 출처를 함께 쓴다.
-- 문서·주석·커밋 메시지는 한국어로 쓰고, 식별자와 기술 용어는 원문을 쓴다.
-- 실행 결과물(runs/)은 커밋하지 않는다.
+@AGENTS.md

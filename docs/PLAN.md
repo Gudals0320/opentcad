@@ -4,17 +4,19 @@
 
 ## 지금
 
-1단계: DEVSIM 1D 다이오드 + 1D 참조 솔버가 같은 조건에서 1% 이내로 일치.
+0단계 기반: 기능 개발 전에 디렉토리 구조, 단계별 판정 기준, 스펙이 기대는 라이브러리 능력을 확정하고 구현 워커(omo)에게 넘긴다.
 
-- 기반: pyproject(uv, 고정 버전), 패키지 뼈대, NOTICE, devsim import 스모크 테스트
-- 1D 구조 YAML 최소판(영역·재료·도핑·전극)과 잘못된 입력 거부
-- DEVSIM 1D 다이오드: 바이어스 램프, 실패 시 스텝 축소, 점마다 반복·잔차 기록
-- 1D 참조 솔버: Scharfetter–Gummel 이산화 + Newton, 같은 물리(Boltzmann, 상수 이동도, SRH, 옴 접촉)
-- 비교: 열평형 전위 분포와 순방향·역방향 I–V의 점별 상대 오차 ≤ 1%(수치 잡음 바닥 아래 전류는 뺀다)
-- 공통 결과 형식 첫판, 최소 report.html, 카드(KCL, 열평형, 참조 솔버 비교)
+- 라이브러리 검증: `tests/libs/`에 DEVSIM 1D·2D 풀이, `solve(info=True)` 수렴 기록, Gmsh → DEVSIM 3D 읽기, 결과 꺼내기 API, DEVSIM v2.12.0 원본 예제(1D 다이오드, 2D MOS, 3D MOSFET, density gradient) 위치와 실행
+- 판정 기준: `docs/acceptance.md`에 단계별 기준 소자, 추출 방법(Vth, SS, DIBL, Ion/Ioff, g_m 이동도), 해석 기준값, 비교 방법과 허용 오차
+- 인계: `AGENTS.md` 규칙, 1단계 구현 지시
 
 ## 다음
 
+- 1단계(구현은 omo 워커): DEVSIM 1D 다이오드 + 1D 참조 솔버, 같은 조건에서 1% 이내 일치
+  - 1D 구조 YAML 최소판과 잘못된 입력 거부
+  - DEVSIM 1D 다이오드: 바이어스 램프, 실패 시 스텝 축소, 점마다 반복·잔차 기록
+  - 1D 참조 솔버: box 방법 + SG + Newton, DEVSIM `simple_physics`와 같은 식
+  - 비교 하네스, 공통 결과 형식 첫판, 최소 report.html, 카드(KCL, 열평형, 참조 솔버 비교)
 - 2단계: DEVSIM 물리 코드를 `physics/` 카탈로그로 재구성, 원본 예제와 상대 1e-6 일치
 - 3단계: 2D 장채널 MOSFET, SS·이동도·열평형 검증
 - 4단계: 2D 단채널, 확장 모델과 켬·끔 비교 리포트
@@ -24,4 +26,4 @@
 
 ## 열린 결정
 
-- 결과 저장 형식(run.json + npz 또는 HDF5)과 리포트 그림 방식(인라인 SVG 또는 번들 JS): 1단계에서 제안받아 정한다
+- 결과 저장 형식(run.json + npz 또는 HDF5)과 리포트 그림 방식(인라인 SVG 또는 번들 JS): 1단계 구현에서 제안받아 정한다
