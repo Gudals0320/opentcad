@@ -1,0 +1,317 @@
+"""공통 결과 형식 writer. 형식 명세는 format.md(schema_version 1).
+
+실행 중 점이 풀릴 때마다 I-V 행과 solver_log 행을 바로 디스크에 쓴다(행마다 파일을 열어 덧붙이고 닫으므로
+중간에 죽어도 그때까지의 결과가 남는다). run.json은 임시 파일에 쓴 뒤 os.replace로 바꿔 쓰므로
+읽는 쪽이 반쯤 쓴 파일을 보지 않는다. numpy·json·csv·표준 라이브러리만 쓴다(devsim 불필요).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+SCHEMA_VERSION = 1
+KIND = "opentcad.run"
+
+SOLVERS = ("devsim", "refsolver")
+ROLES = ("primary", "reference-same-nodes", "reference-fine")
+CURRENT_METHODS = ("contact_current", "recombination_integral")
+
+REQUIRED_META = ("name", "solver", "role", "dimension", "units", "current_method", "sweeps")
+SWEEP_DECLARATION_KEYS = ("name", "contact", "from", "to", "step", "n_requested")
+
+REGION_KEYS = (
+    "coords", "edges", "elements", "NodeVolume", "EdgeCouple", "EdgeLength",
+    "NetDoping", "Donors", "Acceptors",
+)
+NODE_FIELDS = ("Potential", "Electrons", "Holes", "USRH")
+EDGE_FIELDS = ("ElectronCurrent", "HoleCurrent", "ElectricField")
+
+SOLVER_LOG_COLUMNS = (
+    "sweep", "attempt", "point", "contact", "bias", "step", "converged",
+    "iterations", "region", "equation", "abs_error", "rel_error",
+)
+
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def iv_columns(contacts: list[str]) -> list[str]:
+    """iv.csv 열 이름. 전극마다 In·Ip·I를 이어 붙인다."""
+    columns = ["point"] + [f"V_{c}" for c in contacts]
+    for c in contacts:
+        columns += [f"In_{c}", f"Ip_{c}", f"I_{c}"]
+    return columns
+
+
+def format_value(value: object) -> str:
+    """CSV 한 칸. 실수는 .17g(왕복 정확), 불리언은 true/false, None은 빈 칸."""
+    if value is None:
+        return ""
+    if isinstance(value, (bool, np.bool_)):
+        return "true" if value else "false"
+    if isinstance(value, (float, np.floating)):
+        return format(float(value), ".17g")
+    return str(value)
+
+
+def _json_default(obj: object) -> object:
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, Path):
+        return obj.as_posix()
+    raise TypeError(f"JSON으로 쓸 수 없는 값: {type(obj).__name__}")
+
+
+def _check_name(kind: str, name: str) -> None:
+    if not _NAME_RE.match(name):
+        raise ValueError(f"{kind} 이름 {name!r}은 {_NAME_RE.pattern} 꼴이어야 한다")
+
+
+def _as_array(label: str, value: object, *, integer: bool = False) -> np.ndarray:
+    arr = np.asarray(value, dtype=np.int64 if integer else None)
+    if arr.dtype.kind not in "biuf":
+        raise ValueError(f"{label}: 숫자 배열이어야 한다(dtype {arr.dtype})")
+    return arr
+
+
+class RunWriter:
+    """한 실행 디렉터리를 쓴다. 생성 시 run.json을 status running으로 쓴다."""
+
+    def __init__(self, path: Path, meta: dict) -> None:
+        missing = [k for k in REQUIRED_META if k not in meta]
+        if missing:
+            raise ValueError(f"meta에 필요한 키가 없다: {missing}")
+        for key, allowed in (("solver", SOLVERS), ("role", ROLES), ("current_method", CURRENT_METHODS)):
+            if meta[key] not in allowed:
+                raise ValueError(f"meta[{key!r}]={meta[key]!r}은 {allowed} 중 하나여야 한다")
+        _check_name("실행", meta["name"])
+
+        self.path = Path(path)
+        self.path.mkdir(parents=True, exist_ok=True)
+        self._t0 = time.perf_counter()
+        self._meta = dict(meta)
+        self._meta["provenance"] = dict(meta.get("provenance") or {})
+        self._meta["provenance"].setdefault("created", datetime.now(timezone.utc).isoformat())
+        self._status = "running"
+        self._diagnostics = meta.get("diagnostics")
+        self._children: list[dict] = []
+        self._mesh_meta: dict | None = None
+        self._contacts: list[str] = []
+        self._sizes: dict[str, tuple[int, int]] = {}
+        self._fields_seen: dict[str, set[str]] = {"node": set(), "edge": set()}
+        self._sweeps: dict[str, dict] = {}
+        self._points: dict[str, set[int]] = {}
+        for decl in meta["sweeps"]:
+            absent = [k for k in SWEEP_DECLARATION_KEYS if k not in decl]
+            if absent:
+                raise ValueError(f"스윕 선언에 필요한 키가 없다: {absent}")
+            name = decl["name"]
+            _check_name("스윕", name)
+            if name in self._sweeps:
+                raise ValueError(f"스윕 이름 중복: {name}")
+            self._sweeps[name] = {
+                **{k: decl[k] for k in SWEEP_DECLARATION_KEYS},
+                "n_converged": 0,
+                "status": "running",
+                "failure": None,
+                "iv": f"{name}.iv.csv",
+                "fields_dir": f"fields/{name}",
+            }
+            self._points[name] = set()
+
+        self._log_path = self.path / "solver_log.csv"
+        with self._log_path.open("w", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow(SOLVER_LOG_COLUMNS)
+        self._flush_meta()
+
+    # run.json -------------------------------------------------------------
+
+    def _flush_meta(self) -> None:
+        m = self._meta
+        doc = {
+            "schema_version": SCHEMA_VERSION,
+            "kind": KIND,
+            "name": m["name"],
+            "solver": m["solver"],
+            "role": m["role"],
+            "dimension": m["dimension"],
+            "status": self._status,
+            "units": m["units"],
+            "current_method": m["current_method"],
+            "precision": m.get("precision"),
+            "solver_settings": m.get("solver_settings"),
+            "temperature": m.get("temperature"),
+            "parameters": m.get("parameters"),
+            "structure": m.get("structure"),
+            "mesh": self._mesh_meta,
+            "fields": {k: sorted(v, key=(NODE_FIELDS + EDGE_FIELDS).index)
+                       for k, v in self._fields_seen.items()},
+            "sweeps": list(self._sweeps.values()),
+            "children": self._children,
+            "diagnostics": self._diagnostics,
+            "provenance": m["provenance"],
+        }
+        tmp = self.path / "run.json.tmp"
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False, allow_nan=False, indent=2, default=_json_default)
+            fh.write("\n")
+        os.replace(tmp, self.path / "run.json")
+
+    # 입력·메쉬 ------------------------------------------------------------
+
+    def write_input(self, text: str) -> None:
+        (self.path / "input.yaml").write_text(text, encoding="utf-8")
+
+    def write_mesh(
+        self,
+        regions: dict[str, dict[str, np.ndarray]],
+        contacts: dict[str, dict[str, np.ndarray]],
+        *,
+        region_materials: dict[str, str],
+        contact_types: dict[str, str],
+    ) -> None:
+        """mesh.npz를 쓴다. contacts의 순서가 iv.csv 전극 열 순서가 된다."""
+        arrays: dict[str, np.ndarray] = {}
+        region_meta = []
+        for rname, data in regions.items():
+            _check_name("영역", rname)
+            if set(data) != set(REGION_KEYS):
+                raise ValueError(f"영역 {rname}의 배열 키가 {sorted(REGION_KEYS)}와 다르다: {sorted(data)}")
+            coords = _as_array(f"{rname}/coords", data["coords"])
+            if coords.ndim != 2:
+                raise ValueError(f"{rname}/coords는 (N, dim) 배열이어야 한다")
+            edges = _as_array(f"{rname}/edges", data["edges"], integer=True)
+            if edges.ndim != 2 or edges.shape[1] != 2:
+                raise ValueError(f"{rname}/edges는 (E, 2) 배열이어야 한다")
+            n_nodes, n_edges = coords.shape[0], edges.shape[0]
+            expected = {"NodeVolume": n_nodes, "NetDoping": n_nodes, "Donors": n_nodes,
+                        "Acceptors": n_nodes, "EdgeCouple": n_edges, "EdgeLength": n_edges}
+            for key, length in expected.items():
+                arr = _as_array(f"{rname}/{key}", data[key])
+                if arr.shape != (length,):
+                    raise ValueError(f"{rname}/{key}의 모양 {arr.shape}이 ({length},)와 다르다")
+                arrays[f"region/{rname}/{key}"] = arr
+            arrays[f"region/{rname}/coords"] = coords
+            arrays[f"region/{rname}/edges"] = edges
+            arrays[f"region/{rname}/elements"] = _as_array(f"{rname}/elements", data["elements"], integer=True)
+            self._sizes[rname] = (n_nodes, n_edges)
+            region_meta.append({"name": rname, "material": region_materials[rname],
+                                "n_nodes": n_nodes, "n_edges": n_edges})
+        contact_meta = []
+        for cname, per_region in contacts.items():
+            _check_name("전극", cname)
+            for rname, nodes in per_region.items():
+                if rname not in regions:
+                    raise ValueError(f"전극 {cname}이 모르는 영역 {rname}을 가리킨다")
+                arrays[f"contact/{cname}/{rname}/nodes"] = _as_array(
+                    f"contact/{cname}/{rname}/nodes", nodes, integer=True)
+            contact_meta.append({"name": cname, "type": contact_types[cname], "regions": list(per_region)})
+        np.savez(self.path / "mesh.npz", **arrays)
+        self._contacts = list(contacts)
+        self._mesh_meta = {"file": "mesh.npz", "regions": region_meta, "contacts": contact_meta}
+        self._flush_meta()
+
+    # 점별 기록 ------------------------------------------------------------
+
+    def log_attempt(self, **row: object) -> None:
+        unknown = set(row) - set(SOLVER_LOG_COLUMNS)
+        if unknown:
+            raise ValueError(f"solver_log에 없는 열: {sorted(unknown)}")
+        with self._log_path.open("a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow([format_value(row.get(c)) for c in SOLVER_LOG_COLUMNS])
+
+    def _iv_path(self, sweep: str) -> Path:
+        path = self.path / self._sweeps[sweep]["iv"]
+        if not path.exists():
+            with path.open("w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerow(iv_columns(self._contacts))
+        return path
+
+    def add_point(
+        self,
+        sweep: str,
+        point: int,
+        bias: dict[str, float],
+        currents: dict[str, tuple[float, float, float]],
+        fields: dict[str, dict[str, np.ndarray]],
+    ) -> None:
+        """수렴한 요청 점 하나를 쓴다. fields는 {영역: {양 이름: 배열}}(비어 있으면 npz를 만들지 않는다)."""
+        if sweep not in self._sweeps:
+            raise ValueError(f"선언하지 않은 스윕: {sweep}")
+        if self._mesh_meta is None:
+            raise ValueError("write_mesh 전에 점을 쓸 수 없다")
+        if point in self._points[sweep]:
+            raise ValueError(f"스윕 {sweep}의 점 {point}이 이미 쓰였다")
+        if set(bias) != set(self._contacts) or set(currents) != set(self._contacts):
+            raise ValueError(f"bias·currents의 전극이 {self._contacts}와 같아야 한다")
+
+        staged: dict[str, np.ndarray] = {}
+        seen = {"node": set(), "edge": set()}
+        for rname, quantities in fields.items():
+            if rname not in self._sizes:
+                raise ValueError(f"모르는 영역의 필드: {rname}")
+            n_nodes, n_edges = self._sizes[rname]
+            for qname, values in quantities.items():
+                if qname in NODE_FIELDS:
+                    kind, length = "node", n_nodes
+                elif qname in EDGE_FIELDS:
+                    kind, length = "edge", n_edges
+                else:
+                    raise ValueError(f"모르는 필드 양: {qname}")
+                arr = _as_array(f"{rname}/{qname}", values)
+                if arr.shape != (length,):
+                    raise ValueError(f"{rname}/{qname}의 모양 {arr.shape}이 ({length},)와 다르다")
+                staged[f"region/{rname}/{qname}"] = arr
+                seen[kind].add(qname)
+
+        if staged:
+            fdir = self.path / self._sweeps[sweep]["fields_dir"]
+            fdir.mkdir(parents=True, exist_ok=True)
+            meta = json.dumps({"sweep": sweep, "point": point, "bias": bias},
+                              ensure_ascii=False, allow_nan=False, default=_json_default)
+            np.savez(fdir / f"{point:04d}.npz", meta=np.array(meta), **staged)
+            for kind in seen:
+                self._fields_seen[kind] |= seen[kind]
+
+        row = [point] + [bias[c] for c in self._contacts]
+        for c in self._contacts:
+            row += list(currents[c])
+        with self._iv_path(sweep).open("a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow([format_value(v) for v in row])
+        self._points[sweep].add(point)
+        self._sweeps[sweep]["n_converged"] = len(self._points[sweep])
+
+    def finish_sweep(self, name: str, status: str, failure: dict | None = None) -> None:
+        if name not in self._sweeps:
+            raise ValueError(f"선언하지 않은 스윕: {name}")
+        if status not in ("ok", "failed"):
+            raise ValueError(f"스윕 status는 ok 또는 failed여야 한다: {status!r}")
+        self._iv_path(name)
+        self._sweeps[name]["status"] = status
+        self._sweeps[name]["failure"] = failure
+        self._flush_meta()
+
+    def add_child(self, label: str, path: str | Path, role: str) -> None:
+        """하위 실행(ref/, ref-fine/)을 children에 올린다. path는 이 실행 디렉터리 기준 상대 경로."""
+        if role not in ROLES:
+            raise ValueError(f"role은 {ROLES} 중 하나여야 한다: {role!r}")
+        self._children.append({"label": label, "path": Path(path).as_posix(), "role": role})
+        self._flush_meta()
+
+    def close(self, status: str, diagnostics: dict | None = None) -> None:
+        if status not in ("ok", "failed"):
+            raise ValueError(f"실행 status는 ok 또는 failed여야 한다: {status!r}")
+        self._status = status
+        if diagnostics is not None:
+            self._diagnostics = diagnostics
+        self._meta["provenance"]["wall_time_s"] = time.perf_counter() - self._t0
+        self._flush_meta()
