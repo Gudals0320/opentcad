@@ -19,7 +19,7 @@ from opentcad.refsolver import Device1D, Parameters, solve_equilibrium, solve_sw
 from opentcad.results import RunWriter, load_run
 from opentcad.structure import load_structure, net_doping
 from opentcad.verify import run_cards, run_reference, write_verify
-from opentcad.verify.cards import CARDS, card_s1_5, card_s1_7
+from opentcad.verify.cards import CARDS, card_s1_3, card_s1_5, card_s1_7, card_s1_8
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "diode1d.yaml"
 IDS = list(CARDS)
@@ -305,6 +305,25 @@ def test_mutation_two_percent_change_in_one_ref_current_fails_s1_3(primary_dir, 
     assert result["S1-3"].passed is False and result["S1-3"].value == pytest.approx(0.02, rel=1e-6)
     assert result["S1-8"].passed is False
     assert result["S1-6"].passed is True and result["S1-4"].passed is True
+
+
+def test_mutation_potential_shift_in_one_ref_node_fails_s1_8_only(primary_dir, tmp_path):
+    """R의 한 바이어스 점에서 내부 노드 전위를 +2e-6 V 밀면 S1-8만 전위 조건으로 실패한다(전류는 그대로)."""
+    path = tmp_path / "run"
+    shutil.copytree(primary_dir, path)
+    npz_path = path / "ref" / "fields" / "forward" / "0010.npz"
+    with np.load(npz_path, allow_pickle=False) as npz:
+        arrays = {key: npz[key] for key in npz.files}
+    key = "region/si/Potential"
+    arrays[key] = arrays[key].copy()
+    arrays[key][len(arrays[key]) // 2] += 2e-6
+    np.savez(npz_path, **arrays)
+    d = load_run(path)
+    r = d.child("ref")
+    s1_8 = card_s1_8(d, r)
+    assert s1_8.passed is False and s1_8.details["dpsi_max"] == pytest.approx(2e-6, rel=1e-3)
+    assert "전위" in s1_8.details["reason"]
+    assert card_s1_3(d, r).passed is True
 
 
 def test_reference_table_matches_opentcad_parameter_table():
