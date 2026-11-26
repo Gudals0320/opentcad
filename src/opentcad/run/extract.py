@@ -11,7 +11,7 @@ import types
 
 import numpy as np
 
-from opentcad.physics import devsim_simple
+from opentcad.physics import contacts
 from opentcad.results.writer import EDGE_FIELDS, NODE_FIELDS
 from opentcad.run.device import DeviceInfo
 from opentcad.run.sweep import SolveOutcome
@@ -63,7 +63,7 @@ def currents(ds: types.ModuleType, info: DeviceInfo) -> dict[str, tuple[float, f
     """전극별 (In, Ip, I) = (전자, 정공, 합). ``get_contact_current``, 전극 → 소자 방향이 +, A/cm^2."""
     out = {}
     for contact in info.contacts:
-        i_n, i_p = devsim_simple.contact_current(ds, info.device, contact)
+        i_n, i_p = contacts.contact_current(ds, info.device, contact)
         out[contact] = (i_n, i_p, i_n + i_p)
     return out
 

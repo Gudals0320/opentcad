@@ -16,9 +16,8 @@ from opentcad.physics.params import MATERIALS
 
 PHYSICS_DIR = Path(models.__file__).parent
 
-# 노트가 따로 없는 파일: 식 도우미(model_create), 카탈로그·조립·파라미터 표, 패키지 표지. devsim_simple은
-# 할 일 10이 지우는 옛 래퍼(노트는 simple_physics.md)이므로 그때까지만 뺀다.
-NO_NOTE = {"model_create", "models", "assemble", "params", "__init__", "devsim_simple"}
+# 노트가 따로 없는 파일: 식 도우미(model_create), 카탈로그·조립·파라미터 표, 패키지 표지.
+NO_NOTE = {"model_create", "models", "assemble", "params", "__init__"}
 
 # 모델 노트 말고도 있어야 하는 노트(접촉·계면·전류 방향 전계).
 EXTRA_NOTES = ["contacts.md", "interfaces.md", "current_direction.md"]

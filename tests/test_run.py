@@ -15,11 +15,11 @@ import pytest
 import yaml
 
 from opentcad.engine import load_devsim, set_precision
-from opentcad.physics import devsim_simple
-from opentcad.physics.params import devsim_parameters, parse_overrides, resolve_material
+from opentcad.physics import assemble
+from opentcad.physics.contacts import set_bias
 from opentcad.results import load_run
 from opentcad.run import EQUILIBRIUM_MAX_ITERATIONS, SolveOutcome, extract, ramp, run_structure, targets
-from opentcad.run.device import build_device
+from opentcad.run.device import build_device, structure_spec
 from opentcad.structure import load_structure, validate_structure
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
@@ -165,18 +165,17 @@ def example_structure():
 def test_extended_jump_fails_to_converge_and_keeps_solution(ds):
     """재시도의 전제: extended에서도 한 번에 0.8 V로 뛰어 풀리지 않으면 converged False이고 해가 이전 값으로 남는다."""
     structure = example_structure()
-    overrides, _ = parse_overrides(structure.physics.params)
-    params = devsim_parameters("Si", resolve_material("Si", overrides["Si"]), structure.temperature)
+    spec = structure_spec(structure)
     set_precision(ds, True)
-    info = build_device(ds, structure, params)
-    devsim_simple.setup_potential_only(ds, info.device, info.region, info.contacts)
+    info = build_device(ds, structure, spec)
+    assemble.potential_only(ds, spec)
     assert extract.dc_solve(ds, absolute_error=1.0, relative_error=1e-12, maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS).converged
-    devsim_simple.setup_drift_diffusion(ds, info.device, info.region, info.contacts)
+    assemble.drift_diffusion(ds, spec)
     dd = {"absolute_error": 1e10, "relative_error": 1e-12}
     assert extract.dc_solve(ds, maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS, **dd).converged
     before = extract.solution_values(ds, info)
 
-    devsim_simple.set_bias(ds, info.device, "anode", 0.8)
+    set_bias(ds, info.device, "anode", 0.8)
     outcome = extract.dc_solve(ds, maximum_iterations=1, **dd)
     assert outcome.converged is False
     after = extract.solution_values(ds, info)
