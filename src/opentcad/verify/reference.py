@@ -6,6 +6,9 @@
 - ref-fine/(role reference-fine): 같은 노드를 두 번 반분(``refine_nodes(x, 2)``)하고 도핑은 primary input.yaml에서
   ``net_doping``으로 다시 평가한다.
 둘 다 primary와 같은 결과 형식으로 쓰고 primary run.json children에 올린다. devsim을 import하지 않는다.
+
+참조 솔버는 상수 이동도·SRH 물리(``refsolver/params.py``)만 푼다. primary의 ``physics.models``가 그 조합과 다르면
+(srh를 끄거나 Klaassen을 켠 실행) ``run_reference``는 ref/를 만들지 않는다. 카드 쪽 처리는 ``cards.run_cards``다.
 """
 
 from __future__ import annotations
@@ -41,6 +44,17 @@ REFINE_LEVELS = 2  # 257 -> 1025 노드(S1-6)
 
 SAME_NODES = ("ref", "reference-same-nodes")
 FINE = ("ref-fine", "reference-fine")
+
+# 참조 솔버가 푸는 물리: Poisson·연속, 상수 이동도, SRH(refsolver/params.py의 mu_n·mu_p, taun·taup).
+REFERENCE_MODELS = frozenset({"poisson", "continuity", "srh", "mobility.constant"})
+
+
+def reference_applicable(primary: Run) -> tuple[bool, str]:
+    """(참조 솔버·해석식을 쓸 수 있는가, 쓸 수 없을 때의 까닭). primary input.yaml의 ``physics.models`` 집합이 REFERENCE_MODELS와 같을 때만 참이다."""
+    models = set(load_structure(primary.path / "input.yaml").physics.models)
+    if models == REFERENCE_MODELS:
+        return True, ""
+    return False, f"참조 솔버·해석식은 {sorted(REFERENCE_MODELS)} 조합만 푼다(이 실행: {sorted(models)})"
 
 
 def single_region(primary: Run) -> str:
@@ -182,9 +196,14 @@ def _add_children(primary_dir: Path, children: list[dict]) -> None:
 
 
 def run_reference(primary_dir: Path) -> None:
-    """primary_dir에 ref/(같은 노드)와 ref-fine/(두 번 반분)을 만들고 run.json children에 올린다."""
+    """primary_dir에 ref/(같은 노드)와 ref-fine/(두 번 반분)을 만들고 run.json children에 올린다.
+
+    참조 솔버가 풀 수 없는 모델 조합(``reference_applicable``이 거짓)이면 아무것도 만들지 않고 돌아간다.
+    """
     primary_dir = Path(primary_dir)
     primary = load_run(primary_dir)
+    if not reference_applicable(primary)[0]:
+        return
     region = single_region(primary)
     material = primary.mesh.regions[region].material
     x = primary.mesh.regions[region].coords[:, 0]
