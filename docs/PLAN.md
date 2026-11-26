@@ -4,8 +4,7 @@
 
 ## 지금
 
-- 0단계 마무리: `docs/testing.md` 정리(정한 것 반영: S3-1 SS_ref = 79.8 mV/dec, 검증용 extended 정밀도, 1단계 같은 노드 상대 1e-6 판정. 판정 기준만 8,000자 안, 근거·잰 값은 `docs/research/`)
-- 1단계(OMO 워커, `omo/dev`): `/ulw-plan`으로 계획 → 사람 승인 → `/ulw-execute` → head 검토 뒤 main. 판정은 `docs/testing.md` S1-1…S1-8
+- 1단계(OMO 워커, `omo/dev`): 계획 승인됨(10개 할 일, 4파동 + 최종 검증) → `/ulw-execute` → head 검토 뒤 main. 판정은 `docs/testing.md` S1-1…S1-8
   - 1D 구조 YAML 최소판과 잘못된 입력 거부
   - DEVSIM 1D 다이오드: 바이어스 램프, 실패 시 스텝 축소, 점마다 반복·잔차 기록
   - 1D 참조 솔버: box 방법 + SG + Newton, DEVSIM `simple_physics`와 같은 식, 단자 전류는 재결합 적분 꼴
@@ -14,7 +13,7 @@
 ## 다음
 
 - 2단계: DEVSIM 물리 코드를 `physics/` 카탈로그로 재구성, v2.12.0rc2 원본 예제와 상대 1e-6 일치
-- 3단계: 2D 장채널 MOSFET, SS·이동도·열평형 검증. SS_ref를 내는 장채널 1D MOS 정밀 계산(Pao–Sah)을 검증 코드로 구현
+- 3단계: 2D 장채널 MOSFET, SS·이동도·열평형 검증. SS_ref를 내는 장채널 1D MOS 정밀 계산(Pao–Sah)을 검증 코드로 구현(`docs/testing.md` S3-7)
 - 4단계: 2D 단채널, 확장 모델과 켬·끔 비교 리포트
 - 5단계: Gmsh 3D, 3D = 2D × 폭 검증
 - 6단계: FinFET·GAA 나노시트, 양자 보정
