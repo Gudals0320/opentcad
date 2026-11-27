@@ -18,6 +18,7 @@ from opentcad.results.extraction import (
     linear_gate_sweep,
     mobility_point,
     nearest_index,
+    nonpositive_count,
     on_off,
     subthreshold_swing,
     threshold_voltage,
@@ -119,6 +120,22 @@ def test_subthreshold_swing_leakage_too_high(vg):
         subthreshold_swing(vg, i, I_CRIT, i_floor=0.0, i_leak=i_leak)
 
 
+def test_subthreshold_swing_constant_current_is_error():
+    v = np.linspace(0.0, 0.04, 5)
+    with pytest.raises(ExtractionError, match="기울기"):
+        subthreshold_swing(v, np.full(5, 1e-4), 1e-2)
+    v = np.linspace(0.0, 1.0, 201)
+    with pytest.raises(ExtractionError, match="기울기"):
+        subthreshold_swing(v, np.full(201, 1e-4), 1e-2)
+
+
+def test_nonpositive_count(vg):
+    i = exp_curve(vg)
+    assert nonpositive_count(i) == 0
+    i[:3] = [-2e-14, -1e-14, 0.0]
+    assert nonpositive_count(i) == 3
+
+
 def test_leakage_current_is_min_abs():
     assert leakage_current(np.array([3e-9, -1e-14, 5e-3])) == pytest.approx(1e-14, rel=1e-15)
 
@@ -215,6 +232,16 @@ def test_on_off_below_floor_is_lower_bound():
 def test_on_off_zero_ioff_without_floor_is_error():
     with pytest.raises(ExtractionError, match="Ioff"):
         on_off(1e-4, 0.0, 0.0)
+    with pytest.raises(ExtractionError, match="Ioff"):
+        on_off(1e-4, -1e-9, 0.0)
+
+
+def test_on_off_negative_ioff_is_below_floor():
+    # 부호 있는 Ioff -1e-9는 1000 I_floor = 1e-10 아래다(절댓값 1e-9는 위).
+    out = on_off(1e-4, -1e-9, 1e-13)
+    assert out["ioff"] == pytest.approx(1e-10, rel=1e-12)
+    assert out["ioff_below_floor"] is True
+    assert out["ratio_is_lower_bound"] is True
 
 
 def test_fixed_bias_rows():
@@ -300,7 +327,11 @@ def test_linear_gate_sweep_source_and_body_must_be_zero():
     assert linear_gate_sweep(only({"drain": 0.05, "source": 0.05})) is None
     assert linear_gate_sweep(only({"drain": 0.05, "body": -0.1})) is None
     assert linear_gate_sweep(only({"drain": 0.05, "body": 0.0})) == "idvg"
-    assert linear_gate_sweep(only({"drain": 0.05, "source": 5e-10})) == "idvg"
+    # source·body는 정확히 0 V다. 1e-9 V 허용치는 drain에만 쓴다.
+    assert linear_gate_sweep(only({"drain": 0.05, "source": 5e-10})) is None
+    assert linear_gate_sweep(only({"drain": 0.05, "body": -5e-10})) is None
+    assert linear_gate_sweep(only({"drain": 0.05 + 5e-10})) == "idvg"
+    assert linear_gate_sweep(only({"drain": 0.05 + 2e-9})) is None
 
 
 def test_linear_gate_sweep_skips_other_drain_sweeps():

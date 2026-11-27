@@ -77,6 +77,11 @@ def leakage_current(i_d) -> float:
     return float(np.min(np.abs(np.asarray(i_d, dtype=float))))
 
 
+def nonpositive_count(i_d) -> int:
+    """log10 전에 빠지는 I_d ≤ 0인 점 수(D-16). 호출한 쪽이 `subthreshold_swing`·`threshold_voltage` 값과 함께 저장한다."""
+    return int(np.count_nonzero(np.asarray(i_d, dtype=float) <= 0.0))
+
+
 def subthreshold_swing(
     vg, i_d, i_crit: float, *, i_floor: float = 0.0, i_leak: float = 0.0
 ) -> tuple[float, tuple[int, ...]]:
@@ -91,6 +96,8 @@ def subthreshold_swing(
     if used.size < SS_MIN_POINTS:
         raise ExtractionError(f"SS 구간 점이 {used.size}개(5개 미만): 스윕을 촘촘히")
     x = np.log10(i[used])
+    if x.max() == x.min():
+        raise ExtractionError("SS 구간의 I_d가 모두 같아 기울기가 정의되지 않는다")
     y = v[used]
     xc = x - x.mean()
     slope = float(np.sum(xc * (y - y.mean())) / np.sum(xc * xc))
@@ -143,10 +150,10 @@ def dibl(vth_lin: float, vth_sat: float, v_dd: float, v_d_lin: float) -> float:
 
 def on_off(i_on: float, i_off: float, i_floor: float) -> dict:
     """Ion·Ioff·Ion/Ioff. Ioff < 1000 I_floor이면 Ioff는 상한이고 비는 하한이다."""
-    below = abs(i_off) < 1000.0 * i_floor
-    ioff = 1000.0 * i_floor if below else abs(i_off)
-    if ioff == 0.0:
-        raise ExtractionError("Ioff가 0이고 I_floor도 0이라 Ion/Ioff를 구할 수 없다")
+    below = i_off < 1000.0 * i_floor  # Ioff는 부호 있는 drain 전류다(음수 잡음도 바닥 아래)
+    ioff = 1000.0 * i_floor if below else i_off
+    if ioff <= 0.0:
+        raise ExtractionError("Ioff가 0 이하이고 I_floor가 0이라 Ion/Ioff를 구할 수 없다")
     return {
         "ion": i_on,
         "ioff": ioff,
@@ -167,8 +174,8 @@ def fixed_bias_rows(columns: Mapping[str, np.ndarray], bias: Mapping[str, float]
 def linear_gate_sweep(meta: Mapping) -> str | None:
     """D-15: run.json meta의 `device`·`sweeps`만 보고 선형 게이트 스윕 이름(없으면 None)을 고른다.
 
-    MOSFET에서 스윕 전극이 gate이고, 마지막 목표가 from보다 크고(V_g 오름차순), 고정 바이어스에서 source·body가 0 V
-    (없으면 0 V)이며 drain이 정확히 0.05 V(허용 1e-9 V)인 첫 스윕이다.
+    MOSFET에서 스윕 전극이 gate이고, 마지막 목표가 from보다 크고(V_g 오름차순), 고정 바이어스에서 source·body가 정확히
+    0 V(없으면 0 V)이며 drain이 0.05 V(허용 1e-9 V는 drain에만)인 첫 스윕이다.
     """
     device = meta.get("device")
     if not device or device.get("kind") != "mosfet":
@@ -178,7 +185,7 @@ def linear_gate_sweep(meta: Mapping) -> str | None:
         if sweep["contact"] != roles["gate"] or not sweep["to"] > sweep["from"]:
             continue
         bias = sweep.get("bias") or {}
-        if any(abs(bias.get(roles[r], 0.0)) > BIAS_TOLERANCE for r in ("source", "body")):
+        if any(bias.get(roles[r], 0.0) != 0.0 for r in ("source", "body")):
             continue
         if abs(bias.get(roles["drain"], 0.0) - LINEAR_DRAIN_VOLTAGE) > BIAS_TOLERANCE:
             continue
