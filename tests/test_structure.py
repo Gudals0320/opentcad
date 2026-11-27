@@ -576,7 +576,7 @@ def test_스윕_점이_너무_많으면_목록을_만들기_전에_거부한다(
     assert any(i.loc == "solve.0.sweep.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
     issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments.0.step": "1e-15 V"}))
     assert any(i.loc == "solve.0.sweep.segments.0.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
-    segments = [{"to": "0.5 V", "step": "1e-4 mV"}, {"to": "1.2 V", "step": "1e-4 mV"}]
+    segments = [{"to": "0.1 V", "step": "1e-4 mV"}, {"to": "1.1 V", "step": "1e-4 mV"}]
     issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments": segments}))
     assert [i.loc for i in issues if "너무 많다" in i.message] == ["solve.0.sweep.segments.1.step"], issues
 
@@ -667,6 +667,14 @@ def test_스윕_격자_점이_겹치는_극소_step은_위치와_함께_거부�
     s = validate_structure(apply_edits(base(), {"solve.0.sweep.to": "5e-11 V", "solve.0.sweep.step": "5e-12 V"}), "t.yaml")
     points = grid(s.solve[0].sweep.start, s.solve[0].sweep.segment_list())
     assert len(points) == 11 and all(b > a for a, b in zip(points, points[1:])), points
+
+
+def test_1D_중복이_없는_극소_step_스윕은_기존처럼_통과한다():
+    # 기준 커밋(9b3566e)이 3점으로 받던 입력: 실제 격자 [0, 2e-12, 4e-12]는 엄격히 단조이므로 절대 하한으로 막지 않는다.
+    from opentcad.run.sweep import grid
+
+    s = validate_structure(apply_edits(base(), {"solve.0.sweep.to": "4e-12 V", "solve.0.sweep.step": "2e-12 V"}), "t.yaml")
+    assert grid(s.solve[0].sweep.start, s.solve[0].sweep.segment_list()) == [0.0, 2e-12, 4e-12]
 
 
 def test_1D_유한한_입력은_스윕_점_수가_많아도_기존처럼_통과한다():

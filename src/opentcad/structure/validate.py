@@ -50,9 +50,7 @@ _LENGTH_REL_TOL = LENGTH_REL_TOL
 _MAX_AXIS_NODES = 100_000
 # 스윕 하나의 점 수 상한: 목록을 만들기 전에 세어 오버플로·거대 할당만 막는다(기존 1D 입력은 이 상한 밑이다).
 _MAX_SWEEP_POINTS = 10_000_000
-# 스윕 격자는 점마다 12자리로 반올림하므로(run.sweep.targets) 이웃 점이 겹치지 않으려면 step이 이 양자(V)보다 충분히 커야 한다.
-_GRID_QUANTUM = 1e-12
-_ULP_MARGIN = 4  # 간격 하한을 부동소수점 한 칸(ulp)의 몇 배로 잡는가
+_ULP_MARGIN = 4  # 메쉬 spacing 하한을 좌표 부동소수점 한 칸(ulp)의 몇 배로 잡는가
 # 2D 소자 역할(device)과 예약된 영역 이름(실행이 소자를 두르는 공기 영역).
 _ROLES = ("gate", "source", "drain", "body")
 _RESERVED_REGIONS = ("air",)
@@ -210,20 +208,25 @@ def _off_grid(points: float) -> bool:
     return not math.isfinite(points) or abs(points - round(points)) > _POINTS_REL_TOL * points
 
 
-def _grid_issue(start: float, stop: float, step: float, loc: str, what: str) -> Issue | None:
+def _grid_issue(start: float, stop: float, step: float, loc: str, what: str, before: float = 0.0) -> Issue | None:
     """격자 검사: 점 수가 정수가 아니거나 유한하지 않으면 격자 오류, 상한을 넘으면 개수 오류, 격자 점이 겹치면 간격 오류.
 
-    마지막 검사는 12자리 반올림이나 부동소수점 자릿수 때문에 이웃 점이 같아지는(엄격 단조가 아닌) step을 막는다.
-    할당 없이 step만 본다.
+    ``before``는 같은 스윕의 앞 구간들의 점 수 합이다(합이 상한을 넘는지 본다).
+    마지막 검사는 점 수 상한을 통과한 뒤에만 실제 격자(``run.sweep.targets``, 앞 구간의 끝 ``start``는 정확한 값)를 만들어
+    이웃 점이 스윕 방향으로 엄격히 단조가 아닌(12자리 반올림이나 부동소수점 때문에 같아지는) 곳을 정확한 부동소수점 비교로 찾는다.
     """
     points = abs(stop - start) / step
     if _off_grid(points):
         return Issue(loc, f"({what})/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)")
-    if points > _MAX_SWEEP_POINTS:
-        return Issue(loc, f"스윕 점이 너무 많다({points:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
-    floor = max(_ULP_MARGIN * _GRID_QUANTUM, _ULP_MARGIN * math.ulp(max(abs(start), abs(stop))))
-    if step <= floor:
-        return Issue(loc, f"step이 너무 작아 격자 점이 겹친다: {step:.6g} V (격자 점은 12자리로 반올림되므로 {floor:.6g} V보다 커야 한다)")
+    if before + points > _MAX_SWEEP_POINTS:
+        return Issue(loc, f"스윕 점이 너무 많다({before + points:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
+    from opentcad.run.sweep import targets  # 지연 import: opentcad.run이 structure를 import한다(순환 방지)
+
+    grid = [start, *targets(start, stop, step)[1:]]
+    sign = 1.0 if stop >= start else -1.0
+    for k, (a, b) in enumerate(zip(grid, grid[1:])):
+        if not sign * (b - a) > 0:
+            return Issue(loc, f"step이 너무 작아 격자 점이 겹친다: {step:.6g} V (격자 점 {k}와 {k + 1}이 {a!r} V, {b!r} V로 엄격히 단조가 아니다)")
     return None
 
 
@@ -702,12 +705,10 @@ def _segment_issues(index: int, start: float | None, segments: list) -> list[Iss
             issues.append(Issue(f"{base}.to", f"to는 같은 방향으로 엄격히 늘거나 줄어야 한다: 앞 구간 끝 {previous:g} V -> {to:g} V"))
         if step is not None and step > 0:
             points = abs(to - previous) / step
-            issue = _grid_issue(previous, to, step, f"{base}.step", "to − 시작")
+            issue = _grid_issue(previous, to, step, f"{base}.step", "to − 시작", total)
             if issue is None:
                 total += points
-                if total > _MAX_SWEEP_POINTS:  # 구간 하나는 작아도 합이 상한을 넘는 경우
-                    issue = Issue(f"{base}.step", f"스윕 점이 너무 많다({total:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
-            if issue is not None:
+            else:
                 issues.append(issue)
         previous = to
     return issues
