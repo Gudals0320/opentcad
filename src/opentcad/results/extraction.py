@@ -69,9 +69,11 @@ def threshold_voltage(vg, i_d, i_crit: float) -> tuple[float, tuple[int, int]]:
     if i[k - 1] <= 0.0:
         raise ExtractionError("교차 바로 앞 점의 I_d가 0 이하라 log10 보간을 할 수 없다")
     # 전류끼리 나누지 않고 log10 공간에서만 보간한다. 양의 유한 float(비정규수 포함)의 log10은 항상 유한하므로
-    # 극단적으로 떨어진 전류에서도 넘침이 없다. 인접한 두 전류의 log10이 같게 반올림되면(분모 0) 교차를 k 점으로 둔다.
+    # 극단적으로 떨어진 전류에서도 넘침이 없다. 인접한 두 전류의 log10이 같게 반올림되면(분모 0) 두 전류가 인접 float라
+    # 전류 차가 넘치지 않으므로 전류 선형 보간 t = (I_crit − I[k−1])/(I[k] − I[k−1])로 대신하고, 어느 경우든 [0, 1]로 자른다.
     l0, l1, lc = np.log10(i[k - 1]), np.log10(i[k]), np.log10(i_crit)
-    t = 1.0 if l1 == l0 else min(max((lc - l0) / (l1 - l0), 0.0), 1.0)
+    t = (lc - l0) / (l1 - l0) if l1 != l0 else (i_crit - i[k - 1]) / (i[k] - i[k - 1])
+    t = min(max(float(t), 0.0), 1.0)
     vth = v[k - 1] + t * (v[k] - v[k - 1])
     return float(vth), (k - 1, k)
 

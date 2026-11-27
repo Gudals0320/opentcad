@@ -67,12 +67,14 @@ def test_threshold_voltage_adjacent_floats_do_not_give_nan():
     vth, pair = threshold_voltage(v, np.array([c / 10, np.nextafter(c, 0.0), c]), c)
     assert vth == pytest.approx(0.905, abs=1e-12)
     assert pair == (1, 2)
-    # I_crit이 두 전류 사이에 엄격히 있을 때: ln 비로 구한 해석 보간과 같다.
-    hi = np.nextafter(c, np.inf)
-    vth, pair = threshold_voltage(v, np.array([c / 10, np.nextafter(c, 0.0), hi]), c)
-    assert np.isfinite(vth)
-    assert 0.9 <= vth <= 0.905
+    # I_crit이 로그가 같게 반올림되는 인접 두 전류 사이에 엄격히 있을 때: 전류 선형 보간이라 정확히 중점이다.
+    grid = np.linspace(0.0, 2.5, 501)
+    i = np.array([c / 10, np.nextafter(c, 0.0), np.nextafter(c, np.inf)])
+    assert len(set(np.log10(i[1:]).tolist() + [np.log10(c)])) == 1
+    vth, pair = threshold_voltage(v, i, c)
+    assert vth == 0.9025000000000001
     assert pair == (1, 2)
+    assert mobility_point(grid, v, i, c) == 380
     # 일반 교차에서는 기존 log10 보간과 같다.
     i = np.array([1e-5, 1e-3])
     vth, _ = threshold_voltage(np.array([0.0, 1.0]), i, 1e-4)
