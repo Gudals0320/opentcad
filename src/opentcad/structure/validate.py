@@ -208,6 +208,14 @@ def _off_grid(points: float) -> bool:
     return not math.isfinite(points) or abs(points - round(points)) > _POINTS_REL_TOL * points
 
 
+def _off_grid_issue(start: float, stop: float, step: float, loc: str, what: str) -> Issue | None:
+    """점 수가 정수가 아니거나 유한하지 않으면 격자 오류. 1D 단일 스윕은 기준(9b3566e)처럼 이 검사만 받는다."""
+    points = abs(stop - start) / step
+    if _off_grid(points):
+        return Issue(loc, f"({what})/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)")
+    return None
+
+
 def _grid_issue(start: float, stop: float, step: float, loc: str, what: str, before: float = 0.0) -> Issue | None:
     """격자 검사: 점 수가 정수가 아니거나 유한하지 않으면 격자 오류, 상한을 넘으면 개수 오류, 격자 점이 겹치면 간격 오류.
 
@@ -215,9 +223,10 @@ def _grid_issue(start: float, stop: float, step: float, loc: str, what: str, bef
     마지막 검사는 점 수 상한을 통과한 뒤에만 실제 격자(``run.sweep.targets``, 앞 구간의 끝 ``start``는 정확한 값)를 만들어
     이웃 점이 스윕 방향으로 엄격히 단조가 아닌(12자리 반올림이나 부동소수점 때문에 같아지는) 곳을 정확한 부동소수점 비교로 찾는다.
     """
+    issue = _off_grid_issue(start, stop, step, loc, what)
+    if issue is not None:
+        return issue
     points = abs(stop - start) / step
-    if _off_grid(points):
-        return Issue(loc, f"({what})/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)")
     if before + points > _MAX_SWEEP_POINTS:
         return Issue(loc, f"스윕 점이 너무 많다({before + points:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
     from opentcad.run.sweep import targets  # 지연 import: opentcad.run이 structure를 import한다(순환 방지)
@@ -563,7 +572,9 @@ def _consistency(raw: dict) -> list[Issue]:
         if start is not None and stop is not None and start == stop:
             issues.append(Issue(f"solve.{i}.sweep.to", "from과 to가 같다(스윕할 구간이 없다)"))
         elif None not in (start, stop, step) and step > 0:
-            issue = _grid_issue(start, stop, step, f"solve.{i}.sweep.step", "to − from")
+            # 1D 단일 스윕은 기준 동작(정수 등분만)을 지킨다. 점 수 상한과 격자 단조 검사는 2D 단일 스윕과 segments만 받는다.
+            check = _off_grid_issue if raw.get("dimension") == 1 else _grid_issue
+            issue = check(start, stop, step, f"solve.{i}.sweep.step", "to − from")
             if issue is not None:
                 issues.append(issue)
     return issues

@@ -571,9 +571,12 @@ def test_스윕_start_stop_별칭도_from_to와_같은_검사를_받는다():
 
 
 def test_스윕_점이_너무_많으면_목록을_만들기_전에_거부한다():
-    # 유한한 극소 step(1e-15 V)도, 구간마다는 작지만 합이 상한을 넘는 구간 목록도 located Issue다.
-    issues = issues_of(apply_edits(base(), {"solve.0.sweep.step": "1e-15 V"}))
+    # 2D 단일 to·step의 유한한 극소 step(1e-15 V)도, 구간마다는 작지만 합이 상한을 넘는 구간 목록도 located Issue다.
+    # (1D 단일 스윕은 기준 9b3566e처럼 정수 등분만 보므로 이 상한을 받지 않는다.)
+    single = {"solve.0.sweep.segments": DEL, "solve.0.sweep.to": "2.5 V", "solve.0.sweep.step": "1e-15 V"}
+    issues = issues_of(apply_edits(B2, single))
     assert any(i.loc == "solve.0.sweep.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
+    assert validate_structure(apply_edits(base(), {"solve.0.sweep.step": "1e-15 V"}), "t.yaml").solve[0].sweep.step == 1e-15
     issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments.0.step": "1e-15 V"}))
     assert any(i.loc == "solve.0.sweep.segments.0.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
     segments = [{"to": "0.1 V", "step": "1e-4 mV"}, {"to": "1.1 V", "step": "1e-4 mV"}]
@@ -655,9 +658,12 @@ def test_2D_좌표에_비해_작은_spacing은_복제를_부르기_전에_거부
 
 
 def test_스윕_격자_점이_겹치는_극소_step은_위치와_함께_거부한다():
-    # [0, 0, 2e-13]처럼 12자리 반올림이 이웃 점을 같게 하는 step을 통과시켜 점 수가 실제 격자와 달라지면 안 된다.
-    issues = issues_of(apply_edits(base(), {"solve.0.sweep.to": "2e-13 V", "solve.0.sweep.step": "1e-13 V"}))
+    # [0, 0, 2e-13]처럼 12자리 반올림이 이웃 점을 같게 하는 step을 통과시켜 점 수가 실제 격자와 달라지면 안 된다(2D 단일 스윕·segments).
+    # 1D 단일 스윕은 같은 입력을 기준 9b3566e처럼 받는다(회귀 시험: test_cli의 극소 step 사례).
+    edits = {"solve.0.sweep.segments": DEL, "solve.0.sweep.to": "2e-13 V", "solve.0.sweep.step": "1e-13 V"}
+    issues = issues_of(apply_edits(B2, edits))
     assert any(i.loc == "solve.0.sweep.step" and "격자 점이 겹친다" in i.message for i in issues), issues
+    assert validate_structure(apply_edits(base(), {"solve.0.sweep.to": "2e-13 V", "solve.0.sweep.step": "1e-13 V"}), "t.yaml")
     segments = [{"to": "2e-13 V", "step": "1e-13 V"}]
     issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments": segments}))
     assert any(i.loc == "solve.0.sweep.segments.0.step" and "격자 점이 겹친다" in i.message for i in issues), issues

@@ -425,3 +425,78 @@ def test_small_t_ox_change_moves_ss_ref_and_s3_1_value(tmp_path, stage3_smoke_ru
     assert card.value > 10 * base.value
     assert card.details["ss_ref"] != pytest.approx(base.details["ss_ref"], rel=1e-2)
     assert card.details["ss"] == base.details["ss"]  # 추출값은 시뮬레이션 전류에서만 온다
+
+
+# 0 분모·정의역: 예외나 NaN 대신 까닭 있는 카드 --------------------------------------------------------
+
+
+def _non_uniform_substrate(meta) -> None:
+    """acceptor 상자의 x 시작을 안쪽으로 옮기고(source n+ 아래에 acceptor가 없다) 기하 메타의 n_a를 0으로 둔다(실행이 기록하는 값)."""
+    box = next(b for b in meta["structure"]["doping"] if b["species"] == "acceptor")
+    box["x"] = [0.5 * (box["x"][0] + box["x"][1]), box["x"][1]]
+    meta["device"]["n_a"] = 0.0
+
+
+def test_non_uniform_substrate_is_not_applicable_by_p2_not_an_exception(tmp_path, stage3_smoke_run):
+    """P1(Brews)의 log 인자가 0이 되는 입력도 P2가 먼저 판정해 해당 없음으로 남는다."""
+    path = _copy(stage3_smoke_run, tmp_path / "run")
+    _edit_run_json(path, _non_uniform_substrate)
+    held = premises(load_run(path), load_extraction(path))
+    assert held["P2"] is not None and "균일 기판이 아니다" in held["P2"]
+    assert held["P1"] is not None and "P2" in held["P1"]
+    cards = _by_id(run_cards(path))
+    for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):
+        assert cards[card_id].passed is None and "균일 기판이 아니다" in cards[card_id].details["reason"], card_id
+    assert cards["S3-3"].passed is True
+    json.loads(write_verify(path, list(cards.values())).read_text(encoding="utf-8"))
+
+
+def test_p1_undefined_brews_input_is_not_applicable_with_reason(tmp_path, stage3_smoke_run):
+    """균일 기판(P2 참)인데 L_min의 log 인자가 0 이하(n_a = 0)면 P1이 까닭을 단다."""
+    path = _copy(stage3_smoke_run, tmp_path / "run")
+    _edit_run_json(path, lambda m: m["device"].update(n_a=0.0))
+    held = premises(load_run(path), load_extraction(path))
+    assert held["P2"] is None
+    assert held["P1"] is not None and "L_min" in held["P1"]
+    cards = _by_id(run_cards(path))
+    for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):
+        assert cards[card_id].passed is None and "L_min" in cards[card_id].details["reason"], card_id
+
+
+def test_s3_4_zero_drain_current_at_used_point_is_a_failed_card_without_nan(tmp_path, smoke):
+    path = _copy(smoke["path"], tmp_path / "run")
+    point = smoke["extract"]["sweeps"]["idvg"]["vth_max_gm"]["points"][1]
+    _scale_currents(path, {point}, 0.0)  # 모든 전극 전류 0: 합도 0이라 예전에는 통과였다
+    card = _by_id(run_cards(path))["S3-4"]
+    assert card.passed is False and card.value is None
+    assert f"idvg#{point}" in card.details["reason"] and "I_drain = 0" in card.details["reason"]
+    assert all(math.isfinite(v) for v in card.details["per_point"].values())
+    write_verify(path, run_cards(path))  # allow_nan=False: NaN·Infinity가 있으면 여기서 ValueError
+
+
+def test_s3_4_zero_drain_with_nonzero_sum_is_a_failed_card_not_infinity(tmp_path, smoke):
+    path = _copy(smoke["path"], tmp_path / "run")
+    point = smoke["extract"]["sweeps"]["idvg"]["vth_max_gm"]["points"][1]
+
+    def edit(rows):
+        for row in rows:
+            if int(row["point"]) == point:
+                row["I_drain"] = "0.0"
+                row["I_body"] = "1e-8"
+
+    _edit_iv(path, edit)
+    card = _by_id(run_cards(path))["S3-4"]
+    assert card.passed is False and card.value is None and "I_drain = 0" in card.details["reason"]
+    write_verify(path, run_cards(path))
+
+
+@pytest.mark.parametrize("key", ["ss", "mu_ext"])
+def test_s3_5_zero_reference_value_is_a_failed_card_not_zero_division(tmp_path, smoke, key):
+    path, _ = _registered_half(tmp_path, smoke)
+    doc = json.loads((path / "extract.json").read_text(encoding="utf-8"))
+    doc["sweeps"]["idvg"][key]["value"] = 0.0
+    (path / "extract.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and card.value is None
+    assert key in card.details["reason"] and "0" in card.details["reason"]
+    write_verify(path, run_cards(path))

@@ -93,7 +93,10 @@ def brews_l_min(run: Run) -> float:
 
 def _p1(run: Run) -> str | None:
     length = run.device["L"] * 1e4
-    l_min = brews_l_min(run)
+    try:
+        l_min = brews_l_min(run)
+    except (ValueError, ZeroDivisionError, OverflowError) as exc:  # log 인자 <= 0 등: Brews 계산이 정의되지 않는 입력
+        return f"L_min을 계산할 수 없다(Brews 계산이 정의되지 않는 입력: {type(exc).__name__}: {exc})"
     if length >= BREWS_FACTOR * l_min:
         return None
     return f"장채널이 아니다(L = {length:.4g} µm < {BREWS_FACTOR:g} L_min = {BREWS_FACTOR * l_min:.4g} µm, Brews)"
@@ -144,9 +147,15 @@ def premises(run: Run, extraction: dict) -> dict[str, str | None]:
     """해석식 카드의 전제 P1…P5(D-20). 만족이면 None, 아니면 까닭.
 
     run.json의 structure·device·sweeps만 읽는다(D-26, P5는 run.json 스윕 선언으로 판정). extraction은 호출 계약일 뿐 쓰지 않는다.
+
+    P2를 P1보다 먼저 평가한다. P1(Brews L_min)은 균일 기판의 n_a에서 계산하므로 P2를 어기면 정의되지 않아 평가하지 않는다.
     """
-    checks: tuple[Callable[[Run], str | None], ...] = (_p1, _p2, _p3, _p4, _p5)
-    return {name: check(run) for name, check in zip(PREMISE_IDS, checks, strict=True)}
+    p2 = _p2(run)
+    p1 = _p1(run) if p2 is None else "P2 위반으로 평가하지 않았다(균일 기판이 아니면 L_min이 정의되지 않는다)"
+    checks: tuple[Callable[[Run], str | None], ...] = (_p3, _p4, _p5)
+    held = {"P1": p1, "P2": p2}
+    held.update({name: check(run) for name, check in zip(PREMISE_IDS[2:], checks, strict=True)})
+    return held
 
 
 # Pao–Sah 기준(D-21) ------------------------------------------------------------------------
@@ -249,13 +258,22 @@ def card_s3_4(d: Run, extraction: dict):
     """extract.json의 모든 스윕에서 값이 나온 vth·ss·mu_ext·vth_max_gm의 points마다 |Σ_c I_c|/|I_drain|의 최댓값."""
     drain = d.device["roles"]["drain"]
     per_point: dict[str, float] = {}
+    undefined: list[str] = []
     for name, entry in extraction["sweeps"].items():
         columns = d.sweeps[name].columns
         rows = {int(p): i for i, p in enumerate(columns["point"])}
         total = sum(columns[c] for c in columns if c.startswith("I_"))
         used = {p for key in ("vth", "ss", "mu_ext", "vth_max_gm") if "error" not in entry[key] for p in entry[key]["points"]}
         for point in sorted(used):
-            per_point[f"{name}#{point}"] = float(abs(total[rows[point]]) / abs(columns[f"I_{drain}"][rows[point]]))
+            i_drain = abs(float(columns[f"I_{drain}"][rows[point]]))
+            ratio = float(abs(total[rows[point]])) / i_drain if i_drain > 0.0 else math.nan
+            if math.isfinite(ratio):
+                per_point[f"{name}#{point}"] = ratio
+            else:
+                undefined.append(f"{name}#{point}")
+    if undefined:  # I_drain = 0이면 비율이 정의되지 않는다(합이 0이어도 통과가 아니다). NaN·Infinity는 쓰지 않는다.
+        return False, None, {"reason": f"판정 못 함(추출에 쓴 점 {', '.join(undefined)}에서 I_{drain} = 0이거나 비율이 유한하지 않다: |ΣI|/|I_{drain}| 정의 안 됨)",
+                             "undefined_points": undefined, "per_point": per_point}
     if not per_point:
         return None, None, {"reason": "추출에 쓴 점이 없어 해당 없음"}
     value = max(per_point.values())
@@ -315,9 +333,14 @@ def card_s3_5(d: Run, extraction: dict):
         other = {key: _number(half, name, key) for key in ("ss", "mu_ext", "vth")}
     except ExtractionError as exc:
         return False, None, {"reason": f"판정 못 함({exc})"}
+    zero = [key for key in ("ss", "mu_ext") if base[key] == 0.0]
+    if zero:  # 상대 차이의 분모가 0
+        return False, None, {"reason": f"판정 못 함(기준 실행의 {', '.join(zero)}가 0이라 상대 차이가 정의되지 않는다)"}
     d_ss = abs(other["ss"] / base["ss"] - 1.0) / MESH_TOL["d_ss"]
     d_mu = abs(other["mu_ext"] / base["mu_ext"] - 1.0) / MESH_TOL["d_mu"]
     d_vth = abs(other["vth"] - base["vth"]) / MESH_TOL["d_vth"]
+    if not all(math.isfinite(v) for v in (d_ss, d_mu, d_vth)):
+        return False, None, {"reason": "판정 못 함(상대 차이가 유한하지 않다)"}
     value = max(d_ss, d_mu, d_vth)
     return value < CARDS_S3["S3-5"][1], value, {
         "d_ss": d_ss, "d_mu": d_mu, "d_vth": d_vth,

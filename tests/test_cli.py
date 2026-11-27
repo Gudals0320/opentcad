@@ -123,6 +123,19 @@ def test_check_1d_large_finite_sweep_still_passes(tmp_path):
     assert "100002점" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("to", "step", "summary"),
+    [("2e-13 V", "1e-13 V", "0 V -> 2e-13 V, step 1e-13 V, 3점"), ("1.0000001 V", "0.0000001 V", "0 V -> 1 V, step 1e-07 V, 10000002점")],
+    ids=["극소-step", "점-1천만"],
+)
+def test_check_1d_single_sweep_extremes_match_base_behavior(tmp_path, capsys, to, step, summary):
+    """1D 단일 to·step는 기준(9b3566e)처럼 정수 등분만 본다: 극소 step·점 수 상한을 거부하지 않는다(실행하지 않는 check라 격자를 만들지 않는다)."""
+    path = write_variant(tmp_path, "to: 0.8 V, step: 0.05 V", f"to: {to}, step: {step}")
+    assert cli.main(["check", str(path)]) == 0
+    out = capsys.readouterr()
+    assert out.err == "" and f"forward: 전극 anode, {summary}" in out.out
+
+
 # 1D에서 거부하는 2D 문법(고정 바이어스·구간 스윙·oxide 전극): 실행 전에 종료 1로 막는다.
 @pytest.mark.parametrize(
     ("old", "new", "line"),
@@ -353,6 +366,22 @@ def test_run_mesh_check_runs_bisected_child_and_judges_s3_5(tmp_path):
     assert (run_dir / "report.html").is_file()
     assert not (run_dir / "mesh-half.error.txt").exists()
     assert multiprocessing.active_children() == []
+
+
+def test_run_non_uniform_substrate_tiny_writes_verify_json_with_p2_reasons(tmp_path):
+    """acceptor 상자가 source n+ 아래를 덮지 않는 유효한 입력: 종료 0, 전제 P2 위반은 해당 없음의 까닭이고 자기 조건 카드는 계속 판정한다."""
+    text = TINY.read_text(encoding="utf-8")
+    old = "species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um]"
+    assert old in text
+    variant = tmp_path / "non_uniform.yaml"
+    variant.write_text(text.replace(old, old.replace("[0 um, 3 um]", "[0.5 um, 3 um]"), 1), encoding="utf-8")
+    assert cli.main(["check", str(variant)]) == 0
+    assert cli.main(["run", str(variant), "--out", str(tmp_path / "out")]) == 0
+    doc = json.loads((tmp_path / "out" / "mosfet-2d-tiny" / "verify.json").read_text(encoding="utf-8"))
+    cards = {c["id"]: c for c in doc["cards"]}
+    for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):
+        assert cards[card_id]["passed"] is None and "균일 기판이 아니다" in cards[card_id]["details"]["reason"], card_id
+    assert cards["S3-3"]["passed"] is True
 
 
 def test_verify_and_report_runs_mosfet_chain_on_smoke_copy(tmp_path, stage3_smoke_run):
