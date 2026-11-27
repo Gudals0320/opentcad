@@ -73,12 +73,20 @@ def load_batch_meta(batch_dir: str | Path) -> dict:
 # 자식 행 ---------------------------------------------------------------------------------
 
 
-def _declared_length(run_dir: Path) -> float | None:
-    """extract.json이 없는 자식의 L. run.json device.L을 읽을 수 있을 때만 값이다."""
+def _declared_device(run_dir: Path) -> dict:
+    """자식 run.json의 `device`. run.json이 없거나 읽을 수 없으면 빈 dict다(소자 종류를 모른다)."""
     try:
-        meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-        return float(meta["device"]["L"])
+        device = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["device"]
     except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return device if isinstance(device, dict) else {}
+
+
+def _declared_length(device: dict) -> float | None:
+    """extract.json이 없는 자식의 L. device.L을 읽을 수 있을 때만 값이다."""
+    try:
+        return float(device["L"])
+    except (KeyError, TypeError, ValueError):
         return None
 
 
@@ -102,14 +110,14 @@ def _on_off_row(run_dir: Path, sweep: str, v_dd: float, i_floor: float) -> dict:
         return {"error": str(exc) or "스윕 선언이 run.json에 없다"}
 
 
-def _child_row(batch_dir: Path, child: dict) -> dict:
+def _child_row(batch_dir: Path, child: dict, device: dict) -> dict:
     """자식 하나의 행 {label, L, v_d, vth, i_floor}(+ V_d = V_DD 자식은 on_off). 못 읽으면 vth가 {"error"}다."""
     label = child["label"]
     run_dir = batch_dir / child["path"]
-    row: dict = {"label": label, "L": _declared_length(run_dir), "v_d": None, "vth": None, "i_floor": None}
+    row: dict = {"label": label, "L": _declared_length(device), "v_d": None, "vth": None, "i_floor": None}
     if child["status"] != "ok":
-        reason = child.get("reason")
-        row["vth"] = {"error": f"자식 실행이 {child['status']}다" + (f": {reason}" if reason else "")}
+        # batch.json의 자유 문구(reason)에는 출력 폴더 절대 경로가 들 수 있어 레이블과 status만으로 까닭을 만든다(E-4)
+        row["vth"] = {"error": f"자식 실행 실패(status {child['status']})"}
         return row
     extract_path = run_dir / "extract.json"
     if not extract_path.is_file():
@@ -216,10 +224,17 @@ def extract_batch(batch_dir: str | Path) -> dict:
     """배치 폴더에서 batch-extract.json 내용(E-10)을 만든다. 자식 하나를 못 읽어도 예외 없이 그 행의 error로 남는다."""
     batch_dir = Path(batch_dir)
     meta = load_batch_meta(batch_dir)
-    rows = [_child_row(batch_dir, child) for child in meta["children"]]
+    devices = [_declared_device(batch_dir / child["path"]) for child in meta["children"]]
+    # MOSFET 자식만 쓴다. run.json이 없어 종류를 모르는 자식은 실패 기록을 남기도록 행으로 둔다
+    rows = [_child_row(batch_dir, child, device) for child, device in zip(meta["children"], devices)
+            if device.get("kind", "mosfet") == "mosfet"]
     errors = [f"{r['label']}: vth: {r['vth']['error']}" for r in rows if "error" in r["vth"]]
     errors += [f"{r['label']}: on_off: {r['on_off']['error']}" for r in rows if "error" in r.get("on_off", {})]
-    v_dd, l_ref, table = _table(rows, errors)
+    if rows:
+        v_dd, l_ref, table = _table(rows, errors)
+    else:
+        v_dd, l_ref, table = None, None, []
+        errors.append("MOSFET 자식이 없어 표를 만들 수 없다")
     return {
         "schema_version": BATCH_SCHEMA_VERSION,
         "kind": BATCH_EXTRACT_KIND,

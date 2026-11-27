@@ -173,7 +173,7 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 
 ## 배치
 
-목록 파일 하나로 여러 구조를 돌리는 배치(`sim run <목록 파일>`)의 출력 형식이다. 쓰고 읽는 코드는 `opentcad.results.batch`
+목록 파일 하나로 여러 구조를 돌리는 배치(`sim batch <목록>`)의 출력 형식이다. 쓰고 읽는 코드는 `opentcad.results.batch`
 (`write_batch_meta`·`load_batch_meta`·`extract_batch`·`write_batch_extraction`)이고 devsim이 필요 없다.
 
 ### 폴더
@@ -193,7 +193,7 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 
 자식 하나는 (구조 파일, solve 항목 하나)다. 레이블은 `<구조 name>.<solve name>`(예: `mosfet-2d-L0p25.idvg-sat`)이고 자식 폴더 이름이 된다.
 자식 `input.yaml`은 그 구조 파일에서 `name`을 레이블로, `solve`를 그 항목 하나의 목록으로 바꾼 완전한 구조 파일이라 그대로 다시 돌릴 수 있다.
-`input.yaml`·`batch.json`·`batch-extract.json`·`verify.json`·`report.html`은 예약 이름이라 레이블로 쓸 수 없다. 레이블은 서로 달라야 한다.
+`input.yaml`·`batch.json`·`batch-extract.json`·`verify.json`·`report.html`은 예약 이름이라 레이블로 쓸 수 없다. `.error.txt`로 끝나는 레이블도 예약이다(다른 자식의 `<label>.error.txt`와 부딪히지 않게). 레이블은 서로 달라야 한다.
 
 ### batch.json
 
@@ -218,7 +218,9 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 
 ### batch-extract.json
 
-`extract_batch`가 batch.json과 자식 `extract.json`·`run.json`에서 만든다. MOSFET 자식만 쓴다. JSON 규칙은 위와 같다.
+`extract_batch`가 batch.json과 자식 `extract.json`·`run.json`에서 만든다. MOSFET 자식만 쓴다: 소자 종류는 자식 `run.json`의 `device.kind`에서 읽고,
+다른 종류(예: 1D 다이오드)는 행도 `extract.json` 없음 오류도 만들지 않는다(`run.json`을 읽을 수 없어 종류를 모르는 자식은 실패 기록을 위해 행으로 둔다).
+MOSFET 자식이 하나도 없으면 `children`·`table`이 비고 `errors`에 까닭이 있다. JSON 규칙은 위와 같다.
 
 ```
 {"schema_version": 1, "kind": "opentcad.batch-extraction", "v_dd": float | null, "v_d_lin": 0.05, "l_ref": float | null,
@@ -228,6 +230,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 자식 행(목록 순서): `{label, L, v_d, vth: {value} | {error}, i_floor}`. `v_d`와 `vth`는 그 자식 `extract.json` `sweeps`에 든 유일한
 게이트 스윕에서 읽는다(V_d 1.5 V 자식은 `linear_sweep`이 null이어도 `vth`가 있다). 게이트 스윕이 0개이거나 2개 이상이면 행은 error다.
 status가 ok가 아닌 자식과 `extract.json`이 없거나 읽을 수 없는 자식도 행 `vth`가 `{error: <까닭>}`이고 `errors`에 `<label>: vth: <까닭>`이 오른다.
+status가 ok가 아닌 자식의 까닭은 `자식 실행 실패(status <status>)`로 고정이다. batch.json의 `reason`(절대 경로가 들 수 있는 자유 문구)은 옮기지 않는다.
 V_d가 V_DD인 행은 `on_off`를 더 가진다: `{ion, ioff, ioff_below_floor, ratio, ratio_is_lower_bound}`(Ion = I_d(V_g = V_DD), Ioff = I_d(V_g = 0), 둘 다 그 스윕의
 고정 바이어스 행에서 읽고 `extraction.on_off`와 같다. Ioff < 1000 I_floor면 Ioff는 상한이고 비는 하한) 또는 `{error}`.
 

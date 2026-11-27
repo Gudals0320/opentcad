@@ -135,13 +135,59 @@ def test_failed_child_is_a_row_error_and_a_table_error(tmp_path):
     bad = default_label(0.5 * UM, V_DD)
     doc = extract_batch(make_batch(tmp_path, _rows(LIN, SAT), failed=(bad,)))
     row = next(c for c in doc["children"] if c["label"] == bad)
-    assert "failed" in row["vth"]["error"] and "수렴 실패" in row["vth"]["error"]
+    assert row["vth"]["error"] == "자식 실행 실패(status failed)"  # batch.json의 자유 문구(reason)는 옮기지 않는다
     assert row["L"] == pytest.approx(0.5 * UM, rel=1e-12)  # 실패 자식의 L은 run.json에서 읽는다
     assert any(e.startswith(f"{bad}: ") for e in doc["errors"])
     short = _entry(doc, 0.5)
     assert short["vth_lin"] == pytest.approx(LIN[0.5], abs=1e-9)
     assert (short["vth_sat"], short["dibl"], short["ion"]) == (None, None, None)
     assert _entry(doc, 1.0)["dibl"] == pytest.approx(_dibl(LIN[1.0], SAT[1.0]), abs=1e-6)  # 다른 자식은 그대로
+
+
+def _set_reason(batch, label: str, reason: str) -> None:
+    meta = load_batch_meta(batch)
+    next(c for c in meta["children"] if c["label"] == label)["reason"] = reason
+    write_batch_meta(batch, meta)
+
+
+def test_failure_reason_with_absolute_path_does_not_leak_into_batch_extract(tmp_path):
+    bad = default_label(0.5 * UM, V_DD)
+    gone = default_label(1.0 * UM, 0.05)  # run.json까지 없는 실패 자식
+    written = []
+    for name in ("root-a", "second-output-root"):
+        root = tmp_path / name
+        batch = make_batch(root, _rows(LIN, SAT), failed=(bad, gone))
+        (batch / gone / "run.json").unlink()
+        for label in (bad, gone):
+            _set_reason(batch, label, f"ResultsError: {batch / label}: run.json이 없다")
+        text = write_batch_extraction(batch).read_text(encoding="utf-8")
+        assert str(root) not in text and root.as_posix() not in text and name not in text
+        written.append(text.encode("utf-8"))
+    assert written[0] == written[1]
+    doc = json.loads(written[0])
+    for label in (bad, gone):
+        row = next(c for c in doc["children"] if c["label"] == label)
+        assert row["vth"] == {"error": "자식 실행 실패(status failed)"}
+        assert f"{label}: vth: 자식 실행 실패(status failed)" in doc["errors"]
+    assert next(c for c in doc["children"] if c["label"] == gone)["L"] is None  # run.json이 없으면 L도 모른다
+    assert len(doc["children"]) == 4  # 실패 자식도 행으로 남는다
+
+
+DIODE = {"label": "pn-diode-1d.forward", "L": 1.0 * UM, "v_d": 0.0, "vth": 0.0, "device": {"kind": "diode"},
+         "no_extract": True}
+
+
+def test_non_mosfet_children_give_no_row_and_no_error(tmp_path, base_doc):
+    doc = extract_batch(make_batch(tmp_path / "ok", [*_rows(LIN, SAT), DIODE]))
+    assert doc == base_doc  # 정상 다이오드 자식은 행도, extract.json 없음 오류도 만들지 않는다
+    failed = extract_batch(make_batch(tmp_path / "failed", [*_rows(LIN, SAT), DIODE], failed=(DIODE["label"],)))
+    assert failed == base_doc  # 실패한 다이오드 자식도 MOSFET 표의 일이 아니다
+
+
+def test_batch_without_a_mosfet_child_has_empty_children_and_a_reason(tmp_path):
+    doc = extract_batch(make_batch(tmp_path, [DIODE]))
+    assert (doc["children"], doc["table"], doc["v_dd"], doc["l_ref"]) == ([], [], None, None)
+    assert doc["errors"] == ["MOSFET 자식이 없어 표를 만들 수 없다"]
 
 
 def test_missing_extract_json_is_a_row_error(tmp_path):
