@@ -80,6 +80,14 @@ def test_check_mosfet2d_does_not_import_devsim(tmp_path):
     assert result.stdout.splitlines()[-1] == "False 0"
 
 
+def test_check_1d_large_finite_sweep_still_passes(tmp_path):
+    """기준 커밋가 100002점으로 요약하던 유한 1D 입력(상한은 오버플로 보호용이다)."""
+    path = write_variant(tmp_path, "to: 0.8 V, step: 0.05 V", "to: 1.00001 V, step: 0.01 mV")
+    result = sim(["check", str(path)], tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "100002점" in result.stdout
+
+
 # 1D에서 거부하는 2D 문법(고정 바이어스·구간 스윙·oxide 전극): 실행 전에 종료 1로 막는다.
 @pytest.mark.parametrize(
     ("old", "new", "line"),

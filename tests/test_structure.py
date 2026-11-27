@@ -10,6 +10,7 @@ import copy
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -467,6 +468,16 @@ REJECTIONS_2D = [
         {"contacts.0": {"name": "gate", "type": "oxide", "x": "0.4 um", "y": ["-9 nm", "-2 nm"]}},
         [("device.gate", "채널을 덮는 산화막 윗면")],
     ),
+    (
+        "R2D-39-body가산화막위ohmic",
+        {"contacts.3": {"name": "body", "type": "ohmic", "x": "0.4 um", "y": ["-9 nm", "-2 nm"]}},
+        [("contacts.3.type", "ohmic은 반도체"), ("device.body", "ohmic 전극")],
+    ),
+    (
+        "R2D-40-source가산화막위ohmic",
+        {"contacts.1": {"name": "source", "type": "ohmic", "x": "0.4 um", "y": ["-9 nm", "-2 nm"]}},
+        [("contacts.1.type", "ohmic은 반도체"), ("device.source", "ohmic 전극")],
+    ),
 ]
 
 
@@ -565,7 +576,7 @@ def test_스윕_점이_너무_많으면_목록을_만들기_전에_거부한다(
     assert any(i.loc == "solve.0.sweep.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
     issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments.0.step": "1e-15 V"}))
     assert any(i.loc == "solve.0.sweep.segments.0.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
-    segments = [{"to": "0.5 V", "step": "0.01 mV"}, {"to": "1.2 V", "step": "0.01 mV"}]
+    segments = [{"to": "0.5 V", "step": "1e-4 mV"}, {"to": "1.2 V", "step": "1e-4 mV"}]
     issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments": segments}))
     assert [i.loc for i in issues if "너무 많다" in i.message] == ["solve.0.sweep.segments.1.step"], issues
 
@@ -605,3 +616,60 @@ def test_2D_메쉬_노드_수가_상한을_넘으면_좌표_배열을_만들기_
     lines = [{**line, "spacing": "0.02 nm"} for line in B2["mesh"]["x"]]
     issues = issues_of(apply_edits(B2, {"mesh.x": lines}))
     assert any(i.loc == "mesh.x" and "메쉬 노드가 너무 많다(" in i.message for i in issues), issues
+
+
+_UNIT_CM = {"nm": 1e-7, "um": 1e-4, "cm": 1.0}
+
+
+def _shift_x(data: dict, shift_cm: float) -> dict:
+    """모든 x 좌표(영역·도핑·전극·메쉬 선)를 shift_cm만큼 옮긴 사본."""
+
+    def move(value):
+        if isinstance(value, list):
+            return [move(v) for v in value]
+        number, unit = value.split()
+        return f"{float(number) * _UNIT_CM[unit] + shift_cm!r} cm"
+
+    data = copy.deepcopy(data)
+    for section in ("regions", "doping", "contacts"):
+        for item in data[section]:
+            item["x"] = move(item["x"])
+    for line in data["mesh"]["x"]:
+        line["at"] = move(line["at"])
+    return data
+
+
+def test_2D_좌표에_비해_작은_spacing은_복제를_부르기_전에_거부한다():
+    # x + spacing == x인 선 쌍은 복제를 무진행으로 돌린다. 검사는 돌지 않고 위치가 있는 Issue를 돌려줘야 한다(60 s 보초).
+    data = _shift_x(B2, 2e7)
+    for k in (0, 1):
+        data["mesh"]["x"][k]["spacing"] = "1e-9 cm"
+    found: list[list[Issue]] = []
+    worker = threading.Thread(target=lambda: found.append(issues_of(data)), daemon=True)
+    worker.start()
+    worker.join(60)
+    assert not worker.is_alive(), "검증이 60초 안에 끝나지 않는다(무진행 반복)"
+    spacing = [i for i in found[0] if i.loc.endswith(".spacing")]
+    assert [i.loc for i in spacing] == ["mesh.x.0.spacing", "mesh.x.1.spacing"], found[0]
+    assert all("너무 작다" in i.message for i in spacing)
+
+
+def test_스윕_격자_점이_겹치는_극소_step은_위치와_함께_거부한다():
+    # [0, 0, 2e-13]처럼 12자리 반올림이 이웃 점을 같게 하는 step을 통과시켜 점 수가 실제 격자와 달라지면 안 된다.
+    issues = issues_of(apply_edits(base(), {"solve.0.sweep.to": "2e-13 V", "solve.0.sweep.step": "1e-13 V"}))
+    assert any(i.loc == "solve.0.sweep.step" and "격자 점이 겹친다" in i.message for i in issues), issues
+    segments = [{"to": "2e-13 V", "step": "1e-13 V"}]
+    issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments": segments}))
+    assert any(i.loc == "solve.0.sweep.segments.0.step" and "격자 점이 겹친다" in i.message for i in issues), issues
+    # 받는 step의 실제 격자는 엄격히 단조이고 점 수가 (to − from)/step + 1이다.
+    from opentcad.run.sweep import grid
+
+    s = validate_structure(apply_edits(base(), {"solve.0.sweep.to": "5e-11 V", "solve.0.sweep.step": "5e-12 V"}), "t.yaml")
+    points = grid(s.solve[0].sweep.start, s.solve[0].sweep.segment_list())
+    assert len(points) == 11 and all(b > a for a, b in zip(points, points[1:])), points
+
+
+def test_1D_유한한_입력은_스윕_점_수가_많아도_기존처럼_통과한다():
+    # 기준 커밋(9b3566e)이 100002점으로 요약하던 입력. 상한은 오버플로·거대 할당만 막는다.
+    s = validate_structure(apply_edits(base(), {"solve.0.sweep.to": "1.00001 V", "solve.0.sweep.step": "0.01 mV"}), "t.yaml")
+    assert s.solve[0].sweep.stop == pytest.approx(1.00001)

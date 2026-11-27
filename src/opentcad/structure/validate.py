@@ -17,6 +17,7 @@ pydantic 스키마(schema.py)가 필드 하나로 알 수 있는 오류를 걸�
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Hashable
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,8 +48,11 @@ _POINTS_REL_TOL = 1e-9
 _LENGTH_REL_TOL = LENGTH_REL_TOL
 # 한 축의 복제 노드 수 상한(메모리 폭주 방지, 검사 쪽 보호).
 _MAX_AXIS_NODES = 100_000
-# 스윕 하나의 점 수 상한(점마다 DEVSIM 풀이 한 번이다. 목록을 만들기 전에 센다).
-_MAX_SWEEP_POINTS = 100_000
+# 스윕 하나의 점 수 상한: 목록을 만들기 전에 세어 오버플로·거대 할당만 막는다(기존 1D 입력은 이 상한 밑이다).
+_MAX_SWEEP_POINTS = 10_000_000
+# 스윕 격자는 점마다 12자리로 반올림하므로(run.sweep.targets) 이웃 점이 겹치지 않으려면 step이 이 양자(V)보다 충분히 커야 한다.
+_GRID_QUANTUM = 1e-12
+_ULP_MARGIN = 4  # 간격 하한을 부동소수점 한 칸(ulp)의 몇 배로 잡는가
 # 2D 소자 역할(device)과 예약된 영역 이름(실행이 소자를 두르는 공기 영역).
 _ROLES = ("gate", "source", "drain", "body")
 _RESERVED_REGIONS = ("air",)
@@ -206,12 +210,20 @@ def _off_grid(points: float) -> bool:
     return not math.isfinite(points) or abs(points - round(points)) > _POINTS_REL_TOL * points
 
 
-def _grid_issue(points: float, loc: str, what: str) -> Issue | None:
-    """(끝 − 시작)/step 점 수 검사: 정수가 아니거나 유한하지 않으면 격자 오류, 상한을 넘으면 개수 오류."""
+def _grid_issue(start: float, stop: float, step: float, loc: str, what: str) -> Issue | None:
+    """격자 검사: 점 수가 정수가 아니거나 유한하지 않으면 격자 오류, 상한을 넘으면 개수 오류, 격자 점이 겹치면 간격 오류.
+
+    마지막 검사는 12자리 반올림이나 부동소수점 자릿수 때문에 이웃 점이 같아지는(엄격 단조가 아닌) step을 막는다.
+    할당 없이 step만 본다.
+    """
+    points = abs(stop - start) / step
     if _off_grid(points):
         return Issue(loc, f"({what})/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)")
     if points > _MAX_SWEEP_POINTS:
         return Issue(loc, f"스윕 점이 너무 많다({points:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
+    floor = max(_ULP_MARGIN * _GRID_QUANTUM, _ULP_MARGIN * math.ulp(max(abs(start), abs(stop))))
+    if step <= floor:
+        return Issue(loc, f"step이 너무 작아 격자 점이 겹친다: {step:.6g} V (격자 점은 12자리로 반올림되므로 {floor:.6g} V보다 커야 한다)")
     return None
 
 
@@ -223,7 +235,9 @@ def _alias(sweep: dict, key: str, alias: str) -> object:
 def _cross_checks(raw: dict) -> list[Issue]:
     dimension = raw.get("dimension")
     geometry = _geometry(raw) if dimension == 1 else _geometry_2d(raw) if dimension == 2 else []
-    return [*geometry, *_consistency(raw), *_limits(raw, dimension)]
+    # 전극 종류가 지정한 영역 종류와 다른 전극(contacts.<i>.type 이슈)은 device 역할 이슈에도 쓴다.
+    misplaced = {int(i.loc.split(".")[1]) for i in geometry if re.fullmatch(r"contacts\.\d+\.type", i.loc)}
+    return [*geometry, *_consistency(raw), *_limits(raw, dimension, misplaced)]
 
 
 def _region_intervals(raw: dict) -> list[tuple[int, str | None, tuple[float, float]]]:
@@ -278,6 +292,15 @@ def _mesh_axis(
         elif at < lo - eps or at > hi + eps:
             issues.append(Issue(loc, f"소자 범위 {_span(extent)} 밖이다: {format_length(at)}"))
     if dimension == 2 and not issues and len(pairs) == len(lines):
+        # 복제가 진행하지 못하는 spacing(좌표에 더해도 같은 수, x + spacing == x)은 좌표 배열을 만들기 전에 막는다(무진행 반복 방지).
+        resolution = _ULP_MARGIN * math.ulp(max(abs(at) for at, _ in pairs))
+        stalled = [
+            Issue(f"mesh.{axis}.{i}.spacing", f"spacing {format_length(spacing)}이 좌표 크기에 비해 너무 작다(부동소수점 간격의 {_ULP_MARGIN}배 이하): 복제가 진행하지 못한다")
+            for i, (_, spacing) in enumerate(pairs)
+            if spacing <= resolution
+        ]
+        if stalled:
+            return stalled, None
         # 좌표 배열을 만들기 전에 노드 수를 셌다: 선 쌍마다 안전한 상한 ceil(길이 / 작은 spacing) + 2의 합.
         bound = sum(math.ceil((xh - xl) / min(sl, sh)) + 2 for (xl, sl), (xh, sh) in zip(pairs, pairs[1:]))
         if bound > _MAX_AXIS_NODES:
@@ -537,13 +560,13 @@ def _consistency(raw: dict) -> list[Issue]:
         if start is not None and stop is not None and start == stop:
             issues.append(Issue(f"solve.{i}.sweep.to", "from과 to가 같다(스윕할 구간이 없다)"))
         elif None not in (start, stop, step) and step > 0:
-            issue = _grid_issue(abs(stop - start) / step, f"solve.{i}.sweep.step", "to − from")
+            issue = _grid_issue(start, stop, step, f"solve.{i}.sweep.step", "to − from")
             if issue is not None:
                 issues.append(issue)
     return issues
 
 
-def _limits(raw: dict, dimension: object) -> list[Issue]:
+def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     """차원별 제한: dimension, 영역 수, 전극 배치, 소자 역할, 모델 조합·도핑, 고정 바이어스·구간 스윕, 스윕 시작점."""
     issues: list[Issue] = []
     if dimension == 3:
@@ -557,7 +580,7 @@ def _limits(raw: dict, dimension: object) -> list[Issue]:
         issues.extend(_contact_limits(raw))
     if dimension == 2 and not raw.get("solve"):
         issues.append(Issue("solve", "2D는 스윕이 하나 이상 필요하다(점 0 저장·검증·리포트가 스윕을 전제한다)"))
-    issues.extend(_device_issues(raw, dimension))
+    issues.extend(_device_issues(raw, dimension, misplaced))
     issues.extend(_solve_issues(raw, dimension))
     issues.extend(_model_issues(raw, dimension))
     for i, sweep, start, *_ in _sweeps(raw):
@@ -566,7 +589,7 @@ def _limits(raw: dict, dimension: object) -> list[Issue]:
     return issues
 
 
-def _device_issues(raw: dict, dimension: object) -> list[Issue]:
+def _device_issues(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     """``device``(소자 종류와 전극 역할) 규칙. 기하가 필요한 규칙(채널 길이, gate 덮음)은 ``_mosfet_issues``다."""
     device = raw.get("device")
     if dimension not in (1, 2) or (device is not None and not isinstance(device, dict)):
@@ -592,10 +615,10 @@ def _device_issues(raw: dict, dimension: object) -> list[Issue]:
         issues.append(Issue("device.channel", "mosfet은 channel이 필요하다"))
     elif channel == "p":
         issues.append(Issue("device.channel", "p채널은 아직 지원하지 않음(channel: n만 실행한다)"))
-    contacts: dict[str, dict] = {}
-    for _, d in _items(raw, "contacts"):
+    contacts: dict[str, tuple[int, dict]] = {}  # misplaced: 선언한 type이 놓인 영역 종류와 맞지 않는 전극 번호
+    for i, d in _items(raw, "contacts"):
         if _name(d) is not None:
-            contacts.setdefault(d["name"], d)
+            contacts.setdefault(d["name"], (i, d))
     roles: dict[str, str] = {}
     for role in _ROLES:
         name = device.get(role)
@@ -608,11 +631,17 @@ def _device_issues(raw: dict, dimension: object) -> list[Issue]:
     if len(set(roles.values())) < len(roles):
         issues.append(Issue("device", f"역할마다 다른 전극이어야 한다: {', '.join(f'{r} = {n}' for r, n in roles.items())}"))
     for role, name in roles.items():
-        kind_of = contacts[name].get("type")
-        if role == "gate" and kind_of != "oxide":
-            issues.append(Issue("device.gate", f"gate는 산화막 위의 oxide 전극이어야 한다: 전극 '{name}'의 type은 {kind_of!r}"))
-        elif role != "gate" and kind_of != "ohmic":
+        index, contact = contacts[name]
+        kind_of = contact.get("type")
+        if role == "gate":
+            if kind_of != "oxide":
+                issues.append(Issue("device.gate", f"gate는 산화막 위의 oxide 전극이어야 한다: 전극 '{name}'의 type은 {kind_of!r}"))
+            elif index in misplaced:
+                issues.append(Issue("device.gate", f"gate는 산화막 위의 oxide 전극이어야 한다: 전극 '{name}'(contacts.{index})은 절연체 영역 경계에 없다"))
+        elif kind_of != "ohmic":
             issues.append(Issue(f"device.{role}", f"{role} 전극은 반도체 영역의 ohmic 전극이어야 한다: 전극 '{name}'의 type은 {kind_of!r}"))
+        elif index in misplaced:
+            issues.append(Issue(f"device.{role}", f"{role} 전극은 반도체 영역의 ohmic 전극이어야 한다: 전극 '{name}'(contacts.{index})은 반도체 영역 경계에 없다"))
     return issues
 
 
@@ -673,7 +702,7 @@ def _segment_issues(index: int, start: float | None, segments: list) -> list[Iss
             issues.append(Issue(f"{base}.to", f"to는 같은 방향으로 엄격히 늘거나 줄어야 한다: 앞 구간 끝 {previous:g} V -> {to:g} V"))
         if step is not None and step > 0:
             points = abs(to - previous) / step
-            issue = _grid_issue(points, f"{base}.step", "to − 시작")
+            issue = _grid_issue(previous, to, step, f"{base}.step", "to − 시작")
             if issue is None:
                 total += points
                 if total > _MAX_SWEEP_POINTS:  # 구간 하나는 작아도 합이 상한을 넘는 경우
