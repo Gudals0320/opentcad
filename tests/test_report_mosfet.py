@@ -17,9 +17,6 @@ import pytest
 from matplotlib.axes import Axes
 
 from opentcad.report import build_report
-from opentcad.run import run_structure, runner
-from opentcad.run.sweep import SolveOutcome
-from opentcad.structure import load_structure
 from opentcad.report.html import _summary
 from opentcad.report.figures_mosfet import MOSFET_CAPTIONS, MOSFET_FIGURES, MosfetFigureData, id_vg_log
 from opentcad.results import extraction, load_run
@@ -27,7 +24,6 @@ from opentcad.results import extraction, load_run
 pytestmark = pytest.mark.filterwarnings("error::UserWarning")
 
 DATA_URI = "data:image/svg+xml;base64,"
-SMOKE = Path(__file__).resolve().parent / "data" / "stage3" / "mosfet2d_smoke.yaml"
 MAPS = slice(3, 7)  # 9개 중 단면 맵 4개
 STALL_ABOVE = 1.45  # 실패 스윕 시험: 이 게이트 전압 위에서는 solve가 수렴하지 않는다
 K_STAR_MAPS = (4, 6)
@@ -289,22 +285,31 @@ def test_warning_tile_follows_severity_not_failure(mosfet_dir):
 
 
 @pytest.fixture(scope="module")
-def failed_sweep_dir(mosfet_dir, tmp_path_factory) -> Path:
-    """실제 러너의 실패 스윕: 게이트 solve가 1.45 V 위에서 수렴하지 않아 러너가 정한 k*(점 13, 2.0 V)에 닿기 전에 멈춘다."""
-    original = runner.ramp
+def failed_sweep_dir(stage3_smoke_run, mosfet_dir, tmp_path_factory) -> Path:
+    """실패 스윕 사본(DEVSIM 없음): 스모크 실행을 복사해 게이트 스윕이 점 12(1.45 V)에서 멈춘 실제 러너 기록 꼴로 고친다.
 
-    def gate_stalls(solve_at, start, targets, **kw):
-        if kw["first_point"] == 2:  # 게이트 램프(앞 전극 램프는 불변)
-            inner = solve_at
-            solve_at = lambda value: SolveOutcome(False, 0, ()) if value > STALL_ABOVE + 1e-9 else inner(value)  # noqa: E731
-        return original(solve_at, start, targets, **kw)
-
+    러너가 정한 k*는 점 13(2.0 V)이라 닿기 전에 멈췄다는 까닭이 diagnostics.field_point에 남고, 점 13·14의 필드는 없다.
+    """
     out = tmp_path_factory.mktemp("report-mosfet-failed") / "run"
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(runner, "ramp", gate_stalls)
-        run_structure(load_structure(SMOKE), out, source_text=SMOKE.read_text(encoding="utf-8"))
-    run = load_run(out)
-    doc = extraction.extract_run(run)  # 실제 추출기: 수렴한 행만으로 V_th는 구하나 mu_ext는 중앙 차분 오류다
+    shutil.copytree(stage3_smoke_run, out, ignore=shutil.ignore_patterns("report.html"))
+    last = 12
+    for name in ("idvg.iv.csv", "solver_log.csv"):
+        lines = (out / name).read_text(encoding="utf-8").splitlines(keepends=True)
+        col = lines[0].split(",").index("point")
+        keep = [line for line in lines[1:] if not line.split(",")[col] or int(line.split(",")[col]) <= last]
+        (out / name).write_text(lines[0] + "".join(keep), encoding="utf-8")
+    for k in (13, 14):
+        (out / "fields" / "idvg" / f"{k:04d}.npz").unlink()
+    meta = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    reason = "k* = 점 13의 필드를 저장하지 못했다(스윕이 그 점에 닿기 전에 멈췄다)"
+    decl = meta["sweeps"][0]
+    decl.update(status="failed", n_converged=last + 1, field_points=[0], failure={
+        "target_bias": 2.0, "last_converged_bias": STALL_ABOVE, "last_step": 0.55, "attempts": 8,
+        "reason": "최소 스텝 미만으로 줄여도 수렴하지 않았다"})
+    meta["status"] = "failed"
+    meta["diagnostics"] = {"field_point": {"sweep": "idvg", "reason": reason}}
+    (out / "run.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    doc = extraction.extract_run(load_run(out))  # 실제 추출기: 수렴한 행만으로 V_th는 구하나 mu_ext는 중앙 차분 오류다
     (out / "extract.json").write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     full = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))  # 카드 값은 시험용
     (out / "verify.json").write_text(json.dumps(_verify_doc(full), ensure_ascii=False, allow_nan=False), encoding="utf-8")
