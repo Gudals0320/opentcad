@@ -288,14 +288,20 @@ class RunWriter:
             raise ValueError(f"bias·currents의 전극이 {self._contacts}와 같아야 한다")
 
         staged, seen = self._stage_fields(fields)
-        if staged:
-            self._save_fields(sweep, point, bias, staged, seen)
+        tmp = self._write_fields_tmp(sweep, point, bias, staged) if staged else None
 
         row = [point] + [bias[c] for c in self._contacts]
         for c in self._contacts:
             row += list(currents[c])
-        with self._iv_path(sweep).open("a", encoding="utf-8", newline="") as fh:
-            csv.writer(fh).writerow([format_value(v) for v in row])
+        try:
+            with self._iv_path(sweep).open("a", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerow([format_value(v) for v in row])
+        except BaseException:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+            raise
+        if tmp is not None:
+            self._commit_fields(sweep, point, tmp, seen)
         self._points[sweep].add(point)
         self._sweeps[sweep]["n_converged"] = len(self._points[sweep])
 
@@ -312,7 +318,7 @@ class RunWriter:
         staged, seen = self._stage_fields(fields)
         if not staged:
             raise ValueError("쓸 필드가 없다")
-        self._save_fields(sweep, point, bias, staged, seen)
+        self._commit_fields(sweep, point, self._write_fields_tmp(sweep, point, bias, staged), seen)
 
     def _stage_fields(
         self, fields: dict[str, dict[str, np.ndarray]]
@@ -338,19 +344,25 @@ class RunWriter:
                 seen[kind].add(qname)
         return staged, seen
 
-    def _save_fields(
-        self,
-        sweep: str,
-        point: int,
-        bias: dict[str, float],
-        staged: dict[str, np.ndarray],
-        seen: dict[str, set[str]],
-    ) -> None:
+    def _write_fields_tmp(
+        self, sweep: str, point: int, bias: dict[str, float], staged: dict[str, np.ndarray]
+    ) -> Path:
+        """필드를 `<k:04d>.npz.tmp`에 쓴다. 최종 이름은 _commit_fields가 os.replace로 붙인다."""
         fdir = self.path / self._sweeps[sweep]["fields_dir"]
         fdir.mkdir(parents=True, exist_ok=True)
         meta = json.dumps({"sweep": sweep, "point": point, "bias": bias},
                           ensure_ascii=False, allow_nan=False, default=_json_default)
-        np.savez(fdir / f"{point:04d}.npz", meta=np.array(meta), **staged)
+        tmp = fdir / f"{point:04d}.npz.tmp"
+        try:
+            with tmp.open("wb") as fh:
+                np.savez(fh, meta=np.array(meta), **staged)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return tmp
+
+    def _commit_fields(self, sweep: str, point: int, tmp: Path, seen: dict[str, set[str]]) -> None:
+        os.replace(tmp, tmp.with_suffix(""))
         for kind in seen:
             self._fields_seen[kind] |= seen[kind]
         self._sweeps[sweep]["field_points"] = sorted({*self._sweeps[sweep]["field_points"], point})

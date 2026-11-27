@@ -567,3 +567,33 @@ def test_results_import_does_not_load_devsim():
         [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_add_point_iv_append_failure_leaves_no_field_npz(tmp_path, monkeypatch):
+    w = RunWriter(tmp_path / "run", _meta())
+    w.write_input("name: synthetic\n")
+    _write_mesh(w)
+    fdir = tmp_path / "run" / "fields" / "forward"
+    bias = {"anode": 0.0, "cathode": 0.0}
+    currents = {"anode": (I_ODD, 0.0, I_ODD), "cathode": (0.0, 0.0, -I_ODD)}
+    real_iv_path = RunWriter._iv_path
+
+    class FailingAppend:
+        def __init__(self, path):
+            self._path = path
+
+        def open(self, mode="r", *args, **kwargs):
+            if mode == "a":
+                raise OSError("injected iv append")
+            return self._path.open(mode, *args, **kwargs)
+
+    monkeypatch.setattr(RunWriter, "_iv_path", lambda self, sweep: FailingAppend(real_iv_path(self, sweep)))
+    with pytest.raises(OSError, match="injected iv append"):
+        w.add_point("forward", 0, bias, currents, _fields(0))
+    assert list(fdir.glob("*")) == []
+    assert w._sweeps["forward"]["field_points"] == [] and w._sweeps["forward"]["n_converged"] == 0
+
+    monkeypatch.setattr(RunWriter, "_iv_path", real_iv_path)
+    w.add_point("forward", 0, bias, currents, _fields(0))  # 실패한 점을 다시 쓸 수 있다
+    assert [p.name for p in fdir.glob("*")] == ["0000.npz"]
+    assert w._sweeps["forward"]["field_points"] == [0] and w._sweeps["forward"]["n_converged"] == 1

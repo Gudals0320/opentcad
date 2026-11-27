@@ -94,6 +94,7 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 - `region/<r>/ElectronCurrent`, `HoleCurrent`, `ElectricField`: (E,) edge 양, edge 방향은 `mesh.npz`의 `edges`(n0 → n1).
 
 저장한 양만 `run.json`의 `fields`에 오른다. 필드를 주지 않은 점은 npz를 만들지 않는다.
+점 기록은 원자적이다: `add_point`는 npz를 `.npz.tmp`로 쓰고 iv.csv 행을 덧붙인 뒤에야 `.npz`로 바꾼다. 덧붙이기가 실패하면 그 점의 npz는 남지 않는다.
 
 ## 읽기 계약
 
