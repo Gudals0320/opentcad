@@ -216,9 +216,12 @@ def test_sweep_table_shows_segments_and_fixed_bias(html_text):
 
 def test_same_input_builds_the_same_bytes(mosfet_dir, variant_dirs):
     """같은 경로에 다시 빌드해도(기존 report.html을 덮어써야 한다) 바이트가 같다."""
-    first = (mosfet_dir / "report.html").read_bytes()
-    build_report(mosfet_dir)
-    assert (mosfet_dir / "report.html").read_bytes() == first
+    p1 = build_report(mosfet_dir)
+    b1 = p1.read_bytes()
+    p2 = build_report(mosfet_dir)
+    b2 = p2.read_bytes()
+    assert p1 == p2 == mosfet_dir / "report.html"
+    assert b1 == b2
 
 
 def test_missing_kstar_field_gives_empty_figures_with_reason(mosfet_dir, variant_dirs):
