@@ -1,0 +1,76 @@
+# 2D n채널 장채널 MOSFET: 3단계 기준 소자(docs/testing.md 3단계).
+#
+# 좌표: x는 채널 방향, y는 깊이 방향(아래로 +). y = 0이 Si/SiO2 계면이고 Si는 y > 0, 산화막은 y < 0.
+# 2D 규칙(공통 규칙은 examples/diode1d.yaml 머리):
+#   - 영역·도핑은 x·y 구간 상자다. 축마다 반열린 [시작, 끝)이고, 소자의 그 축 끝점만 닫힌다.
+#   - 반도체 영역은 하나, 절연체(SiO2) 영역은 반도체에 맞닿게 둔다. Si–SiO2 계면은 실행이 만든다.
+#   - 전극은 선분이다: 한 축은 값, 다른 축은 구간. 다른 영역과 맞닿지 않은 영역 경계 위에 둔다.
+#     type ohmic은 반도체 위, type oxide는 절연체 위 게이트 전극(ψ = V, 일함수 없음)이다.
+#   - 영역·도핑·전극의 모든 끝점은 메쉬 노드에 놓여야 한다(sim check가 확인한다).
+#   - 메쉬 선 사이는 DEVSIM 내장 메셔가 잇는다. 양쪽 간격이 다르면 등비로 변하고 끝에 나머지 간격이 남는다.
+#     sim check가 축마다 노드 수·최소 간격·최대 이웃 간격비를 보인다. 소자를 두르는 공기 영역은 실행이 더한다.
+#   - bias는 스윕하지 않는 전극의 고정 전압이다. 열평형(점 0) 다음에 올리고 스윕 내내 유지한다.
+#   - segments는 구간마다 다른 간격이다(to·step을 대신한다). 구간 경계 점은 한 번만 푼다.
+#   - 전류는 단위 폭당 A/cm다(W = 1 cm).
+
+name: mosfet-2d
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 10 nm}
+    - {at: 0.4 um, spacing: 10 nm}
+    - {at: 0.5 um, spacing: 10 nm}
+    - {at: 0.6 um, spacing: 10 nm}
+    - {at: 1.2 um, spacing: 50 nm}
+    - {at: 1.8 um, spacing: 50 nm}
+    - {at: 2.4 um, spacing: 10 nm}
+    - {at: 2.5 um, spacing: 10 nm}
+    - {at: 2.6 um, spacing: 10 nm}
+    - {at: 3 um,   spacing: 10 nm}
+  y:
+    - {at: -10 nm, spacing: 1 nm}
+    - {at: -1 nm,  spacing: 1 nm}
+    - {at: 0 nm,   spacing: 0.1 nm}
+    - {at: 91 nm,  spacing: 10 nm}
+    - {at: 0.1 um, spacing: 10 nm}
+    - {at: 0.2 um, spacing: 10 nm}
+    - {at: 1 um,   spacing: 50 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 3 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [2.5 um, 3 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 2.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [2.6 um, 3 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 3 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.6 V, step: 10 mV}
+        - {to: 0.9 V, step: 5 mV}
+        - {to: 2.5 V, step: 10 mV}

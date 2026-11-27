@@ -2,7 +2,11 @@
 
 도핑 구간은 반열린 [시작, 끝)이고, 끝이 소자의 마지막 끝점이면 닫힌 [시작, 끝]이다. 그래서 pn
 접합 노드(0.5 um)는 뒤쪽 구간(donor)에 속하고 마지막 노드(1 um)도 빠지지 않는다. 같은 종류가 겹치면
-더한다. 1D 전용이다(x 구간만 본다). 노드 좌표 x는 구조 파일과 같은 단위(cm)다.
+더한다. 1D는 x 구간만, 2D는 상자의 x·y 구간을 축마다 같은 규칙으로 본다(그 축의 소자 끝이 닫힌 끝).
+노드 좌표는 구조 파일과 같은 단위(cm)다.
+
+2D 상자의 끝점은 그 축의 복제 노드 좌표로 맞춘 값(``mesh.snap``, D-5)을 쓴다. 노드 float와 YAML 값이 한
+ulp만 달라도 반열린 비교가 노드 한 줄을 상자 안팎으로 옮기기 때문이다.
 """
 
 from __future__ import annotations
@@ -11,18 +15,44 @@ import math
 
 import numpy as np
 
+from opentcad.structure.geometry import LENGTH_REL_TOL, axis_nodes
+from opentcad.structure.mesh import snap
 from opentcad.structure.schema import Structure
 
 
-def net_doping(structure: Structure, region: str, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """노드 좌표 ``x``(cm)에서 영역 ``region``의 (Donors, Acceptors)를 cm^-3로 돌려준다."""
-    device_end = max(r.x[1] for r in structure.regions)
+def _inside(coord: np.ndarray, start: float, end: float, device_end: float) -> np.ndarray:
+    below_end = coord <= end if math.isclose(end, device_end, rel_tol=1e-12) else coord < end
+    return (coord >= start) & below_end
+
+
+def net_doping(
+    structure: Structure, region: str, x: np.ndarray, y: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """노드 좌표(cm)에서 영역 ``region``의 (Donors, Acceptors)를 cm^-3로 돌려준다.
+
+    ``y``가 없으면 1D(``x``만), 있으면 2D(``x``와 ``y``는 같은 모양의 노드 좌표 쌍)다.
+    """
     donors = np.zeros(x.shape)
     acceptors = np.zeros(x.shape)
+    if y is None:
+        device_end = max(r.x[1] for r in structure.regions)
+        for d in structure.doping:
+            if d.region != region:
+                continue
+            (donors if d.species == "donor" else acceptors)[_inside(x, *d.x, device_end)] += d.conc
+        return donors, acceptors
+
+    nodes = axis_nodes(structure)
+    device_end = {"x": max(r.x[1] for r in structure.regions), "y": max(r.y[1] for r in structure.regions)}
+    tol = LENGTH_REL_TOL * max(
+        device_end[axis] - min(getattr(r, axis)[0] for r in structure.regions) for axis in ("x", "y")
+    )
     for d in structure.doping:
         if d.region != region:
             continue
-        start, end = d.x
-        below_end = x <= end if math.isclose(end, device_end, rel_tol=1e-12) else x < end
-        (donors if d.species == "donor" else acceptors)[(x >= start) & below_end] += d.conc
+        member = np.ones(x.shape, dtype=bool)
+        for axis, coord in (("x", x), ("y", y)):
+            start, end = (snap(v, nodes[axis], tol) for v in getattr(d, axis))
+            member &= _inside(coord, start, end, device_end[axis])
+        (donors if d.species == "donor" else acceptors)[member] += d.conc
     return donors, acceptors

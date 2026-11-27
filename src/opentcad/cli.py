@@ -16,8 +16,10 @@ from opentcad import __version__
 from opentcad.physics.params import MATERIALS, parse_overrides
 from opentcad.report import build_report
 from opentcad.results import load_run
-from opentcad.run import run_structure, targets
-from opentcad.structure import Structure, StructureError, load_structure
+from opentcad.run import run_structure
+from opentcad.run.sweep import grid
+from opentcad.structure import Structure, StructureError, axis_nodes, interfaces, load_structure, mosfet_geometry
+from opentcad.structure.mesh import axis_stats
 from opentcad.units import format_length
 from opentcad.verify import Card, run_cards, run_reference, write_verify
 
@@ -39,29 +41,77 @@ def _span(interval: tuple[float, float]) -> str:
     return f"[{format_length(interval[0])}, {format_length(interval[1])}]"
 
 
+def _length_nm(cm: float) -> str:
+    return f"{cm * 1e7:.6g} nm"
+
+
+def _position(structure_axis: str, value: float | tuple[float, float]) -> str:
+    if isinstance(value, tuple):
+        return f"{structure_axis} {_span(value)}"
+    return f"{structure_axis} = {format_length(value)}"
+
+
+def _sweep_line(entry) -> str:
+    """스윕 한 줄. 점 수는 요청 점 수(n_requested): 격자 점 수에 고정 바이어스를 올리는 점이 더해진다(D-9)."""
+    s = entry.sweep
+    points = len(grid(s.start, s.segment_list())) + (1 if entry.bias else 0)
+    if s.segments is None and not entry.bias:
+        return f"  {entry.name}: 전극 {s.contact}, {s.start:g} V -> {s.stop:g} V, step {s.step:g} V, {points}점"
+    parts = [f"  {entry.name}: 전극 {s.contact}, {s.start:g} V -> {s.segment_list()[-1][0]:g} V"]
+    parts.append("구간 " + ", ".join(f"{to:g} V(step {step:g} V)" for to, step in s.segment_list()))
+    if entry.bias:
+        parts.append("고정 " + ", ".join(f"{name} {v:g} V" for name, v in entry.bias.items()))
+    return ", ".join(parts) + f", {points}점"
+
+
+def _summary_2d(structure: Structure) -> list[str]:
+    device = structure.device
+    geometry = mosfet_geometry(structure)
+    nodes = axis_nodes(structure)
+    semiconductor = next(r for r in structure.regions if r.name == geometry.semiconductor_region)
+    mesh = []
+    for axis in ("x", "y"):
+        stats = axis_stats(nodes[axis], *getattr(semiconductor, axis))
+        mesh.append(
+            f"메쉬 {axis}: 선 {len(getattr(structure.mesh, axis))}개, 노드 {len(nodes[axis])}개, "
+            f"최소 간격 {stats.min_spacing * 1e7:.4g} nm, 최대 이웃비 {stats.max_ratio:.4g}"
+        )
+    return [
+        "영역:",
+        *(f"  {r.name}: 재료 {r.material}, x {_span(r.x)}, y {_span(r.y)}" for r in structure.regions),
+        "도핑:",
+        *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, x {_span(d.x)}, y {_span(d.y)}" for d in structure.doping),
+        f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, body {device.body}",
+        f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, W = {geometry.W:g} cm",
+        *mesh,
+        "계면: " + ", ".join(f"{name}({semi}\u2013{insulator})" for name, semi, insulator in interfaces(structure)),
+        "전극:",
+        *(f"  {c.name}: {c.type}, {_position('x', c.x)}, {_position('y', c.y)}" for c in structure.contacts),
+    ]
+
+
 def _summary(structure: Structure) -> str:
     lines = [
         f"{structure.name}: 구조 검사 통과",
         f"차원: {structure.dimension}D",
         f"온도: {structure.temperature:g} K",
-        "영역:",
-        *(f"  {r.name}: 재료 {r.material}, x {_span(r.x)}" for r in structure.regions),
-        "도핑:",
-        *(
-            f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, x {_span(d.x)}"
-            for d in structure.doping
-        ),
-        f"메쉬 선: x {len(structure.mesh.x)}개",
-        "전극:",
-        *(f"  {c.name}: {c.type}, x = {format_length(c.x)}" for c in structure.contacts),
-        "스윕:",
     ]
-    for entry in structure.solve:
-        s = entry.sweep
-        lines.append(
-            f"  {entry.name}: 전극 {s.contact}, {s.start:g} V -> {s.stop:g} V, step {s.step:g} V, "
-            f"{len(targets(s.start, s.stop, s.step))}점"
+    if structure.dimension == 2:
+        lines.extend(_summary_2d(structure))
+    else:
+        lines.extend(
+            [
+                "영역:",
+                *(f"  {r.name}: 재료 {r.material}, x {_span(r.x)}" for r in structure.regions),
+                "도핑:",
+                *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, x {_span(d.x)}" for d in structure.doping),
+                f"메쉬 선: x {len(structure.mesh.x)}개",
+                "전극:",
+                *(f"  {c.name}: {c.type}, x = {format_length(c.x)}" for c in structure.contacts),
+            ]
         )
+    lines.append("스윕:")
+    lines.extend(_sweep_line(entry) for entry in structure.solve)
     overrides, _ = parse_overrides(structure.physics.params or {})
     changed = [
         f"{material}.{name} = {value:.4g} {MATERIALS[material][name].display_unit}"

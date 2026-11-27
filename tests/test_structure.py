@@ -1,7 +1,7 @@
 """구조 YAML 스키마·검증 시험(devsim 없이).
 
-기준 입력은 examples/diode1d.yaml이다. 거부 사례는 기준 YAML을 dict로 읽어 한 곳만 바꾸고,
-기대하는 위치(점으로 이은 loc)와 메시지 조각을 단언한다.
+기준 입력은 examples/diode1d.yaml(1D)과 examples/mosfet2d.yaml(2D)이다. 거부 사례는 기준 YAML을 dict로
+읽어 한 곳만 바꾸고, 기대하는 위치(점으로 이은 loc)와 메시지 조각을 단언한다.
 """
 
 from __future__ import annotations
@@ -25,12 +25,17 @@ from opentcad.structure import (
 )
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
+EXAMPLE_2D = Path(__file__).resolve().parent.parent / "examples" / "mosfet2d.yaml"
 UM = 1e-4
 DEL = object()  # edits에서 키를 지우는 표지
 
 
 def base() -> dict:
     return yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+
+
+def base2d() -> dict:
+    return yaml.safe_load(EXAMPLE_2D.read_text(encoding="utf-8"))
 
 
 def apply_edits(data: dict, edits: dict[str, object]) -> dict:
@@ -68,7 +73,7 @@ REJECTIONS = [
     # (2) 모르는 단위
     ("02-모르는단위", {"mesh.x.0.at": "0 furlong"}, [("mesh.x.0.at", "쓸 수 없는 단위")]),
     # (3) dimension 2·3
-    ("03a-dimension2", {"dimension": 2}, [("dimension", "아직 지원하지 않음")]),
+    ("03a-dimension2", {"dimension": 2}, [("mesh.y", "mesh.y"), ("device", "mosfet")]),
     ("03b-dimension3", {"dimension": 3}, [("dimension", "아직 지원하지 않음")]),
     # (4) 메쉬 축 없음, 선 2개 미만
     ("04a-메쉬축없음", {"mesh.x": DEL}, [("mesh.x", "필요")]),
@@ -178,6 +183,19 @@ REJECTIONS = [
     ("28c-spacing0", {"mesh.x.0.spacing": "0 nm"}, [("mesh.x.0.spacing", "양수")]),
     # (29) 모르는 전극 type
     ("29-전극type", {"contacts.0.type": "schottky"}, [("contacts.0.type", "허용")]),
+    # (30~33) 스키마가 2D 문법(bias·segments·device·oxide 전극)을 받게 된 데 따른 1D 거부
+    ("30-1D고정바이어스", {"solve.0.bias": {"cathode": "0.05 V"}}, [("solve.0.bias", "1D에서는 bias")]),
+    (
+        "31-1D구간스윙",
+        {"solve.0.sweep": {"contact": "anode", "from": "0 V", "segments": [{"to": "0.4 V", "step": "0.05 V"}, {"to": "0.8 V", "step": "0.1 V"}]}},
+        [("solve.0.sweep.segments", "1D에서는 segments")],
+    ),
+    ("32-1D전극oxide", {"contacts.0.type": "oxide"}, [("contacts.0.type", "1D 전극은 ohmic")]),
+    (
+        "33-1Dmosfet",
+        {"device": {"kind": "mosfet", "channel": "n", "gate": "anode", "source": "anode", "drain": "cathode", "body": "cathode"}},
+        [("device.kind", "1D는 diode")],
+    ),
 ]
 
 
@@ -307,9 +325,9 @@ def test_겹침_줄이_다중영역_줄보다_먼저_나온다():
     assert overlap < multi
 
 
-def test_2D_구조는_스키마를_통과한_뒤_아직_지원하지_않음_한_줄로만_거부():
+def test_3D_구조는_스키마를_통과한_뒤_아직_지원하지_않음_한_줄로만_거부():
     data = base()
-    data["dimension"] = 2
+    data["dimension"] = 3
     data["mesh"]["y"] = [{"at": "0 um", "spacing": "10 nm"}, {"at": "1 um", "spacing": "10 nm"}]
     data["regions"][0]["y"] = ["0 um", "1 um"]
     for d in data["doping"]:
@@ -367,3 +385,162 @@ def test_도핑은_다른_영역의_항목을_쓰지_않는다():
     s = load_structure(EXAMPLE)
     donors, acceptors = net_doping(s, "other", np.array([0.25 * UM, 0.75 * UM]))
     assert donors.tolist() == [0.0, 0.0] and acceptors.tolist() == [0.0, 0.0]
+
+
+# ---- 2D(examples/mosfet2d.yaml) ----
+
+B2 = base2d()
+OX_TOP = {"region": "ox", "species": "donor", "profile": "uniform", "conc": 1e20, "x": ["0.4 um", "2.6 um"], "y": ["-10 nm", "0 nm"]}
+
+
+def without(items: list, *drop: int) -> list:
+    return [item for k, item in enumerate(items) if k not in drop]
+
+
+# (id, 수정, [(기대 loc, 기대 메시지 조각), ...]): 계획 "2D 거부 규칙 표" R2D-1…R2D-38
+REJECTIONS_2D = [
+    ("R2D-01-영역넓이겹침", {"regions.1.y": ["-10 nm", "0.1 um"]}, [("regions.1", "겹친다")]),
+    ("R2D-02-빈틈", {"regions.1.y": ["-10 nm", "-1 nm"]}, [("regions.1", "맞닿지 않는다(빈틈)")]),
+    (
+        "R2D-03-반도체둘",
+        {
+            "regions": [
+                {"name": "si", "material": "Si", "x": ["0 um", "1.5 um"], "y": ["0 um", "1 um"]},
+                {"name": "si2", "material": "Si", "x": ["1.5 um", "3 um"], "y": ["0 um", "1 um"]},
+                B2["regions"][1],
+            ]
+        },
+        [("regions", "반도체 영역은 하나")],
+    ),
+    ("R2D-04-도핑영역밖", {"doping.2.x": ["2.5 um", "3.2 um"]}, [("doping.2.x", "영역 'si' 밖")]),
+    ("R2D-05-절연체도핑", {"doping": B2["doping"] + [OX_TOP]}, [("doping.3.region", "절연체 영역에는 도핑을 두지 않는다")]),
+    ("R2D-06-전극영역안쪽", {"contacts.1.y": "0.5 um"}, [("contacts.1", "어느 영역 경계에도 없다")]),
+    ("R2D-07-전극계면위", {"contacts.1.x": ["0 um", "1 um"]}, [("contacts.1", "다른 영역과 맞닿은 계면 위")]),
+    ("R2D-08-게이트ohmic", {"contacts.0.type": "ohmic"}, [("contacts.0.type", "ohmic은 반도체")]),
+    ("R2D-09-소스oxide", {"contacts.1.type": "oxide"}, [("contacts.1.type", "oxide는 절연체")]),
+    ("R2D-10-전극둘다구간", {"contacts.0.y": ["-10 nm", "-1 nm"]}, [("contacts.0", "선분(한 축은 값)")]),
+    ("R2D-11-mesh.y첫선", {"mesh.y.0.at": "-20 nm"}, [("mesh.y.0.at", "소자 시작")]),
+    ("R2D-12-mesh.x선밖", {"mesh.x.4.at": "3.5 um"}, [("mesh.x.4.at", "밖")]),
+    (
+        "R2D-13-간격조각",
+        {"mesh.y": [{"at": "-10 nm", "spacing": "2 nm"}, *B2["mesh"]["y"][2:]]},
+        [("mesh.y", "간격 조각(1e-9 cm 미만)")],
+    ),
+    ("R2D-14-도핑경계노드아님", {"doping.1.x": ["0 um", "0.505 um"]}, [("doping.1.x", "메쉬 노드에 없다")]),
+    ("R2D-15-mesh.y없음", {"mesh.y": DEL}, [("mesh.y", "dimension 2에는 mesh.y")]),
+    ("R2D-16-device없음", {"device": DEL}, [("device", "dimension 2는 device.kind: mosfet")]),
+    ("R2D-17-p채널", {"device.channel": "p"}, [("device.channel", "p채널은 아직 지원하지 않음")]),
+    ("R2D-18-drain없는전극", {"device.drain": "nothing"}, [("device.drain", "없는 전극")]),
+    ("R2D-19-역할중복", {"device.gate": "source"}, [("device", "역할마다 다른 전극")]),
+    ("R2D-20-게이트가ohmic", {"contacts.0.type": "ohmic"}, [("device.gate", "oxide 전극")]),
+    ("R2D-21-소스n+상자없음", {"doping": without(B2["doping"], 1)}, [("device.source", "n+ 상자를 하나로 정할 수 없다")]),
+    ("R2D-22-bias에스윕전극", {"solve.0.bias": {"gate": "1 V"}}, [("solve.0.bias.gate", "스윕 전극")]),
+    ("R2D-23-bias없는전극", {"solve.0.bias": {"nothing": "1 V"}}, [("solve.0.bias.nothing", "없는 전극")]),
+    ("R2D-24-segments와to", {"solve.0.sweep.to": "2.5 V", "solve.0.sweep.step": "10 mV"}, [("solve.0.sweep", "segments와 to·step을 함께 쓸 수 없다")]),
+    ("R2D-25-segments방향", {"solve.0.sweep.segments.1.to": "0.5 V"}, [("solve.0.sweep.segments.1.to", "같은 방향")]),
+    ("R2D-26-segments정수", {"solve.0.sweep.segments.1.step": "7 mV"}, [("solve.0.sweep.segments.1.step", "정수가 아니다")]),
+    ("R2D-27-dimension3", {"dimension": 3}, [("dimension", "아직 지원하지 않음")]),
+    (
+        "R2D-28-요소모델없이vsat",
+        {"physics.models": [*B2["physics"]["models"], "velocity_saturation.philips"]},
+        [("physics.models.4", "필요하다")],
+    ),
+    ("R2D-29-air예약", {"regions.1.name": "air", "doping": B2["doping"] + [{**OX_TOP, "region": "air"}]}, [("regions.1.name", "예약")]),
+    ("R2D-30-body소자밖", {"contacts.3.y": "1.5 um"}, [("contacts.3", "어느 영역 경계에도 없다")]),
+    ("R2D-31-continuity없음", {"physics.models": ["poisson"]}, [("physics.models", "continuity가 필요")]),
+    ("R2D-32-L0", {"doping.1.x": ["0 um", "2.5 um"]}, [("device", "채널 길이 L이 0 이하")]),
+    (
+        "R2D-33-전극노드공유",
+        {"contacts.3": {"name": "body", "type": "ohmic", "x": ["0 um", "0.4 um"], "y": "0 um"}},
+        [("contacts.3", "전극 'source'와 메쉬 노드를 공유")],
+    ),
+    (
+        "R2D-34-body산화막옆면",
+        {"contacts.3": {"name": "body", "type": "oxide", "x": "0.4 um", "y": ["-9 nm", "-2 nm"]}},
+        [("device.body", "ohmic 전극")],
+    ),
+    ("R2D-35-device가diode", {"device": {"kind": "diode"}}, [("device.kind", "dimension 2는 device.kind: mosfet")]),
+    ("R2D-36-solve없음", {"solve": DEL}, [("solve", "2D는 스윕이 하나 이상 필요")]),
+    ("R2D-37-solve빈목록", {"solve": []}, [("solve", "2D는 스윕이 하나 이상 필요")]),
+    (
+        "R2D-38-게이트산화막옆면",
+        {"contacts.0": {"name": "gate", "type": "oxide", "x": "0.4 um", "y": ["-9 nm", "-2 nm"]}},
+        [("device.gate", "채널을 덮는 산화막 윗면")],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "edits, expected",
+    [pytest.param(e, x, id=i) for i, e, x in REJECTIONS_2D],
+)
+def test_거부_2D_사례(edits, expected):
+    issues = issues_of(apply_edits(B2, edits))
+    for loc, fragment in expected:
+        assert any(i.loc == loc and fragment in i.message for i in issues), (loc, fragment, issues)
+    for issue in issues:
+        assert re.search("[가-힣]", issue.message), issue
+
+
+def test_3D는_아직_지원하지_않음_한_줄만():
+    issues = issues_of(apply_edits(B2, {"dimension": 3}))
+    assert [(i.loc, "3D는 아직 지원하지 않음" in i.message) for i in issues] == [("dimension", True)]
+
+
+def test_2D_기준소자는_통과하고_기하가_정의_그대로다():
+    from opentcad.structure import axis_nodes, interfaces, mosfet_geometry
+    from opentcad.structure.geometry import contact_region
+
+    s = load_structure(EXAMPLE_2D)
+    assert (s.name, s.dimension, s.device.kind, s.device.channel) == ("mosfet-2d", 2, "mosfet", "n")
+    assert (s.device.gate, s.device.source, s.device.drain, s.device.body) == ("gate", "source", "drain", "body")
+    g = mosfet_geometry(s)
+    assert g.L == pytest.approx(2e-4, rel=1e-12)
+    assert g.t_ox == pytest.approx(1e-6, rel=1e-12)
+    assert g.x_j == pytest.approx(1e-5, rel=1e-12)
+    assert (g.W, g.n_a, g.n_d) == (1.0, 1e17, 1e20)
+    assert (g.gate_region, g.semiconductor_region) == ("ox", "si")
+    assert interfaces(s) == [("si_ox", "si", "ox")]
+    assert {c.name: contact_region(s, c) for c in s.contacts} == {"gate": "ox", "source": "si", "drain": "si", "body": "si"}
+    assert len(axis_nodes(s)["x"]) == 181
+
+
+def test_스윕_구간_목록():
+    s = load_structure(EXAMPLE_2D)
+    sweep = s.solve[0].sweep
+    assert sweep.segment_list() == [(0.6, 0.01), (0.9, 0.005), (2.5, 0.01)]
+    assert s.solve[0].bias == {"drain": 0.05}
+    assert load_structure(EXAMPLE).solve[0].sweep.segment_list() == [(0.8, 0.05)]
+
+
+def test_2D_도핑():
+    from opentcad.structure import axis_nodes
+
+    s = load_structure(EXAMPLE_2D)
+    nodes = axis_nodes(s)
+
+    def at(x_um: float, y_um: float) -> tuple[float, float]:
+        x = nodes["x"][np.argmin(np.abs(nodes["x"] - x_um * UM))]
+        y = nodes["y"][np.argmin(np.abs(nodes["y"] - y_um * UM))]
+        d, a = net_doping(s, "si", np.array([x]), np.array([y]))
+        return float(d[0]), float(a[0])
+
+    assert at(0.5, 0.05) == (0.0, 1e17)  # 반열린 끝: 소스 n+ 상자 밖
+    assert at(2.5, 0.05) == (1e20, 1e17)  # 드레인 n+ 상자 시작
+    assert at(0.25, 0.1) == (0.0, 1e17)  # 깊이 끝(0.1 um)은 n+ 상자 밖
+    assert at(3.0, 1.0) == (0.0, 1e17)  # 소자 끝점은 닫힌 끝
+    assert at(0.45, 0.05) == (1e20, 1e17)
+
+
+def kla2d_edits(*extra: dict) -> dict:
+    return {"physics.models": ["poisson", "continuity", "srh", "mobility.klaassen"], "doping": B2["doping"] + list(extra)}
+
+
+def test_klaassen_2D_덮음_거부와_통과():
+    issues = issues_of(apply_edits(B2, kla2d_edits()))
+    assert any(i.loc == "physics.models.3" and "donor 도핑이 없는 구간 x [" in i.message for i in issues), issues
+    assert not any("acceptor 도핑이 없는" in i.message for i in issues)
+    # 소스·드레인 n+ 상자 둘 말고 후보가 되지 않게(전극 y = 0을 포함하지 않게) 나머지를 약한 donor 상자 둘로 덮는다.
+    deep = {"region": "si", "species": "donor", "profile": "uniform", "conc": 1e5, "x": ["0 um", "3 um"], "y": ["0.1 um", "1 um"]}
+    channel = {"region": "si", "species": "donor", "profile": "uniform", "conc": 1e5, "x": ["0.5 um", "2.5 um"], "y": ["0 um", "0.1 um"]}
+    assert validate_structure(apply_edits(B2, kla2d_edits(deep, channel)), "t.yaml").physics.models[-1] == "mobility.klaassen"

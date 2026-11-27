@@ -19,6 +19,7 @@ from opentcad.engine import EngineError
 from opentcad.verify import Card
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
+EXAMPLE_2D = Path(__file__).resolve().parent.parent / "examples" / "mosfet2d.yaml"
 
 
 def sim(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -60,6 +61,45 @@ def test_check_does_not_import_devsim(tmp_path):
                             stdin=subprocess.DEVNULL)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == "False 0"
+
+
+def test_check_mosfet2d_summary(tmp_path):
+    result = sim(["check", str(EXAMPLE_2D)], tmp_path)
+    assert result.returncode == 0, result.stderr
+    for word in ("mosfet-2d", "2D", "L = 2 um", "t_ox = 10 nm", "W = 1 cm", "노드 181개", "282점", "si_ox", "고정 drain 0.05 V"):
+        assert word in result.stdout, (word, result.stdout)
+    assert not (tmp_path / "runs").exists()
+
+
+def test_check_mosfet2d_does_not_import_devsim(tmp_path):
+    code = "import sys; from opentcad import cli; code = cli.main(['check', sys.argv[1]]); print('devsim' in sys.modules, code)"
+    result = subprocess.run([sys.executable, "-c", code, str(EXAMPLE_2D)], cwd=tmp_path, capture_output=True,
+                            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=False,
+                            stdin=subprocess.DEVNULL)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "False 0"
+
+
+# 1D에서 거부하는 2D 문법(고정 바이어스·구간 스윙·oxide 전극): 실행 전에 종료 1로 막는다.
+@pytest.mark.parametrize(
+    ("old", "new", "line"),
+    [
+        ("sweep: {contact: anode, from: 0 V, to: 0.8 V, step: 0.05 V}",
+         "bias: {cathode: 0.05 V}\n    sweep: {contact: anode, from: 0 V, to: 0.8 V, step: 0.05 V}",
+         "solve.0.bias: 1D에서는 bias"),
+        ("sweep: {contact: anode, from: 0 V, to: 0.8 V, step: 0.05 V}",
+         "sweep: {contact: anode, from: 0 V, segments: [{to: 0.4 V, step: 0.05 V}, {to: 0.8 V, step: 0.1 V}]}",
+         "solve.0.sweep.segments: 1D에서는 segments"),
+        ("{name: anode,   type: ohmic, x: 0 um}", "{name: anode,   type: oxide, x: 0 um}",
+         "contacts.0.type: 1D 전극은 ohmic"),
+    ],
+    ids=["bias", "segments", "oxide-전극"],
+)
+def test_check_rejects_2d_syntax_in_1d(tmp_path, old, new, line):
+    result = sim(["check", str(write_variant(tmp_path, old, new))], tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert any(line in row for row in result.stderr.splitlines()), result.stderr
+    assert result.stdout == ""
 
 
 # (b) 잘못된 구조 -------------------------------------------------------------------------
