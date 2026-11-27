@@ -1,0 +1,322 @@
+"""파라미터 추출 순수 함수 시험(합성 곡선, devsim 없음).
+
+정의는 docs/testing.md §0.8, 결정은 계획 D-11·D-15·D-16이다.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from opentcad.results.extraction import (
+    ExtractionError,
+    critical_current,
+    dibl,
+    fixed_bias_rows,
+    gm_mobility,
+    leakage_current,
+    linear_gate_sweep,
+    mobility_point,
+    nearest_index,
+    on_off,
+    subthreshold_swing,
+    threshold_voltage,
+    vth_max_gm,
+)
+
+S_MV = 80.0  # 합성 곡선의 SS [mV/dec]
+LENGTH = 2.0e-4  # cm
+I_CRIT = critical_current(LENGTH)
+VTH = 0.6013  # 해석 교차점. 5 mV 격자의 어느 점과도 겹치지 않게 잡는다.
+
+
+def exp_curve(vg: np.ndarray, vth: float = VTH, s_mv: float = S_MV) -> np.ndarray:
+    """I = I_crit · 10^{(V − V_th)/S}."""
+    return I_CRIT * 10.0 ** ((vg - vth) / (s_mv * 1e-3))
+
+
+@pytest.fixture
+def vg() -> np.ndarray:
+    return np.linspace(0.0, 1.0, 201)  # 5 mV 간격
+
+
+def test_critical_current():
+    assert critical_current(2.0e-4) == pytest.approx(5.0e-4, rel=1e-15)
+    assert critical_current(2.0e-4, 0.5e-4) == pytest.approx(1.0e-7 * 0.5e-4 / 2.0e-4, rel=1e-15)
+
+
+def test_threshold_voltage_exact_crossing(vg):
+    vth, pair = threshold_voltage(vg, exp_curve(vg), I_CRIT)
+    assert vth == pytest.approx(VTH, abs=1e-12)
+    assert pair == (120, 121)  # vg[121] = 0.605가 처음 I_crit 이상
+
+
+def test_threshold_voltage_skips_nonpositive_before_crossing(vg):
+    i = exp_curve(vg)
+    i[:3] = [-2e-14, -1e-14, 0.0]
+    vth, pair = threshold_voltage(vg, i, I_CRIT)
+    assert vth == pytest.approx(VTH, abs=1e-12)
+    assert pair == (120, 121)
+
+
+def test_threshold_voltage_no_crossing(vg):
+    v = vg[vg < 0.5]
+    with pytest.raises(ExtractionError, match="교차"):
+        threshold_voltage(v, exp_curve(v), I_CRIT)
+
+
+def test_threshold_voltage_nonmonotonic_before_crossing(vg):
+    i = exp_curve(vg)
+    i[10] = i[9] * 0.5
+    with pytest.raises(ExtractionError, match="단조"):
+        threshold_voltage(vg, i, I_CRIT)
+
+
+def test_threshold_voltage_first_point_already_above(vg):
+    i = exp_curve(vg) * 1e9
+    with pytest.raises(ExtractionError, match="앞 점"):
+        threshold_voltage(vg, i, I_CRIT)
+
+
+def test_subthreshold_swing_uses_all_window_points(vg):
+    ss, used = subthreshold_swing(vg, exp_curve(vg), I_CRIT)
+    assert ss == pytest.approx(S_MV, abs=1e-9)
+    # 구간 [1e-3, 1e-1] I_crit는 V_g로 [V_th − 3 S, V_th − S]다(해석식, 함수 논리와 따로 셈).
+    lo, hi = VTH - 3 * S_MV * 1e-3, VTH - 1 * S_MV * 1e-3
+    expected = tuple(int(k) for k in np.flatnonzero((vg > lo) & (vg < hi)))
+    assert len(expected) == 32
+    assert used == expected
+
+
+def test_subthreshold_swing_drops_nonpositive_points(vg):
+    i = exp_curve(vg)
+    i[:3] = [-2e-14, -1e-14, 0.0]
+    ss, used = subthreshold_swing(vg, i, I_CRIT)
+    assert ss == pytest.approx(S_MV, abs=1e-9)
+    assert min(used) > 2
+
+
+def test_subthreshold_swing_too_few_points(vg):
+    v = vg[::10]  # 50 mV 간격: 구간 안 점 3개
+    with pytest.raises(ExtractionError, match="촘촘히"):
+        subthreshold_swing(v, exp_curve(v), I_CRIT)
+
+
+def test_subthreshold_swing_floor_too_high(vg):
+    # 1e-3 I_crit = 5e-7 < 1000 × 1e-9
+    with pytest.raises(ExtractionError, match="I_floor"):
+        subthreshold_swing(vg, exp_curve(vg), I_CRIT, i_floor=1e-9)
+    ss, _ = subthreshold_swing(vg, exp_curve(vg), I_CRIT, i_floor=1e-12)
+    assert ss == pytest.approx(S_MV, abs=1e-9)
+
+
+def test_subthreshold_swing_leakage_too_high(vg):
+    leak = 1e-9
+    i = exp_curve(vg) + leak
+    i_leak = leakage_current(np.full(vg.size, leak))
+    assert i_leak == pytest.approx(leak, rel=1e-15)
+    with pytest.raises(ExtractionError, match="I_leak"):
+        subthreshold_swing(vg, i, I_CRIT, i_floor=0.0, i_leak=i_leak)
+
+
+def test_leakage_current_is_min_abs():
+    assert leakage_current(np.array([3e-9, -1e-14, 5e-3])) == pytest.approx(1e-14, rel=1e-15)
+
+
+def test_nearest_index_tie_picks_smaller():
+    v = np.array([0.0, 1.0, 2.0])
+    assert nearest_index(v, 0.5) == 0
+    assert nearest_index(v, 1.5) == 1
+    assert nearest_index(v, 1.9) == 2
+
+
+def test_gm_mobility_linear_curve():
+    mu, c_ox, v_d, width, length = 400.0, 3.4515e-7, 0.05, 1.0, 2.0e-4
+    vt = 0.95
+    v = np.round(np.arange(0.0, 2.5 + 1e-9, 0.01), 10)
+    i = mu * c_ox * np.clip(v - vt, 0.0, None) * v_d * width / length
+    out = gm_mobility(v, i, vt, length=length, width=width, c_ox=c_ox, v_d=v_d)
+    assert out["mu_ext"] == pytest.approx(mu, rel=1e-9)
+    k = int(np.argmin(np.abs(v - (vt + 1.0))))
+    assert out["point"] == k
+    assert out["points"] == (k - 1, k + 1)
+    assert out["vg"] == pytest.approx(v[k], abs=1e-12)
+    assert out["gm"] == pytest.approx(mu * c_ox * v_d * width / length, rel=1e-9)
+
+
+def test_gm_mobility_endpoint_is_error():
+    v = np.round(np.arange(0.0, 2.0 + 1e-9, 0.01), 10)  # 끝점이 V_th + 1.0 = 2.0
+    i = np.clip(v - 1.0, 0.0, None) * 1e-5
+    with pytest.raises(ExtractionError, match="끝 점"):
+        gm_mobility(v, i, 1.0, length=2e-4, width=1.0, c_ox=3.4515e-7, v_d=0.05)
+    v0 = np.round(np.arange(0.0, 2.5 + 1e-9, 0.01), 10)
+    i0 = np.clip(v0 - 1.0, 0.0, None) * 1e-5
+    with pytest.raises(ExtractionError, match="처음"):
+        gm_mobility(v0, i0, -1.0, length=2e-4, width=1.0, c_ox=3.4515e-7, v_d=0.05)
+
+
+def test_vth_max_gm_linear_curve_is_independent_of_m():
+    v = np.linspace(0.0, 2.0, 21)
+    vt, v_d = 0.7, 0.05
+    i = 1e-4 * (v - vt)
+    out, rows = vth_max_gm(v, i, v_d)
+    assert out == pytest.approx(vt - v_d / 2, abs=1e-9)
+    assert rows[1] - rows[0] == 1 and rows[2] - rows[1] == 1
+
+
+def test_vth_max_gm_peak_row_and_value():
+    v = np.linspace(0.0, 1.0, 11)
+    v_d = 0.05
+    i = -((v - 2.0) ** 2)  # g_m = 4 − 2V: 안쪽 점 가운데 첫 안쪽 행이 최대
+    out, rows = vth_max_gm(v, i, v_d)
+    assert rows == (0, 1, 2)
+    assert out == pytest.approx(v[1] / 2 + 1.0 - v_d / 2, abs=1e-12)
+
+
+def test_vth_max_gm_rising_gm_peaks_at_second_to_last_row():
+    v = np.linspace(0.0, 1.0, 11)
+    i = (v - 0.2) ** 2
+    _, rows = vth_max_gm(v, i, 0.05)
+    assert rows == (8, 9, 10)  # 안쪽 점은 1..9, g_m = 2(V − 0.2) 최대는 9
+
+
+def test_vth_max_gm_needs_inner_point_and_positive_gm():
+    with pytest.raises(ExtractionError, match="안쪽"):
+        vth_max_gm(np.array([0.0, 1.0]), np.array([0.0, 1.0]), 0.05)
+    v = np.linspace(0.0, 1.0, 5)
+    with pytest.raises(ExtractionError, match="g_m"):
+        vth_max_gm(v, -v, 0.05)
+
+
+def test_dibl_value():
+    assert dibl(0.95, 0.90, 1.5, 0.05) == pytest.approx(34.48, abs=5e-3)
+    assert dibl(0.95, 0.90, 1.5, 0.05) == pytest.approx(0.05 / 1.45 * 1000.0, rel=1e-12)
+
+
+def test_on_off_regular():
+    out = on_off(1e-4, 1e-9, 1e-14)
+    assert out == {
+        "ion": 1e-4,
+        "ioff": 1e-9,
+        "ioff_below_floor": False,
+        "ratio": pytest.approx(1e5, rel=1e-12),
+        "ratio_is_lower_bound": False,
+    }
+
+
+def test_on_off_below_floor_is_lower_bound():
+    out = on_off(1e-4, 3e-14, 1e-13)  # 3e-14 < 1000 × 1e-13
+    assert out["ioff"] == pytest.approx(1e-10, rel=1e-12)
+    assert out["ioff_below_floor"] is True
+    assert out["ratio"] == pytest.approx(1e-4 / 1e-10, rel=1e-12)
+    assert out["ratio_is_lower_bound"] is True
+
+
+def test_on_off_zero_ioff_without_floor_is_error():
+    with pytest.raises(ExtractionError, match="Ioff"):
+        on_off(1e-4, 0.0, 0.0)
+
+
+def test_fixed_bias_rows():
+    cols = {
+        "point": np.arange(5),
+        "V_gate": np.array([0.0, 0.0, 0.5, 1.0, 1.5]),
+        "V_drain": np.array([0.0, 0.05, 0.05, 0.05 + 5e-10, 0.06]),
+        "V_source": np.zeros(5),
+        "V_body": np.zeros(5),
+    }
+    assert fixed_bias_rows(cols, {}).tolist() == [True] * 5
+    assert fixed_bias_rows(cols, {"drain": 0.05}).tolist() == [False, True, True, True, False]
+    assert fixed_bias_rows(cols, {"drain": 0.05, "body": 0.0}).tolist() == [False, True, True, True, False]
+    assert fixed_bias_rows(cols, {"drain": 0.05, "body": -0.1}).tolist() == [False] * 5
+    assert fixed_bias_rows(cols, {"drain": 0.05, "gate": 0.5}).tolist() == [False, False, True, False, False]
+
+
+def test_mobility_point_before_crossing_is_none(vg):
+    grid = list(vg)
+    part = vg < 0.5
+    assert mobility_point(grid, vg[part], exp_curve(vg)[part], I_CRIT) is None
+
+
+def test_mobility_point_after_crossing(vg):
+    grid = list(vg)
+    part = vg <= 0.62  # 교차(0.605) 뒤
+    k = mobility_point(grid, vg[part], exp_curve(vg)[part], I_CRIT)
+    # V_th + 1.0 = 1.6013은 격자(≤ 1.0) 밖이라 가장 가까운 점은 마지막 점이다.
+    assert k == 200
+    wide = np.linspace(0.0, 3.0, 601)  # 5 mV
+    part = wide <= 0.62
+    k = mobility_point(list(wide), wide[part], exp_curve(wide)[part], I_CRIT)
+    assert k == int(np.argmin(np.abs(wide - (VTH + 1.0))))
+    assert wide[k] == pytest.approx(1.600, abs=1e-12)
+
+
+def test_mobility_point_nonmonotonic_before_crossing_is_none(vg):
+    i = exp_curve(vg)
+    i[10] = i[9] * 0.5
+    part = vg <= 0.62
+    assert mobility_point(list(vg), vg[part], i[part], I_CRIT) is None
+
+
+def test_mobility_point_empty_is_none(vg):
+    assert mobility_point(list(vg), np.array([]), np.array([]), I_CRIT) is None
+
+
+# ---- linear_gate_sweep(D-15): run.json meta의 device·sweeps만 본다 ----
+
+
+def _device(kind: str = "mosfet") -> dict:
+    return {"kind": kind, "roles": {"gate": "gate", "source": "source", "drain": "drain", "body": "body"}}
+
+
+def _sw(name: str, contact: str = "gate", frm: float = 0.0, to: float = 2.5, bias=None) -> dict:
+    return {"name": name, "contact": contact, "from": frm, "to": to, "step": 0.01, "bias": bias}
+
+
+def test_linear_gate_sweep_reference_meta():
+    meta = {"device": _device(), "sweeps": [_sw("idvg", bias={"drain": 0.05})]}
+    assert linear_gate_sweep(meta) == "idvg"
+
+
+def test_linear_gate_sweep_without_device_is_none():
+    assert linear_gate_sweep({"sweeps": [_sw("idvg", bias={"drain": 0.05})]}) is None
+    assert linear_gate_sweep({"device": _device("diode"), "sweeps": [_sw("idvg", bias={"drain": 0.05})]}) is None
+    assert linear_gate_sweep({"device": _device()}) is None
+
+
+def test_linear_gate_sweep_rejects_wrong_drain_voltage():
+    meta = {"device": _device(), "sweeps": [_sw("idvg", bias={"drain": 0.5})]}
+    assert linear_gate_sweep(meta) is None
+    assert linear_gate_sweep({"device": _device(), "sweeps": [_sw("idvg", bias=None)]}) is None
+
+
+def test_linear_gate_sweep_rejects_non_gate_sweep():
+    meta = {"device": _device(), "sweeps": [_sw("idvd", contact="drain", bias={"gate": 1.0})]}
+    assert linear_gate_sweep(meta) is None
+
+
+def test_linear_gate_sweep_source_and_body_must_be_zero():
+    only = lambda bias: {"device": _device(), "sweeps": [_sw("idvg", bias=bias)]}  # noqa: E731
+    assert linear_gate_sweep(only({"drain": 0.05, "source": 0.05})) is None
+    assert linear_gate_sweep(only({"drain": 0.05, "body": -0.1})) is None
+    assert linear_gate_sweep(only({"drain": 0.05, "body": 0.0})) == "idvg"
+    assert linear_gate_sweep(only({"drain": 0.05, "source": 5e-10})) == "idvg"
+
+
+def test_linear_gate_sweep_skips_other_drain_sweeps():
+    meta = {
+        "device": _device(),
+        "sweeps": [_sw("idvg_hi", bias={"drain": 0.1}), _sw("idvg_lin", bias={"drain": 0.05})],
+    }
+    assert linear_gate_sweep(meta) == "idvg_lin"
+    assert linear_gate_sweep({"device": _device(), "sweeps": meta["sweeps"][:1]}) is None
+
+
+def test_linear_gate_sweep_skips_reverse_sweep():
+    bias = {"drain": 0.05}
+    meta = {
+        "device": _device(),
+        "sweeps": [_sw("rev", frm=0.0, to=-1.0, bias=bias), _sw("idvg", frm=0.0, to=2.5, bias=bias)],
+    }
+    assert linear_gate_sweep(meta) == "idvg"
+    assert linear_gate_sweep({"device": _device(), "sweeps": meta["sweeps"][:1]}) is None
