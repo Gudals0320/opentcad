@@ -286,6 +286,37 @@ class RunWriter:
         if set(bias) != set(self._contacts) or set(currents) != set(self._contacts):
             raise ValueError(f"bias·currents의 전극이 {self._contacts}와 같아야 한다")
 
+        staged, seen = self._stage_fields(fields)
+        if staged:
+            self._save_fields(sweep, point, bias, staged, seen)
+
+        row = [point] + [bias[c] for c in self._contacts]
+        for c in self._contacts:
+            row += list(currents[c])
+        with self._iv_path(sweep).open("a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow([format_value(v) for v in row])
+        self._points[sweep].add(point)
+        self._sweeps[sweep]["n_converged"] = len(self._points[sweep])
+
+    def add_fields(
+        self, sweep: str, point: int, bias: dict[str, float], fields: dict[str, dict[str, np.ndarray]]
+    ) -> None:
+        """이미 쓴 점 하나에 필드 npz를 덧붙인다(점을 쓴 뒤에야 그 점이 필드 점으로 정해질 때). 형식은 add_point와 같다."""
+        if sweep not in self._sweeps:
+            raise ValueError(f"선언하지 않은 스윕: {sweep}")
+        if point not in self._points[sweep]:
+            raise ValueError(f"스윕 {sweep}의 점 {point}을 아직 쓰지 않았다")
+        if point in self._sweeps[sweep]["field_points"]:
+            raise ValueError(f"스윕 {sweep}의 점 {point}의 필드가 이미 쓰였다")
+        staged, seen = self._stage_fields(fields)
+        if not staged:
+            raise ValueError("쓸 필드가 없다")
+        self._save_fields(sweep, point, bias, staged, seen)
+
+    def _stage_fields(
+        self, fields: dict[str, dict[str, np.ndarray]]
+    ) -> tuple[dict[str, np.ndarray], dict[str, set[str]]]:
+        """필드를 검사하고 npz에 넣을 배열 {키: 배열}과 본 양 이름을 돌려준다(아무것도 쓰지 않는다)."""
         staged: dict[str, np.ndarray] = {}
         seen = {"node": set(), "edge": set()}
         for rname, quantities in fields.items():
@@ -304,26 +335,24 @@ class RunWriter:
                     raise ValueError(f"{rname}/{qname}의 모양 {arr.shape}이 ({length},)와 다르다")
                 staged[f"region/{rname}/{qname}"] = arr
                 seen[kind].add(qname)
+        return staged, seen
 
-        if staged:
-            fdir = self.path / self._sweeps[sweep]["fields_dir"]
-            fdir.mkdir(parents=True, exist_ok=True)
-            meta = json.dumps({"sweep": sweep, "point": point, "bias": bias},
-                              ensure_ascii=False, allow_nan=False, default=_json_default)
-            np.savez(fdir / f"{point:04d}.npz", meta=np.array(meta), **staged)
-            for kind in seen:
-                self._fields_seen[kind] |= seen[kind]
-
-        row = [point] + [bias[c] for c in self._contacts]
-        for c in self._contacts:
-            row += list(currents[c])
-        with self._iv_path(sweep).open("a", encoding="utf-8", newline="") as fh:
-            csv.writer(fh).writerow([format_value(v) for v in row])
-        self._points[sweep].add(point)
-        self._sweeps[sweep]["n_converged"] = len(self._points[sweep])
-        if staged:
-            self._sweeps[sweep]["field_points"] = sorted(
-                {*self._sweeps[sweep]["field_points"], point})
+    def _save_fields(
+        self,
+        sweep: str,
+        point: int,
+        bias: dict[str, float],
+        staged: dict[str, np.ndarray],
+        seen: dict[str, set[str]],
+    ) -> None:
+        fdir = self.path / self._sweeps[sweep]["fields_dir"]
+        fdir.mkdir(parents=True, exist_ok=True)
+        meta = json.dumps({"sweep": sweep, "point": point, "bias": bias},
+                          ensure_ascii=False, allow_nan=False, default=_json_default)
+        np.savez(fdir / f"{point:04d}.npz", meta=np.array(meta), **staged)
+        for kind in seen:
+            self._fields_seen[kind] |= seen[kind]
+        self._sweeps[sweep]["field_points"] = sorted({*self._sweeps[sweep]["field_points"], point})
 
     def finish_sweep(self, name: str, status: str, failure: dict | None = None) -> None:
         if name not in self._sweeps:

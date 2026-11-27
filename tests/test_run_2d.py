@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from opentcad.results import extraction, load_run
-from opentcad.run import run_structure
+from opentcad.run import run_structure, runner
 from opentcad.run.device import build_device, structure_spec
 from opentcad.structure import axis_nodes, load_structure, validate_structure
 
@@ -193,6 +193,33 @@ def test_kstar_one_point_before_crossing_is_stored(tmp_path):
     assert run.meta["sweeps"][0]["field_points"] == [0, 2, 3]
     assert sorted(p.name for p in (out / "fields" / "idvg").iterdir()) == ["0000.npz", "0002.npz", "0003.npz"]
     assert run.meta["diagnostics"] is None
+
+
+def test_gate_solve_exception_keeps_converged_fixed_bias_point(tmp_path, monkeypatch):
+    """첫 게이트 solve가 예외를 던져도 이미 수렴한 고정 바이어스 점 1의 I-V 행은 남는다(D-9, D-10)."""
+    original = runner.ramp
+
+    def gate_error(solve_at, start, targets, **kw):
+        if kw["first_point"] == 2:
+
+            def fail(_value):
+                raise RuntimeError("QA: gate solve after converged drain")
+
+            solve_at = fail
+        return original(solve_at, start, targets, **kw)
+
+    monkeypatch.setattr(runner, "ramp", gate_error)
+    out = tmp_path / "gate-error"
+    with pytest.raises(RuntimeError, match="QA: gate solve after converged drain"):
+        run_structure(load_structure(TINY), out, source_text=TINY.read_text(encoding="utf-8"))
+    run = load_run(out)
+    assert run.meta["status"] == "failed"
+    assert run.meta["sweeps"][0]["status"] == "failed"
+    assert run.meta["sweeps"][0]["n_converged"] == 2
+    assert run.sweeps["idvg"].columns["point"].tolist() == [0, 1]
+    assert run.meta["sweeps"][0]["field_points"] == [0]
+    drain = [r for r in read_log(out) if r["contact"] == "drain" and r["point"] == "1" and r["region"] == ""]
+    assert [r["converged"] for r in drain] == ["true"]
 
 
 # 빈 전극 검사(D-7) ------------------------------------------------------------

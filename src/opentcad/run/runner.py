@@ -287,41 +287,44 @@ class _Run:
             biases[sweep.contact] = value
             fields.push(point, value, biases, extract.currents(self.ds, self.info))
 
-        for contact in self.info.contacts:
-            set_bias(self.ds, self.info.device, contact, 0.0)
-        extract.restore_solution(self.ds, self.info, self.state)
-        outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
-        self._record(entry.name, 0, sweep.contact, points[0], 0.0, outcome)
-        if not outcome.converged:
-            self._rebuild()
-            if self.state is None:
-                self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
-                return False
-        store(0, points[0], fixed=False)
+        try:
+            for contact in self.info.contacts:
+                set_bias(self.ds, self.info.device, contact, 0.0)
+            extract.restore_solution(self.ds, self.info, self.state)
+            outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
+            self._record(entry.name, 0, sweep.contact, points[0], 0.0, outcome)
+            if not outcome.converged:
+                self._rebuild()
+                if self.state is None:
+                    self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
+                    return False
+            store(0, points[0], fixed=False)
 
-        result = self._ramp_bias(entry.name, bias)
-        if result is None:
-            if bias:
-                store(1, points[0], fixed=True)
+            result = self._ramp_bias(entry.name, bias)
+            if result is None:
+                if bias:
+                    store(1, points[0], fixed=True)
 
-            def solve_at(value: float) -> SolveOutcome:
-                set_bias(self.ds, self.info.device, sweep.contact, value)
-                return self._solve(self.solver.max_iterations)
+                def solve_at(value: float) -> SolveOutcome:
+                    set_bias(self.ds, self.info.device, sweep.contact, value)
+                    return self._solve(self.solver.max_iterations)
 
-            def log(point: int | None, bias: float, step: float, outcome: SolveOutcome) -> None:
-                self._record(entry.name, point, sweep.contact, bias, step, outcome)
+                def log(point: int | None, bias: float, step: float, outcome: SolveOutcome) -> None:
+                    self._record(entry.name, point, sweep.contact, bias, step, outcome)
 
-            result = ramp(
-                solve_at,
-                points[0],
-                points[1:],
-                min_step=self.solver.min_step,
-                max_retries=self.solver.max_retries,
-                first_point=offset + 1,
-                log=log,
-                on_point=lambda point, value: store(point, value, fixed=True),
-            )
-        fields.finish()
+                result = ramp(
+                    solve_at,
+                    points[0],
+                    points[1:],
+                    min_step=self.solver.min_step,
+                    max_retries=self.solver.max_retries,
+                    first_point=offset + 1,
+                    log=log,
+                    on_point=lambda point, value: store(point, value, fixed=True),
+                )
+            fields.finish()
+        finally:
+            fields.drop()  # 예외로 빠져나와도 쥐고 있던 필드 배열을 놓는다(이미 수렴한 점의 I-V 행은 이미 썼다)
         if result.status == "failed":
             self._fail_sweep(entry.name, result.failure)
         else:
@@ -397,8 +400,9 @@ class _FieldPoints:
     ``diagnostics.field_point``에 까닭을 남긴다.
 
     첫 I_crit 교차 점 c에서 k*가 정해질 때 k*는 c이거나 직전 점 c-1이다(V_th가 [V_(c-1), V_c]에 있어 V_th + 1 V에서
-    더 가까운 점은 c-1 이상이다). 그래서 k*가 정해지기 전의 점은 기록을 한 점 늦춰 필드 배열을 쥐고 있다가
-    다음 점에서 k*가 정해지면 그 점의 필드만 함께 쓴다(2D 필드 한 벌, 이후 바로 놓는다). 점 번호 순서는 유지된다.
+    더 가까운 점은 c-1 이상이다). 그래서 k*가 정해지기 전의 점은 I-V 행과 solver_log를 곧바로 쓰되(필드 없이)
+    그 점의 필드 배열만 한 점 늦게까지 쥐고 있다가, 다음 점에서 k*가 그 점이면 ``add_fields``로 필드 npz를
+    덧붙이고 아니면 버린다(2D 필드 한 벌만 쥔다). 어떤 끝(정상·실패·예외)이든 쥔 배열은 ``drop``으로 놓는다.
     """
 
     def __init__(self, run: _Run, sweep: str, points: list[float], offset: int) -> None:
@@ -415,29 +419,35 @@ class _FieldPoints:
         self.i_d: list[float] = []
         self.k: int | None = None
         self.stored: set[int] = set()
-        self.pending: tuple[int, dict, dict, dict] | None = None  # (점, 바이어스, 전류, 필드): 기록을 한 점 늦춘 점
+        self.held: tuple[int, dict, dict] | None = None  # (점, 바이어스, 필드): 필드만 한 점 늦게까지 쥔 이미 쓴 점
 
     def push(
         self, point: int, value: float, biases: dict[str, float], currents: dict[str, tuple[float, float, float]]
     ) -> None:
-        """수렴한 점 하나를 관찰하고 점 번호 순서로 기록한다(필드는 선택한 점만)."""
+        """수렴한 점 하나를 관찰하고 I-V 행을 곧바로 쓴다(필드는 선택한 점만)."""
         self._observe(point, value, currents)
-        self.flush()
+        self._release_held()
         run = self.run
         if self.every or point in (0, self.last, self.k):
             self._write(point, biases, currents, extract.fields(run.ds, run.info))
-        elif self.watch and self.k is None:
-            self.pending = (point, biases, currents, extract.fields(run.ds, run.info))
         else:
             self._write(point, biases, currents, {})
+            if self.watch and self.k is None:
+                self.held = (point, biases, extract.fields(run.ds, run.info))
 
-    def flush(self) -> None:
-        """쥐고 있던 점을 쓴다. k*가 그 점이면 필드도 쓰고, 아니면 필드 배열을 버린다."""
-        if self.pending is None:
+    def _release_held(self) -> None:
+        """쥐고 있던 점의 필드를 놓는다. k*가 그 점이면 필드 npz를 덧붙여 쓴다."""
+        if self.held is None:
             return
-        point, biases, currents, values = self.pending
-        self.pending = None
-        self._write(point, biases, currents, values if point == self.k else {})
+        point, biases, values = self.held
+        self.held = None
+        if point == self.k:
+            self.run.writer.add_fields(self.sweep, point, biases, values)
+            self.stored.add(point)
+
+    def drop(self) -> None:
+        """쥐고 있는 필드 배열을 쓰지 않고 놓는다."""
+        self.held = None
 
     def _write(self, point: int, biases: dict, currents: dict, values: dict) -> None:
         self.run.writer.add_point(self.sweep, point, biases, currents, values)
@@ -455,8 +465,7 @@ class _FieldPoints:
                 self.k = k + self.offset
 
     def finish(self) -> None:
-        """스윕이 끝나면(멈춰도) 쥐고 있던 점을 쓰고, k*의 필드가 없으면 까닭을 남긴다."""
-        self.flush()
+        """스윕이 끝나면(멈춰도) k*의 필드가 없을 때 까닭을 남긴다."""
         if not self.watch:
             return
         if self.k is None:
