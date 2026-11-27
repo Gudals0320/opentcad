@@ -20,6 +20,7 @@ from opentcad.physics.contacts import set_bias
 from opentcad.results import load_run
 from opentcad.run import EQUILIBRIUM_MAX_ITERATIONS, SolveOutcome, extract, ramp, run_structure, targets
 from opentcad.run.device import build_device, structure_spec
+from opentcad.run.sweep import grid
 from opentcad.structure import load_structure, validate_structure
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
@@ -42,6 +43,26 @@ def test_targets_reverse_grid():
     assert len(grid) == 21
     assert grid[3] == -0.3
     assert grid[-1] == -2.0
+
+
+def test_grid_reference_device_segments():
+    points = grid(0.0, [(0.6, 0.01), (0.9, 0.005), (2.5, 0.01)])
+    assert len(points) == 281
+    assert points[0] == 0.0 and points[-1] == 2.5
+    assert sum(1 for p in points if p == 0.6) == 1 and sum(1 for p in points if p == 0.9) == 1
+    for lo, hi in zip(points, points[1:]):
+        expected = 0.01 if hi <= 0.6 or lo >= 0.9 else 0.005
+        assert hi - lo == pytest.approx(expected, rel=1e-9)
+
+
+def test_grid_single_segment_equals_targets():
+    assert grid(0.0, [(0.8, 0.05)]) == targets(0.0, 0.8, 0.05)
+
+
+def test_grid_reverse_segments():
+    points = grid(0.0, [(-0.2, 0.1), (-0.5, 0.05)])
+    assert points == pytest.approx([0.0, -0.1, -0.2, -0.25, -0.3, -0.35, -0.4, -0.45, -0.5])
+    assert points[-1] == -0.5
 
 
 # 램프(solve 주입) ---------------------------------------------------------
@@ -144,6 +165,14 @@ def test_ramp_reverse_direction():
     assert result.status == "ok"
     assert [bias for _, bias in stored] == grid[1:]
     assert all(bias <= 0.0 for bias, _, _ in fake.attempts)
+
+
+def test_ramp_first_point_numbers_requested_points():
+    grid_ = targets(0.0, 0.2, 0.05)
+    result, logged, stored = run_ramp(FakeSolver(0.05), grid_, first_point=2)
+    assert [p for p, _ in result.points] == [2, 3, 4, 5]
+    assert stored == result.points
+    assert [r["point"] for r in logged] == [2, 3, 4, 5]
 
 
 # DEVSIM 실제 실행 -----------------------------------------------------------

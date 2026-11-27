@@ -4,6 +4,7 @@
 마지막은 정확히 stop(``tests/libs/test_devsim_1d.py``의 반올림 관례). 한 번에 목표로 가 보고 수렴하지 않으면
 마지막으로 수렴한 바이어스에서 목표 쪽으로 스텝을 반씩 줄여 중간 점을 거쳐 간다. 중간 점은 기록(log)만 하고
 요청 점(point)으로 세지 않는다.
+구간 격자(``grid``): 구간마다 (to, step)을 주고, 각 구간을 ``targets``로 만들어 둘째 구간부터 첫 점(앞 구간의 끝)을 빼고 잇는다.
 """
 
 from __future__ import annotations
@@ -42,6 +43,14 @@ def targets(start: float, stop: float, step: float) -> list[float]:
     return grid
 
 
+def grid(start: float, segments: Sequence[tuple[float, float]]) -> list[float]:
+    """start에서 시작해 구간 (to, step)마다 다른 간격으로 잇는 목표 바이어스 격자(start 포함)."""
+    points = [start]
+    for to, step in segments:
+        points.extend(targets(points[-1], to, step)[1:])
+    return points
+
+
 def ramp(
     solve_at: Callable[[float], SolveOutcome],
     start_bias: float,
@@ -49,12 +58,13 @@ def ramp(
     *,
     min_step: float,
     max_retries: int,
+    first_point: int = 1,
     log: Callable[..., None],
     on_point: Callable[[int, float], None],
 ) -> RampResult:
     """``start_bias``(수렴해 있는 점, 요청 점 0)에서 ``targets``를 차례로 따라간다.
 
-    ``targets``는 시작점을 뺀 요청 격자이고 요청 점 번호는 1부터다. ``solve_at(bias)``는 그 바이어스에서 풀어
+    ``targets``는 시작점을 뺀 요청 격자이고 요청 점 번호는 ``first_point``(기본 1)부터다. ``solve_at(bias)``는 그 바이어스에서 풀어
     ``SolveOutcome``을 돌려준다(실패하면 해는 직전 수렴 값으로 남는다). ``log(point, bias, step, outcome)``는
     시도마다 부른다(point는 중간 점이면 None). ``on_point(point, bias)``는 목표에 닿을 때마다 부른다.
     실패 횟수는 목표마다 새로 세고(``max_retries``를 넘으면 실패), 반분한 스텝이 ``min_step`` 아래로
@@ -62,7 +72,7 @@ def ramp(
     """
     result = RampResult()
     current = start_bias
-    for point, target in enumerate(targets, start=1):
+    for point, target in enumerate(targets, start=first_point):
         step = abs(target - current)
         sign = 1.0 if target > current else -1.0
         failures = 0
