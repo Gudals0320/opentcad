@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 
 from opentcad.results import ResultsError, RunWriter, load_run, register_child
+from opentcad.results.writer import register_children
 
 N_NODES, N_EDGES = 5, 4
 I_ODD = -6.2211074361033013e-1
@@ -512,6 +514,51 @@ def test_register_child_replaces_same_label_and_leaves_no_tmp(tmp_path):
                                     {"label": "ref", "path": "ref", "role": "reference-fine"}]
     assert run.child("mesh-half").meta["name"] == "synthetic"
     assert not (tmp_path / "run" / "run.json.tmp").exists()
+
+
+def test_register_children_is_one_replace_and_failure_leaves_parent_unchanged(tmp_path, monkeypatch):
+    _make_run(tmp_path / "run")
+    run_json = tmp_path / "run" / "run.json"
+    before = run_json.read_bytes()
+    pair = [("ref", "ref", "reference-same-nodes"), ("ref-fine", "ref-fine", "reference-fine")]
+    real_replace, replaces = os.replace, []
+
+    def failing_replace(src, dst):
+        replaces.append(Path(dst).name)
+        raise OSError("injected")
+
+    monkeypatch.setattr("opentcad.results.writer.os.replace", failing_replace)
+    with pytest.raises(OSError, match="injected"):
+        register_children(tmp_path / "run", pair)
+    assert replaces == ["run.json"] and run_json.read_bytes() == before
+
+    replaces.clear()
+    monkeypatch.setattr("opentcad.results.writer.os.replace", lambda src, dst: (replaces.append(Path(dst).name), real_replace(src, dst)))
+    register_children(tmp_path / "run", pair)
+    assert replaces == ["run.json"]  # 두 자식을 한 번의 os.replace로 올린다
+    assert [c["label"] for c in load_run(tmp_path / "run").meta["children"]] == ["ref", "ref-fine"]
+
+
+def test_run_reference_fine_write_failure_leaves_parent_run_json_unchanged(tmp_path, monkeypatch):
+    from test_verify_cards import _make_primary
+    from opentcad.verify import reference
+
+    primary = tmp_path / "run"
+    _make_primary(primary)
+    run_json = primary / "run.json"
+    before = run_json.read_bytes()
+    original = reference._write_run
+
+    def write_run(out, **kwargs):
+        if out.name == "ref-fine":
+            raise OSError("injected ref-fine write")
+        return original(out, **kwargs)
+
+    monkeypatch.setattr(reference, "_write_run", write_run)
+    with pytest.raises(OSError, match="injected ref-fine"):
+        reference.run_reference(primary)
+    assert run_json.read_bytes() == before and not (primary / "run.json.tmp").exists()
+    assert load_run(primary).meta["children"] == []
 
 
 def test_results_import_does_not_load_devsim():

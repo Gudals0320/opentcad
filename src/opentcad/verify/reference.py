@@ -31,7 +31,8 @@ from opentcad.refsolver import (
     solve_equilibrium,
     solve_sweep,
 )
-from opentcad.results import Run, RunWriter, load_run, register_child
+from opentcad.results import Run, RunWriter, load_run
+from opentcad.results.writer import register_children
 from opentcad.structure import load_structure, net_doping
 
 TOL = 1e-10
@@ -213,5 +214,5 @@ def run_reference(primary_dir: Path) -> None:
         _write_run(out, name=f"{primary.meta['name']}-{label}", role=role, primary=primary, region=region,
                    material=material, device=device, donors=donors, acceptors=acceptors,
                    params=params, overridden=overridden)
-    for (label, role), *_ in cases:  # 두 자식이 모두 써진 뒤에만 부모 run.json을 고친다(실패 시 부모 그대로)
-        register_child(primary_dir, label, label, role)
+    # 두 자식이 모두 써진 뒤에만, 부모 run.json을 한 번에 고친다(어느 단계가 실패해도 부모는 그대로)
+    register_children(primary_dir, [(label, label, role) for (label, role), *_ in cases])

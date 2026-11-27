@@ -76,23 +76,31 @@ def _check_name(kind: str, name: str) -> None:
         raise ValueError(f"{kind} 이름 {name!r}은 {_NAME_RE.pattern} 꼴이어야 한다")
 
 
-def register_child(parent_dir: str | Path, label: str, path: str | Path, role: str) -> None:
-    """닫힌 실행 parent_dir의 run.json children에 하위 실행을 올린다(D-25). 같은 label은 바꿔 넣는다.
+def register_children(parent_dir: str | Path, children: list[tuple[str, str | Path, str]]) -> None:
+    """닫힌 실행 parent_dir의 run.json children에 (label, path, role) 하위 실행들을 한 번에 올린다(D-25).
 
-    path는 parent_dir 기준 상대 경로. 임시 파일에 쓴 뒤 os.replace(원자적). 열린 writer는 add_child를 쓴다.
+    같은 label은 바꿔 넣는다. path는 parent_dir 기준 상대 경로. 임시 파일에 쓴 뒤 os.replace 한 번(원자적)이라
+    여러 자식을 올리다 중간에 실패해도 run.json에는 일부만 남지 않는다. 열린 writer는 add_child를 쓴다.
     """
-    if role not in ROLES:
-        raise ValueError(f"role은 {ROLES} 중 하나여야 한다: {role!r}")
+    for _, _, role in children:
+        if role not in ROLES:
+            raise ValueError(f"role은 {ROLES} 중 하나여야 한다: {role!r}")
     parent_dir = Path(parent_dir)
     run_json = parent_dir / "run.json"
     doc = json.loads(run_json.read_text(encoding="utf-8"))
-    entry = {"label": label, "path": Path(path).as_posix(), "role": role}
-    doc["children"] = [c for c in doc["children"] if c["label"] != label] + [entry]
+    for label, path, role in children:
+        entry = {"label": label, "path": Path(path).as_posix(), "role": role}
+        doc["children"] = [c for c in doc["children"] if c["label"] != label] + [entry]
     tmp = parent_dir / "run.json.tmp"
     with tmp.open("w", encoding="utf-8") as fh:
         json.dump(doc, fh, ensure_ascii=False, allow_nan=False, indent=2)
         fh.write("\n")
     os.replace(tmp, run_json)
+
+
+def register_child(parent_dir: str | Path, label: str, path: str | Path, role: str) -> None:
+    """닫힌 실행 parent_dir의 run.json children에 하위 실행 하나를 올린다(D-25). 같은 label은 바꿔 넣는다."""
+    register_children(parent_dir, [(label, path, role)])
 
 
 def _as_array(label: str, value: object, *, integer: bool = False) -> np.ndarray:
