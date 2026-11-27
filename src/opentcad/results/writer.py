@@ -21,7 +21,7 @@ SCHEMA_VERSION = 1
 KIND = "opentcad.run"
 
 SOLVERS = ("devsim", "refsolver")
-ROLES = ("primary", "reference-same-nodes", "reference-fine")
+ROLES = ("primary", "reference-same-nodes", "reference-fine", "mesh-half")
 CURRENT_METHODS = ("contact_current", "recombination_integral")
 
 REQUIRED_META = ("name", "solver", "role", "dimension", "units", "current_method", "sweeps")
@@ -76,6 +76,33 @@ def _check_name(kind: str, name: str) -> None:
         raise ValueError(f"{kind} 이름 {name!r}은 {_NAME_RE.pattern} 꼴이어야 한다")
 
 
+def register_children(parent_dir: str | Path, children: list[tuple[str, str | Path, str]]) -> None:
+    """닫힌 실행 parent_dir의 run.json children에 (label, path, role) 하위 실행들을 한 번에 올린다(D-25).
+
+    같은 label은 바꿔 넣는다. path는 parent_dir 기준 상대 경로. 임시 파일에 쓴 뒤 os.replace 한 번(원자적)이라
+    여러 자식을 올리다 중간에 실패해도 run.json에는 일부만 남지 않는다. 열린 writer는 add_child를 쓴다.
+    """
+    for _, _, role in children:
+        if role not in ROLES:
+            raise ValueError(f"role은 {ROLES} 중 하나여야 한다: {role!r}")
+    parent_dir = Path(parent_dir)
+    run_json = parent_dir / "run.json"
+    doc = json.loads(run_json.read_text(encoding="utf-8"))
+    for label, path, role in children:
+        entry = {"label": label, "path": Path(path).as_posix(), "role": role}
+        doc["children"] = [c for c in doc["children"] if c["label"] != label] + [entry]
+    tmp = parent_dir / "run.json.tmp"
+    with tmp.open("w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False, allow_nan=False, indent=2)
+        fh.write("\n")
+    os.replace(tmp, run_json)
+
+
+def register_child(parent_dir: str | Path, label: str, path: str | Path, role: str) -> None:
+    """닫힌 실행 parent_dir의 run.json children에 하위 실행 하나를 올린다(D-25). 같은 label은 바꿔 넣는다."""
+    register_children(parent_dir, [(label, path, role)])
+
+
 def _as_array(label: str, value: object, *, integer: bool = False) -> np.ndarray:
     arr = np.asarray(value, dtype=np.int64 if integer else None)
     if arr.dtype.kind not in "biuf":
@@ -120,6 +147,9 @@ class RunWriter:
                 raise ValueError(f"스윕 이름 중복: {name}")
             self._sweeps[name] = {
                 **{k: decl[k] for k in SWEEP_DECLARATION_KEYS},
+                "bias": decl.get("bias"),
+                "segments": decl.get("segments"),
+                "field_points": [],
                 "n_converged": 0,
                 "status": "running",
                 "failure": None,
@@ -144,6 +174,7 @@ class RunWriter:
             "solver": m["solver"],
             "role": m["role"],
             "dimension": m["dimension"],
+            "device": m.get("device"),
             "status": self._status,
             "units": m["units"],
             "current_method": m["current_method"],
@@ -214,7 +245,8 @@ class RunWriter:
                     raise ValueError(f"전극 {cname}이 모르는 영역 {rname}을 가리킨다")
                 arrays[f"contact/{cname}/{rname}/nodes"] = _as_array(
                     f"contact/{cname}/{rname}/nodes", nodes, integer=True)
-            contact_meta.append({"name": cname, "type": contact_types[cname], "regions": list(per_region)})
+            contact_meta.append({"name": cname, "type": contact_types[cname], "regions": list(per_region),
+                                 "n_nodes": sum(len(nodes) for nodes in per_region.values())})
         np.savez(self.path / "mesh.npz", **arrays)
         self._contacts = list(contacts)
         self._mesh_meta = {"file": "mesh.npz", "regions": region_meta, "contacts": contact_meta}
@@ -254,6 +286,37 @@ class RunWriter:
         if set(bias) != set(self._contacts) or set(currents) != set(self._contacts):
             raise ValueError(f"bias·currents의 전극이 {self._contacts}와 같아야 한다")
 
+        staged, seen = self._stage_fields(fields)
+        if staged:
+            self._save_fields(sweep, point, bias, staged, seen)
+
+        row = [point] + [bias[c] for c in self._contacts]
+        for c in self._contacts:
+            row += list(currents[c])
+        with self._iv_path(sweep).open("a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow([format_value(v) for v in row])
+        self._points[sweep].add(point)
+        self._sweeps[sweep]["n_converged"] = len(self._points[sweep])
+
+    def add_fields(
+        self, sweep: str, point: int, bias: dict[str, float], fields: dict[str, dict[str, np.ndarray]]
+    ) -> None:
+        """이미 쓴 점 하나에 필드 npz를 덧붙인다(점을 쓴 뒤에야 그 점이 필드 점으로 정해질 때). 형식은 add_point와 같다."""
+        if sweep not in self._sweeps:
+            raise ValueError(f"선언하지 않은 스윕: {sweep}")
+        if point not in self._points[sweep]:
+            raise ValueError(f"스윕 {sweep}의 점 {point}을 아직 쓰지 않았다")
+        if point in self._sweeps[sweep]["field_points"]:
+            raise ValueError(f"스윕 {sweep}의 점 {point}의 필드가 이미 쓰였다")
+        staged, seen = self._stage_fields(fields)
+        if not staged:
+            raise ValueError("쓸 필드가 없다")
+        self._save_fields(sweep, point, bias, staged, seen)
+
+    def _stage_fields(
+        self, fields: dict[str, dict[str, np.ndarray]]
+    ) -> tuple[dict[str, np.ndarray], dict[str, set[str]]]:
+        """필드를 검사하고 npz에 넣을 배열 {키: 배열}과 본 양 이름을 돌려준다(아무것도 쓰지 않는다)."""
         staged: dict[str, np.ndarray] = {}
         seen = {"node": set(), "edge": set()}
         for rname, quantities in fields.items():
@@ -272,23 +335,24 @@ class RunWriter:
                     raise ValueError(f"{rname}/{qname}의 모양 {arr.shape}이 ({length},)와 다르다")
                 staged[f"region/{rname}/{qname}"] = arr
                 seen[kind].add(qname)
+        return staged, seen
 
-        if staged:
-            fdir = self.path / self._sweeps[sweep]["fields_dir"]
-            fdir.mkdir(parents=True, exist_ok=True)
-            meta = json.dumps({"sweep": sweep, "point": point, "bias": bias},
-                              ensure_ascii=False, allow_nan=False, default=_json_default)
-            np.savez(fdir / f"{point:04d}.npz", meta=np.array(meta), **staged)
-            for kind in seen:
-                self._fields_seen[kind] |= seen[kind]
-
-        row = [point] + [bias[c] for c in self._contacts]
-        for c in self._contacts:
-            row += list(currents[c])
-        with self._iv_path(sweep).open("a", encoding="utf-8", newline="") as fh:
-            csv.writer(fh).writerow([format_value(v) for v in row])
-        self._points[sweep].add(point)
-        self._sweeps[sweep]["n_converged"] = len(self._points[sweep])
+    def _save_fields(
+        self,
+        sweep: str,
+        point: int,
+        bias: dict[str, float],
+        staged: dict[str, np.ndarray],
+        seen: dict[str, set[str]],
+    ) -> None:
+        fdir = self.path / self._sweeps[sweep]["fields_dir"]
+        fdir.mkdir(parents=True, exist_ok=True)
+        meta = json.dumps({"sweep": sweep, "point": point, "bias": bias},
+                          ensure_ascii=False, allow_nan=False, default=_json_default)
+        np.savez(fdir / f"{point:04d}.npz", meta=np.array(meta), **staged)
+        for kind in seen:
+            self._fields_seen[kind] |= seen[kind]
+        self._sweeps[sweep]["field_points"] = sorted({*self._sweeps[sweep]["field_points"], point})
 
     def finish_sweep(self, name: str, status: str, failure: dict | None = None) -> None:
         if name not in self._sweeps:

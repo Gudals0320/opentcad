@@ -22,6 +22,19 @@ def test_refsolver_imports_only_numpy_scipy():
     subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
 
 
+def test_paosah_imports_only_numpy_scipy():
+    code = (
+        "import importlib, pkgutil, sys, opentcad.paosah as r\n"
+        "for m in pkgutil.walk_packages(r.__path__, 'opentcad.paosah.'):\n"
+        "    importlib.import_module(m.name)\n"
+        "assert 'devsim' not in sys.modules, 'paosah가 devsim을 불러왔다'\n"
+        "bad = [k for k in sys.modules if k.startswith('opentcad') "
+        "and k != 'opentcad' and not k.startswith('opentcad.paosah')]\n"
+        "assert not bad, f'paosah가 다른 opentcad 모듈을 불러왔다: {bad}'\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
+
+
 def test_data_layers_do_not_import_devsim():
     code = (
         "import sys, opentcad.results, opentcad.verify, opentcad.report, "

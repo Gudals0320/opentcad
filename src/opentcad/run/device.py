@@ -1,8 +1,14 @@
-"""검증된 1D 구조를 DEVSIM 소자로 조립한다(메쉬, 도핑, 재료 파라미터).
+"""검증된 구조를 DEVSIM 소자로 조립한다(메쉬, 도핑, 재료 파라미터).
 
 구조 파일을 물리 조립의 입력(``DeviceSpec``)으로 바꾸는 일도 여기서 한다. 방정식·노드 모델은 만들지 않는다.
 식은 ``opentcad.physics.assemble``이 모델 카탈로그의 순서로 만든다(ARCH 경계).
 메쉬 선 값과 전극 위치는 구조 파일의 내부 단위(cm)를 그대로 DEVSIM에 넣는다.
+
+2D(D-6, D-7, D-22): 축 노드는 메셔 복제(``structure.geometry.axis_nodes``)가 낸 좌표이고, 노드마다 메쉬 선 하나를
+(pos, ps = 다음 간격, ns = 앞 간격)으로 넘겨 DEVSIM이 그 좌표를 그대로 만들게 한다(반분 메쉬는 이 좌표를 이분한 것).
+소자를 두께 ``AIR``의 공기 영역으로 두르고 전극을 영역과 공기 사이 선에 둔다(격자 바깥 경계 선의 전극은 만들어지지
+않는다, ``tests/libs/test_devsim_2d.py``). DEVSIM은 전극을 못 만들어도 오류를 내지 않으므로 소자를 만든 뒤 영역·전극의
+노드 수를 축 노드에서 계산한 예측과 대조한다.
 """
 
 from __future__ import annotations
@@ -14,41 +20,69 @@ from dataclasses import dataclass
 import numpy as np
 
 from opentcad.physics import assemble
-from opentcad.physics.assemble import ContactSpec, DeviceSpec, RegionSpec
-from opentcad.physics.params import parse_overrides
-from opentcad.structure import Structure, net_doping
+from opentcad.physics.assemble import ContactSpec, DeviceSpec, InterfaceSpec, RegionSpec
+from opentcad.physics.params import MATERIAL_CLASS, parse_overrides
+from opentcad.structure import Structure, axis_nodes, interfaces, net_doping
+from opentcad.structure.geometry import LENGTH_REL_TOL, contact_region
+from opentcad.structure.mesh import bisect, explicit_lines, snap
 
 MESH = "mesh"
 DEVICE = "device"
 _LEFT = "left"
 _RIGHT = "right"
+MESHES = ("base", "bisect")
+# 2D 소자를 두르는 공기 영역(D-6): 두께와 간격 1 nm, 이름은 구조 파일에서 예약이다.
+AIR = 1e-7
+AIR_REGION = "air"
+_AXES = ("x", "y")
 
 
 @dataclass(frozen=True)
 class DeviceInfo:
-    """조립한 소자의 DEVSIM 이름. ``contacts``는 구조 파일 순서(I-V 열 순서)다."""
+    """조립한 소자의 DEVSIM 이름. ``regions``는 구조 파일 순서(공기 영역 제외), ``contacts``는 구조 파일 순서(I-V 열 순서)다."""
 
     device: str
-    region: str
+    regions: list[str]
+    semiconductors: list[str]
     contacts: list[str]
+    contact_regions: dict[str, str]
+    contact_types: dict[str, str]
 
 
 def structure_spec(structure: Structure) -> DeviceSpec:
-    """1D 구조(영역 하나)의 물리 조립 명세. 켠 모델과 파라미터 덮어쓰기는 구조 파일의 ``physics``에서 온다."""
-    region = structure.regions[0]
+    """구조의 물리 조립 명세. 켠 모델과 파라미터 덮어쓰기는 구조 파일의 ``physics``에서 온다."""
+    overrides = parse_overrides(structure.physics.params or {})[0]
+    if structure.dimension == 1:
+        region = structure.regions[0]
+        return DeviceSpec(
+            device=DEVICE,
+            dimension=1,
+            models=tuple(structure.physics.models),
+            regions=(RegionSpec(region.name, region.material),),
+            contacts=tuple(ContactSpec(c.name, region.name, c.type) for c in structure.contacts),
+            temperature=structure.temperature,
+            overrides=overrides,
+        )
     return DeviceSpec(
         device=DEVICE,
-        dimension=1,
+        dimension=2,
         models=tuple(structure.physics.models),
-        regions=(RegionSpec(region.name, region.material),),
-        contacts=tuple(ContactSpec(c.name, region.name, c.type) for c in structure.contacts),
+        regions=tuple(RegionSpec(r.name, r.material) for r in structure.regions),
+        contacts=tuple(ContactSpec(c.name, contact_region(structure, c), c.type) for c in structure.contacts),
+        interfaces=tuple(InterfaceSpec(name, "semiconductor_insulator") for name, _, _ in interfaces(structure)),
         temperature=structure.temperature,
-        overrides=parse_overrides(structure.physics.params or {})[0],
+        overrides=overrides,
     )
 
 
-def build_device(ds: types.ModuleType, structure: Structure, spec: DeviceSpec) -> DeviceInfo:
-    """1D 구조(영역 하나, 양끝 전극 둘)로 DEVSIM 소자를 만들고 도핑과 재료 파라미터를 넣는다."""
+def build_device(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, *, mesh: str = "base") -> DeviceInfo:
+    """구조로 DEVSIM 소자를 만들고 도핑과 재료 파라미터를 넣는다. ``mesh``가 ``bisect``이면 축 노드를 이분한다(2D만)."""
+    if mesh not in MESHES:
+        raise ValueError(f"mesh는 {MESHES} 중 하나여야 한다: {mesh!r}")
+    if structure.dimension == 2:
+        return _build_2d(ds, structure, spec, mesh)
+    if mesh != "base":
+        raise ValueError(f"1D는 기준 메쉬만 지원한다: mesh={mesh!r}")
     lines = structure.mesh.x
     region = structure.regions[0]
     ds.create_1d_mesh(mesh=MESH)
@@ -66,4 +100,120 @@ def build_device(ds: types.ModuleType, structure: Structure, spec: DeviceSpec) -
     donors, acceptors = net_doping(structure, region.name, x)
     assemble.set_doping(ds, DEVICE, region.name, donors, acceptors)
     assemble.set_parameters(ds, spec)
-    return DeviceInfo(DEVICE, region.name, [c.name for c in structure.contacts])
+    return DeviceInfo(
+        DEVICE,
+        [region.name],
+        [region.name],
+        [c.name for c in structure.contacts],
+        {c.name: region.name for c in structure.contacts},
+        {c.name: c.type for c in structure.contacts},
+    )
+
+
+class _Grid:
+    """2D 축 노드와 소자 상자. 구조의 끝점을 노드 float로 맞추고(``snap``, D-5) 구간 안 노드 수를 센다."""
+
+    def __init__(self, structure: Structure, mesh: str) -> None:
+        nodes = axis_nodes(structure)
+        self.nodes = {axis: bisect(n) for axis, n in nodes.items()} if mesh == "bisect" else nodes
+        lo = {axis: min(getattr(r, axis)[0] for r in structure.regions) for axis in _AXES}
+        hi = {axis: max(getattr(r, axis)[1] for r in structure.regions) for axis in _AXES}
+        self.tol = LENGTH_REL_TOL * max(hi[axis] - lo[axis] for axis in _AXES)
+        self.lo = {axis: self.snap(axis, lo[axis]) for axis in _AXES}
+        self.hi = {axis: self.snap(axis, hi[axis]) for axis in _AXES}
+
+    def snap(self, axis: str, value: float) -> float:
+        return snap(value, self.nodes[axis], self.tol)
+
+    def span(self, axis: str, interval: tuple[float, float]) -> tuple[float, float]:
+        return self.snap(axis, interval[0]), self.snap(axis, interval[1])
+
+    def count(self, axis: str, interval: tuple[float, float]) -> int:
+        lo, hi = self.span(axis, interval)
+        nodes = self.nodes[axis]
+        return int(np.count_nonzero((nodes >= lo) & (nodes <= hi)))
+
+
+def _build_2d(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh: str) -> DeviceInfo:
+    if any(r.name == AIR_REGION for r in structure.regions):
+        raise ValueError(f"영역 이름 '{AIR_REGION}'은 예약이다(실행이 소자를 두르는 공기 영역의 이름)")
+    grid = _Grid(structure, mesh)
+    contact_regions = {c.name: c.region for c in spec.contacts}
+
+    ds.create_2d_mesh(mesh=MESH)
+    for axis in _AXES:
+        nodes = grid.nodes[axis]
+        lines = explicit_lines(nodes)
+        lines[0] = (lines[0][0], lines[0][1], AIR)
+        lines[-1] = (lines[-1][0], AIR, lines[-1][2])
+        lines = [(float(nodes[0]) - AIR, AIR, AIR), *lines, (float(nodes[-1]) + AIR, AIR, AIR)]
+        for pos, ps, ns in lines:
+            ds.add_2d_mesh_line(mesh=MESH, dir=axis, pos=pos, ps=ps, ns=ns)
+    # 격자 전체를 공기로 채운 뒤 구조의 영역을 구조 파일 순서로 덮어쓴다(tests/libs/_cases.py mos_2d와 같은 방식).
+    ds.add_2d_region(mesh=MESH, material="Air", region=AIR_REGION)
+    for r in structure.regions:
+        (xl, xh), (yl, yh) = grid.span("x", r.x), grid.span("y", r.y)
+        ds.add_2d_region(mesh=MESH, material=r.material, region=r.name, xl=xl, xh=xh, yl=yl, yh=yh)
+    for c in structure.contacts:
+        bounds = {}
+        for axis in _AXES:
+            value = getattr(c, axis)
+            if isinstance(value, tuple):
+                lo, hi = grid.span(axis, value)
+                # 구간 끝이 소자 상자 끝이면 공기 두께만큼 밖으로 늘려 모서리 노드까지 잡는다(D-6).
+                lo -= AIR if lo == grid.lo[axis] else 0.0
+                hi += AIR if hi == grid.hi[axis] else 0.0
+            else:
+                lo = hi = grid.snap(axis, value)
+            bounds[f"{axis}l"], bounds[f"{axis}h"] = lo, hi
+        ds.add_2d_contact(mesh=MESH, name=c.name, region=contact_regions[c.name], material="metal", **bounds)
+    for name, semiconductor, insulator in interfaces(structure):
+        ds.add_2d_interface(mesh=MESH, name=name, region0=semiconductor, region1=insulator)
+    ds.finalize_mesh(mesh=MESH)
+    ds.create_device(mesh=MESH, device=DEVICE)
+
+    _check_nodes(ds, structure, grid, contact_regions)
+
+    semiconductors = [r.name for r in structure.regions if MATERIAL_CLASS.get(r.material) == assemble.SEMICONDUCTOR]
+    for region in semiconductors:
+        x, y = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in _AXES)
+        donors, acceptors = net_doping(structure, region, x, y)
+        assemble.set_doping(ds, DEVICE, region, donors, acceptors)
+    assemble.set_parameters(ds, spec)
+    return DeviceInfo(
+        DEVICE,
+        [r.name for r in structure.regions],
+        semiconductors,
+        [c.name for c in structure.contacts],
+        contact_regions,
+        {c.name: c.type for c in structure.contacts},
+    )
+
+
+def _check_nodes(ds: types.ModuleType, structure: Structure, grid: _Grid, contact_regions: dict[str, str]) -> None:
+    """D-7: 영역 노드 수 = 상자 안 x 노드 수 × y 노드 수, 전극 노드 수 = 구간 안 노드 수, 전극 노드의 구간 축 범위 = 구조 파일 구간."""
+    for r in structure.regions:
+        n = len(ds.get_node_model_values(device=DEVICE, region=r.name, name="x"))
+        expected = grid.count("x", r.x) * grid.count("y", r.y)
+        if n != expected:
+            raise RuntimeError(f"영역 '{r.name}'의 메쉬 노드 수 {n}이 예측 {expected}와 다르다")
+    made = set(ds.get_contact_list(device=DEVICE))
+    for c in structure.contacts:
+        region = contact_regions[c.name]
+        axis = "x" if isinstance(c.x, tuple) else "y"
+        interval = getattr(c, axis)
+        expected = grid.count(axis, interval)
+        found: list[int] = []
+        if c.name in made:
+            elements = ds.get_element_node_list(device=DEVICE, region=region, contact=c.name)
+            found = list(dict.fromkeys(n for element in elements for n in element))
+        reason = None
+        if len(found) != expected:
+            reason = f"노드 {len(found)}개, 예측 {expected}개"
+        else:
+            coords = np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=axis))[found]
+            lo, hi = float(coords.min()), float(coords.max())
+            if abs(lo - interval[0]) > grid.tol or abs(hi - interval[1]) > grid.tol:
+                reason = f"{axis} 범위 [{lo!r}, {hi!r}]가 구조 파일 구간 [{interval[0]!r}, {interval[1]!r}]와 다르다"
+        if reason is not None:
+            raise RuntimeError(f"전극 '{c.name}'가 메쉬 노드를 잡지 못했다: {reason}")

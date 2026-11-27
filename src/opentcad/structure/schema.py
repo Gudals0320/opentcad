@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from opentcad.units import UnitError, parse_quantity
 
@@ -66,6 +66,8 @@ def _run_name(v: str) -> str:
 
 Length = Annotated[float, _quantity("length")]
 Voltage = Annotated[float, _quantity("voltage")]
+# 생략할 수 있는 전압: 단위 변환 오류의 위치가 필드 자체로 나오도록 Voltage | None 대신 쓴다.
+OptionalVoltage = Annotated[float | None, BeforeValidator(lambda v: None if v is None else _conv("voltage", v))]
 Temperature = Annotated[float, _quantity("temperature")]
 Concentration = Annotated[float, _quantity("concentration")]
 Interval = Annotated[tuple[float, float], BeforeValidator(_interval)]
@@ -123,10 +125,21 @@ class Doping(_Strict):
 
 class Contact(_Strict):
     name: Name
-    type: Literal["ohmic"]
+    type: Literal["ohmic", "oxide"]
     x: Extent | None = None
     y: Extent | None = None
     z: Extent | None = None
+
+
+class Device(_Strict):
+    """소자 종류와 전극 역할. 전극 이름은 contacts의 이름이고, 역할 검사는 validate.py가 한다."""
+
+    kind: Literal["diode", "mosfet"]
+    channel: Literal["n", "p"] | None = None
+    gate: Name | None = None
+    source: Name | None = None
+    drain: Name | None = None
+    body: Name | None = None
 
 
 class Physics(_Strict):
@@ -135,25 +148,59 @@ class Physics(_Strict):
     params: dict[str, Any] | None = None
 
 
-class Sweep(_Strict):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+class SweepSegment(_Strict):
+    """구간 스윕의 한 구간: 앞 구간 끝에서 ``to``까지 ``step`` 간격."""
 
-    contact: str
-    start: Voltage = Field(alias="from")
-    stop: Voltage = Field(alias="to")
+    to: Voltage
     step: Voltage
 
     @field_validator("step")
     @classmethod
     def _positive(cls, v: float) -> float:
         if v <= 0:
+            raise ValueError("step은 크기(양수)다. 방향은 앞 구간 끝에서 to 쪽으로 정해진다")
+        return v
+
+
+class Sweep(_Strict):
+    # 필드 이름(start·stop)으로도 읽는다(1D 기존 동작). validate.py가 두 이름을 같은 검사로 읽는다.
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    contact: str
+    start: Voltage = Field(alias="from")
+    # 한 간격 스윕(to·step) 또는 구간 스윕(segments) 중 하나다.
+    stop: OptionalVoltage = Field(None, alias="to")
+    step: OptionalVoltage = None
+    segments: list[SweepSegment] | None = Field(None, min_length=1)
+
+    @field_validator("step")
+    @classmethod
+    def _positive(cls, v: float | None) -> float | None:
+        if v is not None and v <= 0:
             raise ValueError("step은 크기(양수)다. 방향은 from에서 to 쪽으로 정해진다")
         return v
+
+    @model_validator(mode="after")
+    def _form(self) -> Sweep:
+        if self.segments is not None:
+            if self.stop is not None or self.step is not None:
+                raise ValueError("segments와 to·step을 함께 쓸 수 없다")
+        elif self.stop is None or self.step is None:
+            raise ValueError("to·step 또는 segments가 필요하다")
+        return self
+
+    def segment_list(self) -> list[tuple[float, float]]:
+        """(to, step) 구간 목록. 한 간격 스윕은 구간 하나다."""
+        if self.segments is None:
+            return [(self.stop, self.step)]
+        return [(segment.to, segment.step) for segment in self.segments]
 
 
 class SolveStep(_Strict):
     name: Name
     sweep: Sweep
+    # 스윕하지 않는 전극의 고정 전압(전극 이름 -> 전압).
+    bias: dict[str, Voltage] | None = None
 
 
 class Solver(_Strict):
@@ -176,6 +223,7 @@ class Structure(_Strict):
     name: RunName
     dimension: Literal[1, 2, 3]
     temperature: Temperature = 300.0
+    device: Device | None = None
     mesh: Mesh
     regions: list[Region] = Field(min_length=1)
     doping: list[Doping] = Field(default_factory=list)

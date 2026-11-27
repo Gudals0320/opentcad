@@ -1,0 +1,58 @@
+# 3단계 스모크 소자: examples/mosfet2d.yaml과 같은 기하·물리·역할, 성긴 메쉬와 성긴 V_g 격자(tests 기본 묶음용).
+# 실측(계획 단계): Si 1891 노드(61 × 31), 14점 + 2, extended 약 15 s, SS 구간 6점.
+
+name: mosfet-2d-smoke
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 50 nm}
+    - {at: 0.4 um, spacing: 50 nm}
+    - {at: 0.5 um, spacing: 50 nm}
+    - {at: 2.5 um, spacing: 50 nm}
+    - {at: 2.6 um, spacing: 50 nm}
+    - {at: 3 um,   spacing: 50 nm}
+  y:
+    - {at: -10 nm,  spacing: 2.5 nm}
+    - {at: -2.5 nm, spacing: 2.5 nm}
+    - {at: 0 nm,    spacing: 0.5 nm}
+    - {at: 0.1 um,  spacing: 20 nm}
+    - {at: 1 um,    spacing: 200 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 3 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [2.5 um, 3 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 2.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [2.6 um, 3 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 3 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.7 V,  step: 0.35 V}
+        - {to: 0.9 V,  step: 25 mV}
+        - {to: 2.55 V, step: 0.55 V}

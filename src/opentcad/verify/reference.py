@@ -14,8 +14,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
-import os
 import shutil
 from pathlib import Path
 
@@ -34,6 +32,7 @@ from opentcad.refsolver import (
     solve_sweep,
 )
 from opentcad.results import Run, RunWriter, load_run
+from opentcad.results.writer import register_children
 from opentcad.structure import load_structure, net_doping
 
 TOL = 1e-10
@@ -182,19 +181,6 @@ def _write_run(
     writer.close(status, diagnostics={"edge_spread": spread})
 
 
-def _add_children(primary_dir: Path, children: list[dict]) -> None:
-    """primary run.json의 children에 같은 label을 바꿔 넣는다. 임시 파일에 쓴 뒤 os.replace(원자적)."""
-    path = primary_dir / "run.json"
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    labels = {c["label"] for c in children}
-    doc["children"] = [c for c in doc["children"] if c["label"] not in labels] + children
-    tmp = primary_dir / "run.json.tmp"
-    with tmp.open("w", encoding="utf-8") as fh:
-        json.dump(doc, fh, ensure_ascii=False, allow_nan=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
-
-
 def run_reference(primary_dir: Path) -> None:
     """primary_dir에 ref/(같은 노드)와 ref-fine/(두 번 반분)을 만들고 run.json children에 올린다.
 
@@ -221,7 +207,6 @@ def run_reference(primary_dir: Path) -> None:
         (SAME_NODES, Device1D(x, static["NetDoping"], params, contacts), static["Donors"], static["Acceptors"]),
         (FINE, Device1D(x_fine, donors_fine - acceptors_fine, params, contacts), donors_fine, acceptors_fine),
     )
-    children = []
     for (label, role), device, donors, acceptors in cases:
         out = primary_dir / label
         if out.exists():
@@ -229,5 +214,5 @@ def run_reference(primary_dir: Path) -> None:
         _write_run(out, name=f"{primary.meta['name']}-{label}", role=role, primary=primary, region=region,
                    material=material, device=device, donors=donors, acceptors=acceptors,
                    params=params, overridden=overridden)
-        children.append({"label": label, "path": label, "role": role})
-    _add_children(primary_dir, children)
+    # 두 자식이 모두 써진 뒤에만, 부모 run.json을 한 번에 고친다(어느 단계가 실패해도 부모는 그대로)
+    register_children(primary_dir, [(label, label, role) for (label, role), *_ in cases])

@@ -3,8 +3,10 @@
 순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` ->
 ``assemble.drift_diffusion``, 켠 모델은 구조 파일의 ``physics.models``) -> 열평형 해 보관
 -> 구조 파일의 solve 항목마다 (모든 전극 0 V로 열평형 해를 되돌려 0 V에서 한 번 풀어 점 0으로 저장 ->
-``ramp``로 목표 바이어스를 따라가며 수렴한 요청 점마다 기록). 단자 전류는 ``get_contact_current``
+고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
+``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
+필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
 DEVSIM 전역 상태를 쓰므로 호출자 스레드 하나에서만 부른다.
 """
 
@@ -21,49 +23,56 @@ from pathlib import Path
 from opentcad.engine import EXTENDED_PARAMETERS, engine_info, load_devsim, set_precision
 from opentcad.physics import assemble
 from opentcad.physics.contacts import set_bias
-from opentcad.results import RunWriter
+from opentcad.physics.params import CONSTANTS
+from opentcad.results import RunWriter, extraction
 from opentcad.results.writer import KIND
 from opentcad.run import extract
 from opentcad.run.device import DeviceInfo, build_device, structure_spec
-from opentcad.run.sweep import SolveOutcome, ramp, targets
-from opentcad.structure import Structure
+from opentcad.run.sweep import SolveOutcome, grid, ramp
+from opentcad.structure import Structure, mosfet_geometry
 
 # 두 열평형 solve와 0 V 복원 solve의 반복 상한. 전위만 푸는 단계가 11회 반복하므로(lib-check)
 # 스윕용 ``solver.max_iterations``를 작게 줘도 열평형은 풀린다.
 EQUILIBRIUM_MAX_ITERATIONS = 50
 EQUILIBRIUM = "equilibrium"
 
-UNITS = {
-    "length": "cm",
-    "potential": "V",
-    "concentration": "cm^-3",
-    "edge_current_density": "A/cm^2",
-    "terminal_current": "A/cm^2",
-}
+# D-12: 단자 전류는 1D가 단위 넓이당, 2D가 단위 폭당(W = 1 cm)이다.
+_TERMINAL_CURRENT = {1: "A/cm^2", 2: "A/cm"}
 
 
-def run_structure(structure: Structure, out_dir: Path, *, source_text: str) -> Path:
-    """1D 구조를 풀어 ``out_dir``에 공통 형식 결과를 쓰고 그 경로를 돌려준다.
+def run_structure(
+    structure: Structure,
+    out_dir: Path,
+    *,
+    source_text: str,
+    mesh: str = "base",
+    role: str = "primary",
+    prepare: bool = True,
+) -> Path:
+    """구조를 풀어 ``out_dir``에 공통 형식 결과를 쓰고 그 경로를 돌려준다.
 
-    ``out_dir``에 이전 실행 결과(run.json)가 있으면 지우고 새로 쓴다. 다른 내용이 든 폴더는 거부한다.
+    ``prepare``가 참이면 ``prepare_out_dir``로 폴더를 준비한다(거짓이면 호출자가 이미 준비했다).
+    ``mesh``가 ``bisect``이면 2D 축 노드를 이분한 반분 메쉬로 푼다(D-22), ``role``은 run.json role이다.
     스윕이 실패해도 예외 없이 run.json status failed로 돌아온다. 예외가 나면 run.json에 failed와 까닭을
     남기고 다시 던진다.
     """
     out_dir = Path(out_dir)
-    _prepare_out_dir(out_dir)
+    if prepare:
+        prepare_out_dir(out_dir)
     ds = load_devsim()
     with (out_dir / "engine.log").open("w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
         try:
             ds.reset_devsim()
             set_precision(ds, True)
-            _Run(ds, structure, out_dir, source_text).execute()
+            _Run(ds, structure, out_dir, source_text, mesh=mesh, role=role).execute()
         finally:
             set_precision(ds, False)
             ds.reset_devsim()
     return out_dir
 
 
-def _prepare_out_dir(out_dir: Path) -> None:
+def prepare_out_dir(out_dir: Path) -> None:
+    """``out_dir``에 이전 실행 결과(run.json)가 있으면 지우고 새로 만든다. 다른 내용이 든 폴더는 거부한다."""
     if out_dir.exists() and any(out_dir.iterdir()):
         marker = out_dir / "run.json"
         if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")).get("kind") != KIND:
@@ -83,29 +92,50 @@ def _provenance(ds: types.ModuleType) -> dict:
     return {"host": platform.node(), "versions": versions, "engine": engine}
 
 
+def _segments(entry) -> list[dict] | None:
+    """run.json 스윕 선언의 ``segments``(D-14): 구간 스윕이면 [{from, to, step}], 한 간격 스윕이면 None."""
+    if entry.sweep.segments is None:
+        return None
+    out = []
+    start = entry.sweep.start
+    for to, step in entry.sweep.segment_list():
+        out.append({"from": start, "to": to, "step": step})
+        start = to
+    return out
+
+
 class _Run:
     """한 번의 실행. DEVSIM 호출은 모두 ``execute`` 안(``engine.log`` 리다이렉트 아래)에서 일어난다."""
 
-    def __init__(self, ds: types.ModuleType, structure: Structure, out_dir: Path, source_text: str) -> None:
+    def __init__(
+        self, ds: types.ModuleType, structure: Structure, out_dir: Path, source_text: str, *, mesh: str, role: str
+    ) -> None:
         self.ds = ds
         self.structure = structure
         self.out_dir = out_dir
         self.source_text = source_text
+        self.mesh = mesh
+        self.role = role
         self.solver = structure.solver
-        region = structure.regions[0]
         self.spec = structure_spec(structure)
-        self.resolved = assemble.resolved_parameters(self.spec)[region.material]
+        self.resolved = assemble.resolved_parameters(self.spec)
+        self.grids = {entry.name: grid(entry.sweep.start, entry.sweep.segment_list()) for entry in structure.solve}
+        mosfet = structure.device is not None and structure.device.kind == "mosfet"
+        self.geometry = mosfet_geometry(structure) if mosfet else None
         self.info: DeviceInfo
         self.state: dict | None = None
         self.writer: RunWriter
         self.failed = False
+        self.diagnostics: dict = {}
         self._finished: set[str] = set()
         self._attempts: dict[str, int] = {}
 
     # 실행 -----------------------------------------------------------------
 
     def execute(self) -> None:
-        self.writer = RunWriter(self.out_dir, self._meta())
+        meta = self._meta()
+        self.linear_sweep = extraction.linear_gate_sweep(meta) if self.structure.dimension == 2 else None
+        self.writer = RunWriter(self.out_dir, meta)
         try:
             self._execute()
         except Exception as e:
@@ -113,42 +143,79 @@ class _Run:
             for entry in self.structure.solve:
                 if entry.name not in self._finished:
                     self._finish(entry.name, "failed", _failure(reason))
-            self.writer.close("failed", diagnostics={"failure": {"reason": reason}})
+            self.writer.close("failed", diagnostics={**self.diagnostics, "failure": {"reason": reason}})
             raise
+
+    def _device_meta(self) -> dict:
+        """run.json ``device``(D-13). 1D는 다이오드, MOSFET은 역할·기하·C_ox."""
+        if self.geometry is None:
+            return {"kind": "diode"}
+        device, g = self.structure.device, self.geometry
+        gate_material = next(r.material for r in self.structure.regions if r.name == g.gate_region)
+        eps_ox = self.resolved[gate_material]["eps_r"].value * CONSTANTS["eps_0"].value
+        return {
+            "kind": "mosfet",
+            "channel": device.channel,
+            "roles": {role: getattr(device, role) for role in ("gate", "source", "drain", "body")},
+            "L": g.L,
+            "t_ox": g.t_ox,
+            "W": g.W,
+            "C_ox": eps_ox / g.t_ox,
+            "x_j": g.x_j,
+            "n_a": g.n_a,
+            "n_d": g.n_d,
+            "gate_region": g.gate_region,
+            "semiconductor_region": g.semiconductor_region,
+        }
 
     def _meta(self) -> dict:
         s = self.solver
-        sweeps = [
-            {
-                "name": entry.name,
-                "contact": entry.sweep.contact,
-                "from": entry.sweep.start,
-                "to": entry.sweep.stop,
-                "step": entry.sweep.step,
-                "n_requested": len(targets(entry.sweep.start, entry.sweep.stop, entry.sweep.step)),
-            }
-            for entry in self.structure.solve
-        ]
+        sweeps = []
+        for entry in self.structure.solve:
+            points = self.grids[entry.name]
+            bias = dict(entry.bias) if entry.bias else None
+            sweeps.append(
+                {
+                    "name": entry.name,
+                    "contact": entry.sweep.contact,
+                    "from": entry.sweep.start,
+                    "to": points[-1],
+                    "step": entry.sweep.step,
+                    "n_requested": len(points) + (1 if bias else 0),
+                    "bias": bias,
+                    "segments": _segments(entry),
+                }
+            )
+        solver_settings = {
+            "max_iterations": s.max_iterations,
+            "relative_error": s.relative_error,
+            "absolute_error": s.absolute_error,
+            "potential_absolute_error": s.potential_absolute_error,
+            "min_step": s.min_step,
+            "max_retries": s.max_retries,
+            "equilibrium_max_iterations": EQUILIBRIUM_MAX_ITERATIONS,
+        }
+        if self.structure.dimension == 2:
+            solver_settings["mesh"] = self.mesh
         return {
             "name": self.structure.name,
             "solver": "devsim",
-            "role": "primary",
+            "role": self.role,
             "dimension": self.structure.dimension,
-            "units": UNITS,
+            "device": self._device_meta(),
+            "units": {
+                "length": "cm",
+                "potential": "V",
+                "concentration": "cm^-3",
+                "edge_current_density": "A/cm^2",
+                "terminal_current": _TERMINAL_CURRENT[self.structure.dimension],
+            },
             "current_method": "contact_current",
             "precision": {name: True for name in EXTENDED_PARAMETERS},
-            "solver_settings": {
-                "max_iterations": s.max_iterations,
-                "relative_error": s.relative_error,
-                "absolute_error": s.absolute_error,
-                "potential_absolute_error": s.potential_absolute_error,
-                "min_step": s.min_step,
-                "max_retries": s.max_retries,
-                "equilibrium_max_iterations": EQUILIBRIUM_MAX_ITERATIONS,
-            },
+            "solver_settings": solver_settings,
             "temperature": self.structure.temperature,
             "parameters": {
-                self.structure.regions[0].material: {name: p.as_dict() for name, p in self.resolved.items()}
+                material: {name: p.as_dict() for name, p in params.items()} for material, params in self.resolved.items()
             },
             "structure": self.structure.model_dump(mode="json", by_alias=True),
             "sweeps": sweeps,
@@ -156,15 +223,14 @@ class _Run:
         }
 
     def _execute(self) -> None:
-        region = self.structure.regions[0]
         self.writer.write_input(self.source_text)
-        self.info = build_device(self.ds, self.structure, self.spec)
+        self.info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh)
         regions, contacts = extract.mesh_arrays(self.ds, self.info)
         self.writer.write_mesh(
             regions,
             contacts,
-            region_materials={region.name: region.material},
-            contact_types={c.name: c.type for c in self.structure.contacts},
+            region_materials={r.name: r.material for r in self.structure.regions},
+            contact_types=self.info.contact_types,
         )
         self.state = self._equilibrate()
         usable = self.state is not None
@@ -173,8 +239,9 @@ class _Run:
                 usable = self._run_sweep(entry)
             else:
                 self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
-        diagnostics = None if usable else {"failure": {"reason": EQUILIBRIUM}}
-        self.writer.close("failed" if self.failed else "ok", diagnostics=diagnostics)
+        if not usable:
+            self.diagnostics["failure"] = {"reason": EQUILIBRIUM}
+        self.writer.close("failed" if self.failed else "ok", diagnostics=self.diagnostics or None)
 
     # 열평형 ---------------------------------------------------------------
 
@@ -200,7 +267,7 @@ class _Run:
         """소자를 새로 만들고 열평형을 다시 푼다(``self.state``가 None이면 실패)."""
         self.ds.reset_devsim()
         set_precision(self.ds, True)
-        self.info = build_device(self.ds, self.structure, self.spec)
+        self.info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh)
         self.state = self._equilibrate()
 
     # 스윕 -----------------------------------------------------------------
@@ -208,43 +275,91 @@ class _Run:
     def _run_sweep(self, entry) -> bool:
         """스윕 하나. 이어서 다음 스윕을 풀 수 있으면(열평형이 살아 있으면) True."""
         sweep = entry.sweep
-        grid = targets(sweep.start, sweep.stop, sweep.step)
-        for contact in self.info.contacts:
-            set_bias(self.ds, self.info.device, contact, 0.0)
-        extract.restore_solution(self.ds, self.info, self.state)
-        outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
-        self._record(entry.name, 0, sweep.contact, grid[0], 0.0, outcome)
-        if not outcome.converged:
-            self._rebuild()
-            if self.state is None:
-                self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
-                return False
-        self._store_point(entry.name, 0, sweep.contact, grid[0])
+        points = self.grids[entry.name]
+        bias = dict(entry.bias) if entry.bias else {}
+        offset = 1 if bias else 0  # D-9: 고정 바이어스가 있으면 점 1이 "고정 바이어스 + 스윕 전극 = from"이다.
+        fields = _FieldPoints(self, entry.name, points, offset)
 
-        def solve_at(bias: float) -> SolveOutcome:
-            set_bias(self.ds, self.info.device, sweep.contact, bias)
-            return self._solve(self.solver.max_iterations)
+        def store(point: int, value: float, fixed: bool) -> None:
+            biases = {c: 0.0 for c in self.info.contacts}
+            if fixed:
+                biases.update(bias)
+            biases[sweep.contact] = value
+            fields.push(point, value, biases, extract.currents(self.ds, self.info))
 
-        def log(point: int | None, bias: float, step: float, outcome: SolveOutcome) -> None:
-            self._record(entry.name, point, sweep.contact, bias, step, outcome)
+        try:
+            for contact in self.info.contacts:
+                set_bias(self.ds, self.info.device, contact, 0.0)
+            extract.restore_solution(self.ds, self.info, self.state)
+            outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
+            self._record(entry.name, 0, sweep.contact, points[0], 0.0, outcome)
+            if not outcome.converged:
+                self._rebuild()
+                if self.state is None:
+                    self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
+                    return False
+            store(0, points[0], fixed=False)
 
-        def on_point(point: int, bias: float) -> None:
-            self._store_point(entry.name, point, sweep.contact, bias)
+            result = self._ramp_bias(entry.name, bias)
+            if result is None:
+                if bias:
+                    store(1, points[0], fixed=True)
 
-        result = ramp(
-            solve_at,
-            grid[0],
-            grid[1:],
-            min_step=self.solver.min_step,
-            max_retries=self.solver.max_retries,
-            log=log,
-            on_point=on_point,
-        )
+                def solve_at(value: float) -> SolveOutcome:
+                    set_bias(self.ds, self.info.device, sweep.contact, value)
+                    return self._solve(self.solver.max_iterations)
+
+                def log(point: int | None, bias: float, step: float, outcome: SolveOutcome) -> None:
+                    self._record(entry.name, point, sweep.contact, bias, step, outcome)
+
+                result = ramp(
+                    solve_at,
+                    points[0],
+                    points[1:],
+                    min_step=self.solver.min_step,
+                    max_retries=self.solver.max_retries,
+                    first_point=offset + 1,
+                    log=log,
+                    on_point=lambda point, value: store(point, value, fixed=True),
+                )
+            fields.finish()
+        finally:
+            fields.drop()  # 예외로 빠져나와도 쥐고 있던 필드 배열을 놓는다(이미 수렴한 점의 I-V 행은 이미 썼다)
         if result.status == "failed":
             self._fail_sweep(entry.name, result.failure)
         else:
             self._finish(entry.name, "ok", None)
         return True
+
+    def _ramp_bias(self, sweep: str, bias: dict[str, float]):
+        """D-10: 고정 바이어스를 선언 순서대로 전극마다 0 V에서 올린다. 모두 닿으면 None, 실패하면 그 ``RampResult``.
+
+        solver_log의 point는 마지막 전극이 목표에 닿는 시도만 1이고, 앞 전극들의 시도는 빈 칸이다.
+        """
+        contacts = list(bias)
+        for k, contact in enumerate(contacts):
+            last = k == len(contacts) - 1
+
+            def solve_at(value: float, contact: str = contact) -> SolveOutcome:
+                set_bias(self.ds, self.info.device, contact, value)
+                return self._solve(self.solver.max_iterations)
+
+            def log(point, bias, step, outcome, contact: str = contact, last: bool = last) -> None:
+                self._record(sweep, point if last else None, contact, bias, step, outcome)
+
+            result = ramp(
+                solve_at,
+                0.0,
+                [bias[contact]],
+                min_step=self.solver.min_step,
+                max_retries=self.solver.max_retries,
+                first_point=1,
+                log=log,
+                on_point=lambda point, value: None,
+            )
+            if result.status == "failed":
+                return result
+        return None
 
     def _solve(self, maximum_iterations: int) -> SolveOutcome:
         return extract.dc_solve(
@@ -255,13 +370,6 @@ class _Run:
         )
 
     # 기록 -----------------------------------------------------------------
-
-    def _store_point(self, sweep: str, point: int, contact: str, bias: float) -> None:
-        biases = {c: 0.0 for c in self.info.contacts}
-        biases[contact] = bias
-        self.writer.add_point(
-            sweep, point, biases, extract.currents(self.ds, self.info), extract.fields(self.ds, self.info)
-        )
 
     def _record(
         self, sweep: str, point: int | None, contact: str | None, bias: float, step: float | None, outcome: SolveOutcome
@@ -282,3 +390,89 @@ class _Run:
     def _fail_sweep(self, sweep: str, failure: dict) -> None:
         self.failed = True
         self._finish(sweep, "failed", failure)
+
+
+class _FieldPoints:
+    """D-11: 필드를 저장할 점. 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*.
+
+    k*는 스윕 도중 지금까지의 (V_g, I_drain)으로 ``extraction.mobility_point``를 불러 처음 None이 아닌 격자 번호로 고정한다.
+    고정 바이어스 행(점 ``offset``부터)만 쓴다. 정하지 못하거나 스윕이 k*에 닿기 전에 멈추면 run.json
+    ``diagnostics.field_point``에 까닭을 남긴다.
+
+    첫 I_crit 교차 점 c에서 k*가 정해질 때 k*는 c이거나 직전 점 c-1이다(V_th가 [V_(c-1), V_c]에 있어 V_th + 1 V에서
+    더 가까운 점은 c-1 이상이다). 그래서 k*가 정해지기 전의 점은 I-V 행과 solver_log를 곧바로 쓰되(필드 없이)
+    그 점의 필드 배열만 한 점 늦게까지 쥐고 있다가, 다음 점에서 k*가 그 점이면 ``add_fields``로 필드 npz를
+    덧붙이고 아니면 버린다(2D 필드 한 벌만 쥔다). 어떤 끝(정상·실패·예외)이든 쥔 배열은 ``drop``으로 놓는다.
+    """
+
+    def __init__(self, run: _Run, sweep: str, points: list[float], offset: int) -> None:
+        self.run = run
+        self.sweep = sweep
+        self.points = points
+        self.offset = offset
+        self.every = run.structure.dimension == 1
+        self.last = len(points) - 1 + offset
+        self.watch = run.linear_sweep == sweep
+        self.drain = run.structure.device.drain if self.watch else None
+        self.i_crit = extraction.critical_current(run.geometry.L) if self.watch else None
+        self.vg: list[float] = []
+        self.i_d: list[float] = []
+        self.k: int | None = None
+        self.stored: set[int] = set()
+        self.held: tuple[int, dict, dict] | None = None  # (점, 바이어스, 필드): 필드만 한 점 늦게까지 쥔 이미 쓴 점
+
+    def push(
+        self, point: int, value: float, biases: dict[str, float], currents: dict[str, tuple[float, float, float]]
+    ) -> None:
+        """수렴한 점 하나를 관찰하고 I-V 행을 곧바로 쓴다(필드는 선택한 점만)."""
+        self._observe(point, value, currents)
+        self._release_held()
+        run = self.run
+        if self.every or point in (0, self.last, self.k):
+            self._write(point, biases, currents, extract.fields(run.ds, run.info))
+        else:
+            self._write(point, biases, currents, {})
+            if self.watch and self.k is None:
+                self.held = (point, biases, extract.fields(run.ds, run.info))
+
+    def _release_held(self) -> None:
+        """쥐고 있던 점의 필드를 놓는다. k*가 그 점이면 필드 npz를 덧붙여 쓴다."""
+        if self.held is None:
+            return
+        point, biases, values = self.held
+        self.held = None
+        if point == self.k:
+            self.run.writer.add_fields(self.sweep, point, biases, values)
+            self.stored.add(point)
+
+    def drop(self) -> None:
+        """쥐고 있는 필드 배열을 쓰지 않고 놓는다."""
+        self.held = None
+
+    def _write(self, point: int, biases: dict, currents: dict, values: dict) -> None:
+        self.run.writer.add_point(self.sweep, point, biases, currents, values)
+        if values:
+            self.stored.add(point)
+
+    def _observe(self, point: int, value: float, currents: dict[str, tuple[float, float, float]]) -> None:
+        if not self.watch or point < self.offset:
+            return
+        self.vg.append(value)
+        self.i_d.append(currents[self.drain][2])
+        if self.k is None:
+            k = extraction.mobility_point(self.points, self.vg, self.i_d, self.i_crit)
+            if k is not None:
+                self.k = k + self.offset
+
+    def finish(self) -> None:
+        """스윕이 끝나면(멈춰도) k*의 필드가 없을 때 까닭을 남긴다."""
+        if not self.watch:
+            return
+        if self.k is None:
+            crossed = any(i >= self.i_crit for i in self.i_d)
+            reason = "V_th를 구하지 못함(k* 없음)" if crossed else "I_crit 교차 없음(k* 없음)"
+        elif self.k not in self.stored:
+            reason = f"k* = 점 {self.k}의 필드를 저장하지 못했다(스윕이 그 점에 닿기 전에 멈췄다)"
+        else:
+            return
+        self.run.diagnostics["field_point"] = {"sweep": self.sweep, "reason": reason}
