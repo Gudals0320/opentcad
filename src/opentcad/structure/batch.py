@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, field_validator
 
 from opentcad.structure.schema import RunName, Structure, _Strict
 from opentcad.structure.validate import (
@@ -29,6 +29,8 @@ from opentcad.structure.validate import (
 )
 
 BATCH_VERSION = 1
+# 배치 출력 폴더의 파일 이름(E-7). 자식 폴더 이름(레이블)이 이것이거나 `.error.txt`로 끝나면 부딪친다.
+_RESERVED_LABELS = frozenset({"input.yaml", "batch.json", "batch-extract.json", "verify.json", "report.html"})
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,14 @@ class _BatchFile(_Strict):
     batch_version: Literal[1]
     name: RunName
     children: list[str] = Field(min_length=1)
+
+    @field_validator("batch_version", mode="before")
+    @classmethod
+    def _integer_one(cls, v: Any) -> Any:
+        # Literal[1]은 true와 1.0도 1로 받으므로 정수 1만 통과시킨다.
+        if type(v) is not int or v != BATCH_VERSION:
+            raise ValueError(f"정수 {BATCH_VERSION}만 쓸 수 있다: {v!r}")
+        return v
 
 
 def is_batch_file(path: str | Path) -> bool:
@@ -127,6 +137,8 @@ def load_batch(path: str | Path) -> BatchSpec:
         if not split:
             issues.append(Issue(loc, f"{child_path.name}: solve가 없는 구조는 배치 자식이 될 수 없다"))
         for child in split:
+            if child.label in _RESERVED_LABELS or child.label.endswith(".error.txt"):
+                issues.append(Issue(loc, f"{child_path.name}: 자식 이름이 배치 출력 파일 이름과 부딪치는 예약 이름이다: {child.label}"))
             if child.label in seen:
                 issues.append(Issue("children", f"자식 이름이 겹친다: {child.label}"))
             seen.add(child.label)

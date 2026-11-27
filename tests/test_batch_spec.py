@@ -71,6 +71,9 @@ GOOD_CHILDREN = "children:\n  - mosfet2d-L2p00.yaml\n"
     [
         ("batch_version: 2\nname: x\n" + GOOD_CHILDREN, "batch_version", "1"),
         ("batch_version: '1'\nname: x\n" + GOOD_CHILDREN, "batch_version", "1"),
+        ("batch_version: true\nname: x\n" + GOOD_CHILDREN, "batch_version", "1"),
+        ("batch_version: false\nname: x\n" + GOOD_CHILDREN, "batch_version", "1"),
+        ("batch_version: 1.0\nname: x\n" + GOOD_CHILDREN, "batch_version", "1"),
         ("name: x\n" + GOOD_CHILDREN, "batch_version", "필수"),
         ("batch_version: 1\nname: -bad\n" + GOOD_CHILDREN, "name", "name"),
         ("batch_version: 1\nchildren:\n  - mosfet2d-L2p00.yaml\n", "name", "필수"),
@@ -106,6 +109,29 @@ def test_rejects_child_with_structure_error(tmp_path):
     # 위치는 자식 번호, 문구는 `<파일 이름>: <원래 위치>: <원래 문구>`다.
     issues = _reject(path)
     assert issues == [("children.0", "bad.yaml: temperature: 온도는 양수여야 한다")]
+
+
+@pytest.mark.parametrize(
+    ("name", "solve"),
+    [
+        ("input", "yaml"),
+        ("batch", "json"),
+        ("batch-extract", "json"),
+        ("verify", "json"),
+        ("report", "html"),
+        ("trial.error", "txt"),
+        ("a.b.error", "txt"),
+    ],
+)
+def test_rejects_reserved_child_label(tmp_path, name, solve):
+    # 레이블이 배치 폴더의 파일 이름과 같거나 .error.txt로 끝나면 자식 폴더·오류 파일과 부딪친다(E-8).
+    raw = yaml.safe_load((SHORT / "mosfet2d-L2p00.yaml").read_text(encoding="utf-8"))
+    raw["name"] = name
+    raw["solve"] = [{**raw["solve"][0], "name": solve}]
+    (tmp_path / "reserved.yaml").write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    path = _write(tmp_path, "batch_version: 1\nname: x\nchildren:\n  - reserved.yaml\n", children=())
+    _assert_issue(_reject(path), "children.0", f"{name}.{solve}")
+    _assert_issue(_reject(path), "children.0", "예약")
 
 
 def test_rejects_structure_without_solve(tmp_path):
