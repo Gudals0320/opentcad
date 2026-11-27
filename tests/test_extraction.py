@@ -5,24 +5,32 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+
 import numpy as np
 import pytest
 
+from opentcad.results import load_run
 from opentcad.results.extraction import (
     ExtractionError,
     critical_current,
     dibl,
+    extract_run,
     fixed_bias_rows,
     gm_mobility,
     leakage_current,
     linear_gate_sweep,
+    load_extraction,
     mobility_point,
     nearest_index,
+    noise_floor,
     nonpositive_count,
     on_off,
     subthreshold_swing,
     threshold_voltage,
     vth_max_gm,
+    write_extraction,
 )
 
 S_MV = 80.0  # 합성 곡선의 SS [mV/dec]
@@ -413,3 +421,88 @@ def test_linear_gate_sweep_skips_reverse_sweep():
     }
     assert linear_gate_sweep(meta) == "idvg"
     assert linear_gate_sweep({"device": _device(), "sweeps": meta["sweeps"][:1]}) is None
+
+
+# ---- 잡음 바닥이 results에 있다(verify.compare는 같은 이름으로 다시 가져온다) ----
+
+
+def test_noise_floor_is_shared_with_verify_compare():
+    from opentcad.verify import compare
+
+    assert compare.noise_floor is noise_floor
+
+
+# ---- extract_run·write_extraction·load_extraction: 3단계 스모크 실행(stage3_smoke_run) ----
+
+
+def test_extract_run_on_smoke_run(stage3_smoke_run):
+    run = load_run(stage3_smoke_run)
+    doc = extract_run(run)
+    json.dumps(doc, allow_nan=False)  # NaN·Infinity 없음
+    assert doc["schema_version"] == 1 and doc["kind"] == "opentcad.extraction"
+    assert doc["device"] == {k: run.device[k] for k in ("kind", "channel", "L", "t_ox", "W", "C_ox")}
+    assert doc["i_crit"] == pytest.approx(critical_current(run.device["L"]), rel=1e-15)
+    assert doc["i_floor"] == noise_floor(run)
+    assert doc["linear_sweep"] == "idvg"
+    sweep = doc["sweeps"]["idvg"]
+    assert sweep["v_d"] == 0.05 and sweep["points"] == list(range(1, 15))
+    assert sweep["ss"]["n_points"] == 6 and len(sweep["ss"]["points"]) == 6
+    assert sweep["vth"]["points"] == [sweep["vth"]["points"][0], sweep["vth"]["points"][0] + 1]
+    field_points = next(s for s in run.meta["sweeps"] if s["name"] == "idvg")["field_points"]
+    assert sweep["mu_ext"]["point"] == field_points[1]
+    assert sweep["mu_ext"]["points"] == [field_points[1] - 1, field_points[1] + 1]
+    assert "error" not in sweep["vth_max_gm"] and len(sweep["vth_max_gm"]["points"]) == 3
+    assert doc["i_leak"] == pytest.approx(
+        float(np.min(np.abs(run.sweeps["idvg"].columns["I_drain"][run.sweeps["idvg"].columns["point"] >= 1]))), rel=1e-15)
+    # I_d <= 0인 점을 log10 전에 뺀 수(D-16)를 SS·V_th 값과 함께 적는다.
+    assert sweep["ss"]["nonpositive_count"] == 0 and sweep["vth"]["nonpositive_count"] == 0
+
+
+def test_extract_run_keeps_only_positive_gate_sweeps(tmp_path, stage3_smoke_run):
+    path = tmp_path / "run"
+    shutil.copytree(stage3_smoke_run, path)
+    meta = json.loads((path / "run.json").read_text(encoding="utf-8"))
+    reverse = {**meta["sweeps"][0], "name": "rev", "from": 2.55, "to": 0.0}
+    drain = {**meta["sweeps"][0], "name": "idvd", "contact": "drain"}
+    for sweep in (reverse, drain):
+        sweep["iv"] = f"{sweep['name']}.iv.csv"
+        shutil.copy(path / "idvg.iv.csv", path / sweep["iv"])
+    meta["sweeps"] += [reverse, drain]
+    (path / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    assert list(extract_run(load_run(path))["sweeps"]) == ["idvg"]
+
+
+def test_extract_run_records_errors_per_value_without_raising(tmp_path, stage3_smoke_run):
+    path = tmp_path / "run"
+    shutil.copytree(stage3_smoke_run, path)
+    meta = json.loads((path / "run.json").read_text(encoding="utf-8"))
+    meta["device"]["L"] = 1e-6  # I_crit = 0.1 A/cm: 스윕 최대 전류(0.05 A/cm)가 닿지 않는다
+    (path / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    sweep = extract_run(load_run(path))["sweeps"]["idvg"]
+    for name in ("vth", "ss", "mu_ext"):
+        assert set(sweep[name]) == {"error"} and sweep[name]["error"], name
+    json.dumps(sweep, allow_nan=False)
+
+
+def test_extract_run_rejects_non_mosfet_run(tmp_path, stage3_smoke_run):
+    path = tmp_path / "run"
+    shutil.copytree(stage3_smoke_run, path)
+    meta = json.loads((path / "run.json").read_text(encoding="utf-8"))
+    meta["device"] = {"kind": "diode"}
+    (path / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(ExtractionError, match="MOSFET"):
+        extract_run(load_run(path))
+
+
+def test_write_and_load_extraction_roundtrip(tmp_path, stage3_smoke_run):
+    path = tmp_path / "run"
+    shutil.copytree(stage3_smoke_run, path)
+    computed = load_extraction(path)  # 파일이 없으면 extract_run
+    assert not (path / "extract.json").exists()
+    out = write_extraction(path)
+    assert out == path / "extract.json"
+    assert json.loads(out.read_text(encoding="utf-8")) == computed
+    assert load_extraction(path) == computed
+    # 파일이 있으면 그 내용을 읽는다(다시 계산하지 않는다)
+    out.write_text(json.dumps({"schema_version": 1, "marker": True}), encoding="utf-8")
+    assert load_extraction(path) == {"schema_version": 1, "marker": True}

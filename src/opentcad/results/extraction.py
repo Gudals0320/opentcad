@@ -1,6 +1,7 @@
-"""I-V 곡선에서 V_th·SS·이동도·DIBL·Ion/Ioff를 뽑는 순수 함수(numpy만).
+"""I-V 곡선에서 V_th·SS·이동도·DIBL·Ion/Ioff를 뽑는 함수와, 결과 폴더의 추출 파일 extract.json(`extract_run`·`write_extraction`·
+`load_extraction`, 형식은 format.md)과 전류 잡음 바닥(`noise_floor`, docs/testing.md §0.3).
 
-devsim·verify·run을 가져오지 않고 파일도 읽고 쓰지 않는다. 입력은 같은 길이의 배열이고 V_g는 오름차순이다.
+devsim·verify·run을 가져오지 않는다. 곡선 함수는 파일을 읽고 쓰지 않고 numpy 배열만 받는다. 입력은 같은 길이의 배열이고 V_g는 오름차순이다.
 전류는 단위 폭당(A/cm), 길이는 cm, 전압은 V, C_ox는 F/cm²다(내부 단위). 정의는 docs/testing.md §0.8과 같다.
 
 - I_crit = 1e-7 A × W/L. 2D에서는 W = 1 cm(전류가 A/cm)라 1e-7/L이다.
@@ -17,15 +18,22 @@ devsim·verify·run을 가져오지 않고 파일도 읽고 쓰지 않는다. �
   1000 I_floor로 두고 Ion/Ioff는 하한으로 적는다.
 
 값마다 쓴 점 번호(배열 안 번호)를 함께 돌려준다. 호출한 쪽이 실제 point 번호로 바꿔 저장한다.
-I_d ≤ 0인 점은 log10 전에 빠지는데, 빠진 수는 `nonpositive_count`로 얻는다. extract_run(할 일 9)이 SS·V_th 값과 함께 기록한다(D-16).
+I_d ≤ 0인 점은 log10 전에 빠지는데, 빠진 수는 `nonpositive_count`로 얻는다. extract_run이 SS·V_th 값과 함께 기록한다(D-16).
 """
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import numpy as np
+
+from opentcad.results.reader import Run, Sweep, load_run
+
+SCHEMA_VERSION = 1
+KIND = "opentcad.extraction"
 
 # 고정 바이어스를 같은 값으로 보는 허용치 [V] (D-15)
 BIAS_TOLERANCE = 1e-9
@@ -211,3 +219,160 @@ def mobility_point(grid: Sequence[float], vg_so_far, i_d_so_far, i_crit: float) 
     except ExtractionError:
         return None
     return nearest_index(grid, vth + MOBILITY_OFFSET)
+
+
+# 잡음 바닥(docs/testing.md §0.3) -----------------------------------------------------------------
+
+
+def _contacts(sweep: Sweep) -> list[str]:
+    return [name[2:] for name in sweep.columns if name.startswith("V_")]
+
+
+def _zero_mask(sweep: Sweep) -> np.ndarray:
+    volts = np.stack([sweep.columns[f"V_{c}"] for c in _contacts(sweep)])
+    return np.all(volts == 0.0, axis=0)
+
+
+def zero_bias_points(sweep: Sweep) -> set[int]:
+    """모든 V_<전극> 열이 0인 point 번호(열평형 점)."""
+    return {int(p) for p in sweep.columns["point"][_zero_mask(sweep)]}
+
+
+def _currents(sweep: Sweep) -> np.ndarray:
+    """(전극 수, 점 수) 전극별 전체 전류."""
+    return np.stack([sweep.columns[f"I_{c}"] for c in _contacts(sweep)])
+
+
+def _zero_level(run: Run) -> float:
+    """모든 전극 0 V인 점의 max_c |I_c|(그런 점이 없으면 0)."""
+    level = 0.0
+    for sweep in run.sweeps.values():
+        mask = _zero_mask(sweep)
+        if mask.any():
+            level = max(level, float(np.max(np.abs(_currents(sweep)[:, mask]))))
+    return level
+
+
+def _kcl_sums(sweep: Sweep) -> np.ndarray:
+    """점마다 |Σ_c I_c|."""
+    return np.abs(np.sum(_currents(sweep), axis=0))
+
+
+def noise_floor(run: Run) -> float:
+    """I_floor = max(모든 전극 0 V 점의 max_c|I_c|, 모든 점의 max|Σ_c I_c|). §0.3."""
+    kcl = max((float(np.max(_kcl_sums(s), initial=0.0)) for s in run.sweeps.values()), default=0.0)
+    return max(_zero_level(run), kcl)
+
+
+# 추출 파일 ---------------------------------------------------------------------------------
+
+
+def sweep_curve(run: Run, decl: Mapping) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """스윕 선언 하나의 (point 번호, V_g, I_drain). 고정 바이어스 행만이다(점 0 같은 다른 바이어스 행은 뺀다)."""
+    columns = run.sweeps[decl["name"]].columns
+    rows = fixed_bias_rows(columns, decl.get("bias") or {})
+    return (
+        columns["point"][rows].astype(int),
+        columns[f"V_{decl['contact']}"][rows],
+        columns[f"I_{run.device['roles']['drain']}"][rows],
+    )
+
+
+def _attempt(compute) -> dict:
+    """값 하나를 구한다. 정의를 만족하지 못하면 예외 대신 {"error": 까닭}을 돌려준다."""
+    try:
+        return compute()
+    except ExtractionError as exc:
+        return {"error": str(exc)}
+
+
+def _extract_sweep(run: Run, decl: Mapping, i_crit: float, i_floor: float) -> dict:
+    device = run.device
+    points, vg, i_d = sweep_curve(run, decl)
+    v_d = float((decl.get("bias") or {}).get(device["roles"]["drain"], 0.0))
+    out: dict = {"v_d": v_d, "points": [int(p) for p in points]}
+    if points.size == 0:
+        for name in ("vth", "ss", "mu_ext", "vth_max_gm"):
+            out[name] = {"error": "고정 바이어스 행이 없다"}
+        return out
+    n_dropped = nonpositive_count(i_d)
+
+    def vth_value() -> dict:
+        value, pair = threshold_voltage(vg, i_d, i_crit)
+        return {"value": value, "points": [int(points[k]) for k in pair], "nonpositive_count": n_dropped}
+
+    def ss_value() -> dict:
+        value, used = subthreshold_swing(vg, i_d, i_crit, i_floor=i_floor, i_leak=leakage_current(i_d))
+        return {"value": value, "points": [int(points[k]) for k in used], "n_points": len(used),
+                "nonpositive_count": n_dropped}
+
+    def mu_value() -> dict:
+        if v_d <= 0.0:
+            raise ExtractionError("V_d가 0 V 이하라 이동도를 정의할 수 없다")
+        mu = gm_mobility(vg, i_d, out["vth"]["value"], length=device["L"], width=device["W"],
+                         c_ox=device["C_ox"], v_d=v_d)
+        return {"value": mu["mu_ext"], "gm": mu["gm"], "point": int(points[mu["point"]]),
+                "points": [int(points[k]) for k in mu["points"]], "vg": mu["vg"]}
+
+    def max_gm_value() -> dict:
+        value, rows = vth_max_gm(vg, i_d, v_d)
+        return {"value": value, "points": [int(points[k]) for k in rows]}
+
+    out["vth"] = _attempt(vth_value)
+    out["ss"] = _attempt(ss_value)
+    out["mu_ext"] = (
+        {"error": f"V_th를 구하지 못해 이동도를 정의할 수 없다: {out['vth']['error']}"}
+        if "error" in out["vth"] else _attempt(mu_value)
+    )
+    out["vth_max_gm"] = _attempt(max_gm_value)
+    return out
+
+
+def extract_run(run: Run) -> dict:
+    """MOSFET 실행에서 extract.json 내용(format.md)을 만든다. 값마다의 오류는 {"error": 까닭}이고 예외를 내지 않는다.
+
+    sweeps에는 gate 역할 전극을 오름차순(마지막 목표 > from)으로 스윕하는 스윕만 든다. i_leak는 선형 게이트 스윕의
+    min |I_drain|이고 그 스윕이 없으면 null이다.
+    """
+    device = run.device
+    if device.get("kind") != "mosfet":
+        raise ExtractionError("MOSFET 실행이 아니라 추출할 수 없다")
+    i_crit = critical_current(device["L"], device["W"])
+    i_floor = noise_floor(run)
+    linear = linear_gate_sweep(run.meta)
+    sweeps = {
+        decl["name"]: _extract_sweep(run, decl, i_crit, i_floor)
+        for decl in run.meta["sweeps"]
+        if decl["contact"] == device["roles"]["gate"] and decl["to"] > decl["from"]
+    }
+    i_leak = None
+    if linear is not None and sweeps[linear]["points"]:
+        i_leak = leakage_current(sweep_curve(run, next(d for d in run.meta["sweeps"] if d["name"] == linear))[2])
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "kind": KIND,
+        "device": {key: device[key] for key in ("kind", "channel", "L", "t_ox", "W", "C_ox")},
+        "i_crit": i_crit,
+        "i_floor": i_floor,
+        "i_leak": i_leak,
+        "linear_sweep": linear,
+        "sweeps": sweeps,
+    }
+
+
+def write_extraction(run_dir: str | Path) -> Path:
+    """run_dir/extract.json을 쓴다(UTF-8, NaN 없음)."""
+    run_dir = Path(run_dir)
+    path = run_dir / "extract.json"
+    path.write_text(
+        json.dumps(extract_run(load_run(run_dir)), ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return path
+
+
+def load_extraction(run_dir: str | Path) -> dict:
+    """run_dir/extract.json을 읽는다. 파일이 없으면 결과 파일에서 `extract_run`으로 만든다(쓰지는 않는다)."""
+    path = Path(run_dir) / "extract.json"
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return extract_run(load_run(run_dir))

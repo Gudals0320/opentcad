@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from opentcad.results import Run, Sweep
+from opentcad.results.extraction import _contacts, _kcl_sums, _zero_level, noise_floor, zero_bias_points
 
 FLOOR_FACTOR = 1000.0  # §0.4 제외 문턱 = 1000 * max(I_floor,A, I_floor,B)
 POINTWISE_FACTOR = 1e7  # S1-8 제외 문턱 = 1e7 * 점별 바닥
@@ -39,46 +40,6 @@ class Comparison:
     floor_a: float
     floor_b: float
     pointwise: bool
-
-
-def _contacts(sweep: Sweep) -> list[str]:
-    return [name[2:] for name in sweep.columns if name.startswith("V_")]
-
-
-def _zero_mask(sweep: Sweep) -> np.ndarray:
-    volts = np.stack([sweep.columns[f"V_{c}"] for c in _contacts(sweep)])
-    return np.all(volts == 0.0, axis=0)
-
-
-def zero_bias_points(sweep: Sweep) -> set[int]:
-    """모든 V_<전극> 열이 0인 point 번호(열평형 점)."""
-    return {int(p) for p in sweep.columns["point"][_zero_mask(sweep)]}
-
-
-def _currents(sweep: Sweep) -> np.ndarray:
-    """(전극 수, 점 수) 전극별 전체 전류."""
-    return np.stack([sweep.columns[f"I_{c}"] for c in _contacts(sweep)])
-
-
-def _zero_level(run: Run) -> float:
-    """모든 전극 0 V인 점의 max_c |I_c|(그런 점이 없으면 0)."""
-    level = 0.0
-    for sweep in run.sweeps.values():
-        mask = _zero_mask(sweep)
-        if mask.any():
-            level = max(level, float(np.max(np.abs(_currents(sweep)[:, mask]))))
-    return level
-
-
-def _kcl_sums(sweep: Sweep) -> np.ndarray:
-    """점마다 |Σ_c I_c|."""
-    return np.abs(np.sum(_currents(sweep), axis=0))
-
-
-def noise_floor(run: Run) -> float:
-    """I_floor = max(모든 전극 0 V 점의 max_c|I_c|, 모든 점의 max|Σ_c I_c|). §0.3."""
-    kcl = max((float(np.max(_kcl_sums(s), initial=0.0)) for s in run.sweeps.values()), default=0.0)
-    return max(_zero_level(run), kcl)
 
 
 def _bias(sweep: Sweep, row: int) -> dict[str, float]:

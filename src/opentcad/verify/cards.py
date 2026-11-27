@@ -6,10 +6,9 @@
 
 from __future__ import annotations
 
-import functools
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +16,7 @@ import numpy as np
 from opentcad.physics.params import CONSTANTS
 from opentcad.results import ResultsError, Run, load_run
 from opentcad.verify.analytic import builtin_potential, short_diode_current
+from opentcad.verify.card import SCHEMA_VERSION, Card, card_factory, not_applicable, unjudged
 from opentcad.verify.compare import (
     STATUS_OK,
     Comparison,
@@ -24,9 +24,8 @@ from opentcad.verify.compare import (
     noise_floor,
     zero_bias_points,
 )
+from opentcad.verify.cards_mosfet import run_cards_mosfet, write_verify_mosfet
 from opentcad.verify.reference import end_contacts, reference_applicable, single_region
-
-SCHEMA_VERSION = 1
 
 # id -> (제목, 허용치, 단위)
 CARDS: dict[str, tuple[str, float, str]] = {
@@ -46,34 +45,9 @@ PSI_LIMIT = 1e-6  # S1-8 전위 허용, V
 UNIFORM_RTOL = 1e-9
 
 
-@dataclass
-class Card:
-    id: str
-    title: str
-    passed: bool | None  # None = 해당 없음
-    value: float | None
-    limit: float
-    unit: str
-    details: dict = field(default_factory=dict)
-
-
-def _card(card_id: str):
-    """fn(*runs) -> (passed, value, details)를 Card를 돌려주는 함수로 만든다. 판정 못 하면 passed False."""
-    title, limit, unit = CARDS[card_id]
-
-    def wrap(fn: Callable[..., tuple[bool | None, float | None, dict]]):
-        @functools.wraps(fn)
-        def inner(*runs: Run | None) -> Card:
-            try:
-                passed, value, details = fn(*runs)
-            except (ResultsError, ValueError, KeyError) as exc:
-                return Card(card_id, title, False, None, limit, unit,
-                            {"reason": f"{type(exc).__name__}: {exc}"})
-            return Card(card_id, title, passed, value, limit, unit, details)
-
-        return inner
-
-    return wrap
+_card = card_factory(CARDS)
+_unjudged = partial(unjudged, CARDS)
+_not_applicable = partial(not_applicable, CARDS)
 
 
 # 공통 도우미 ------------------------------------------------------------------------------
@@ -297,16 +271,6 @@ def card_s1_8(d: Run, r: Run):
 # 실행·기록 --------------------------------------------------------------------------------
 
 
-def _unjudged(card_id: str, reason: str) -> Card:
-    title, limit, unit = CARDS[card_id]
-    return Card(card_id, title, False, None, limit, unit, {"reason": reason})
-
-
-def _not_applicable(card_id: str, reason: str) -> Card:
-    title, limit, unit = CARDS[card_id]
-    return Card(card_id, title, None, None, limit, unit, {"reason": reason})
-
-
 def _child(primary: Run, label: str) -> tuple[Run | None, str | None]:
     try:
         return primary.child(label), None
@@ -317,10 +281,14 @@ def _child(primary: Run, label: str) -> tuple[Run | None, str | None]:
 def run_cards(primary_dir: Path) -> list[Card]:
     """primary_dir과 그 children(ref, ref-fine)을 읽어 카드 8장을 만든다. 없는 하위 실행에 기대는 카드는 passed False.
 
+    run.json device.kind가 mosfet이면 S3 카드 7장을 만든다(cards_mosfet, D-19).
+
     참조 솔버가 풀 수 없는 모델 조합이면(``reference_applicable``) 참조 솔버·해석식에 기대는 S1-1·3·4·6·7·8은
     그 까닭으로 해당 없음(None)이고, 참조 실행 없이 판정하는 S1-2·S1-5만 판정한다.
     """
     d = load_run(primary_dir)
+    if d.device["kind"] == "mosfet":
+        return run_cards_mosfet(primary_dir)
     applicable, reason = reference_applicable(d)
     if not applicable:
         judged = {"S1-2": card_s1_2(d), "S1-5": card_s1_5(d)}
@@ -351,9 +319,11 @@ def _max_edge_spread(run: Run | None) -> float | None:
 
 
 def write_verify(primary_dir: Path, cards: list[Card]) -> Path:
-    """primary_dir/verify.json을 쓴다(UTF-8, NaN 없음). 리포트가 이 파일을 읽는다."""
+    """primary_dir/verify.json을 쓴다(UTF-8, NaN 없음). 리포트가 이 파일을 읽는다. mosfet이면 S3 형식이다(cards_mosfet)."""
     primary_dir = Path(primary_dir)
     d = load_run(primary_dir)
+    if d.device["kind"] == "mosfet":
+        return write_verify_mosfet(primary_dir, cards)
     r, _ = _child(d, "ref")
     f, _ = _child(d, "ref-fine")
     s1_2 = next((c for c in cards if c.id == "S1-2"), None)
