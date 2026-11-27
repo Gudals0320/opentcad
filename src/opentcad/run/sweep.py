@@ -45,9 +45,12 @@ def targets(start: float, stop: float, step: float) -> list[float]:
 
 def grid(start: float, segments: Sequence[tuple[float, float]]) -> list[float]:
     """start에서 시작해 구간 (to, step)마다 다른 간격으로 잇는 목표 바이어스 격자(start 포함)."""
-    points = [start]
+    points: list[float] = []
+    current = start
     for to, step in segments:
-        points.extend(targets(points[-1], to, step)[1:])
+        segment = targets(current, to, step)
+        points.extend(segment if not points else segment[1:])
+        current = to
     return points
 
 

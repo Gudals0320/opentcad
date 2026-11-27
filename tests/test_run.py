@@ -59,6 +59,11 @@ def test_grid_single_segment_equals_targets():
     assert grid(0.0, [(0.8, 0.05)]) == targets(0.0, 0.8, 0.05)
 
 
+def test_grid_single_segment_equals_targets_for_unrepresentable_start():
+    start, stop = 0.125 + 2**-44, 0.375 + 2**-44  # 12자리 반올림이 start를 바꾸는 경우
+    assert grid(start, [(stop, 0.125)]) == targets(start, stop, 0.125)
+
+
 def test_grid_reverse_segments():
     points = grid(0.0, [(-0.2, 0.1), (-0.5, 0.05)])
     assert points == pytest.approx([0.0, -0.1, -0.2, -0.25, -0.3, -0.35, -0.4, -0.45, -0.5])
