@@ -340,6 +340,8 @@ def _extraction_section(run: Run, data: MosfetFigureData, cards: list[dict]) -> 
     ]
     if data.sweep is None:
         rows.insert(0, ("선형 게이트 스윕", None, "", "없음: 추출·해석식 비교 대상이 아니다"))
+    elif data.kstar_reason:  # k*가 기록되지 않았거나 닿지 못했다: 선형 그림에 V_th + 1 V 표식이 없는 까닭
+        rows.insert(3, ("k*", None, "", f"점 없음: {data.kstar_reason}"))
     body = "\n".join(
         f'<tr><th scope="row">{_esc(label)}</th><td class="num">{_num(value)}</td><td>{_esc(unit)}</td><td>{_esc(note)}</td></tr>'
         for label, value, unit, note in rows)

@@ -17,6 +17,9 @@ import pytest
 from matplotlib.axes import Axes
 
 from opentcad.report import build_report
+from opentcad.run import run_structure, runner
+from opentcad.run.sweep import SolveOutcome
+from opentcad.structure import load_structure
 from opentcad.report.html import _summary
 from opentcad.report.figures_mosfet import MOSFET_CAPTIONS, MOSFET_FIGURES, MosfetFigureData, id_vg_log
 from opentcad.results import extraction, load_run
@@ -24,7 +27,9 @@ from opentcad.results import extraction, load_run
 pytestmark = pytest.mark.filterwarnings("error::UserWarning")
 
 DATA_URI = "data:image/svg+xml;base64,"
+SMOKE = Path(__file__).resolve().parent / "data" / "stage3" / "mosfet2d_smoke.yaml"
 MAPS = slice(3, 7)  # 9개 중 단면 맵 4개
+STALL_ABOVE = 1.45  # 실패 스윕 시험: 이 게이트 전압 위에서는 solve가 수렴하지 않는다
 K_STAR_MAPS = (4, 6)
 
 
@@ -206,12 +211,15 @@ def test_without_linear_sweep_linear_figures_and_kstar_maps_are_empty(mosfet_dir
     assert "선형 게이트 스윕" in re.search(r'<section id="extraction">.*?</section>', html, re.DOTALL).group(0)
 
 
-def test_without_extract_json_builds_with_reason(mosfet_dir, tmp_path):
+def test_without_extract_json_takes_kstar_from_run_json(mosfet_dir, tmp_path):
+    """extract.json이 없어도 k*는 run.json이 기록한 값(field_points의 둘째 점)이라 맵이 그려진다."""
+    full = MosfetFigureData.from_run(load_run(mosfet_dir))
     run_dir = tmp_path / "run"
     shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html", "extract.json"))
+    data = MosfetFigureData.from_run(load_run(run_dir))
+    assert data.kstar == full.kstar and data.notes == {} and data.kstar_reason is None
     html = build_report(run_dir).read_text(encoding="utf-8")
-    assert html.count(DATA_URI) == 9
-    assert html.count("그림 없음: extract.json가 없다") == 2
+    assert html.count(DATA_URI) == 9 and "그림 없음:" not in html
 
 
 def _copy(mosfet_dir: Path, tmp_path: Path) -> Path:
@@ -278,3 +286,66 @@ def test_warning_tile_follows_severity_not_failure(mosfet_dir):
     assert "<span>경고</span>" in stats
     stats, _ = _summary(run, [card, {**card, "id": "x", "passed": False}])  # severity 없는 다이오드 꼴 카드
     assert "경고" not in stats and '<b>1</b><span>카드 실패</span>' in stats
+
+
+@pytest.fixture(scope="module")
+def failed_sweep_dir(mosfet_dir, tmp_path_factory) -> Path:
+    """실제 러너의 실패 스윕: 게이트 solve가 1.45 V 위에서 수렴하지 않아 러너가 정한 k*(점 13, 2.0 V)에 닿기 전에 멈춘다."""
+    original = runner.ramp
+
+    def gate_stalls(solve_at, start, targets, **kw):
+        if kw["first_point"] == 2:  # 게이트 램프(앞 전극 램프는 불변)
+            inner = solve_at
+            solve_at = lambda value: SolveOutcome(False, 0, ()) if value > STALL_ABOVE + 1e-9 else inner(value)  # noqa: E731
+        return original(solve_at, start, targets, **kw)
+
+    out = tmp_path_factory.mktemp("report-mosfet-failed") / "run"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(runner, "ramp", gate_stalls)
+        run_structure(load_structure(SMOKE), out, source_text=SMOKE.read_text(encoding="utf-8"))
+    run = load_run(out)
+    doc = extraction.extract_run(run)  # 실제 추출기: 수렴한 행만으로 V_th는 구하나 mu_ext는 중앙 차분 오류다
+    (out / "extract.json").write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    full = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))  # 카드 값은 시험용
+    (out / "verify.json").write_text(json.dumps(_verify_doc(full), ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    return out
+
+
+def test_failed_sweep_shows_no_kstar_instead_of_last_converged_point(failed_sweep_dir, mosfet_dir):
+    meta = load_run(failed_sweep_dir).meta
+    decl, reached = meta["sweeps"][0], load_run(failed_sweep_dir).sweeps["idvg"].columns["point"]
+    full_k = MosfetFigureData.from_run(load_run(mosfet_dir)).kstar
+    assert decl["status"] == "failed" and decl["field_points"] == [0] and int(reached.max()) < full_k
+    reason = meta["diagnostics"]["field_point"]["reason"]
+    assert f"k* = 점 {full_k}의 필드를 저장하지 못했다" in reason
+    # extract.json이 마지막 수렴 행(점 12)을 k*로 보더라도 리포트는 러너가 기록한 k*만 따른다
+    for mu in (None, {"value": 1.0, "gm": 1.0, "point": int(reached.max()), "points": [], "vg": 1.0}):
+        run_dir = failed_sweep_dir.parent / f"mu-{mu is None}"
+        shutil.copytree(failed_sweep_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))
+        if mu is not None:
+            extract = json.loads((run_dir / "extract.json").read_text(encoding="utf-8"))
+            extract["sweeps"]["idvg"]["mu_ext"] = mu
+            (run_dir / "extract.json").write_text(json.dumps(extract, ensure_ascii=False), encoding="utf-8")
+        data = MosfetFigureData.from_run(load_run(run_dir))
+        assert data.kstar is None and data.fields_k is None and data.kstar_reason == reason
+        assert set(data.notes) == {"map_potential_kstar", "map_electrons_kstar"}
+        assert all(note == reason for note in data.notes.values())
+
+
+def test_failed_sweep_report_has_no_marker_and_shows_the_recorded_reason(failed_sweep_dir, monkeypatch):
+    run = load_run(failed_sweep_dir)
+    reason = run.meta["diagnostics"]["field_point"]["reason"]
+    labels: list[str | None] = []
+    original = Axes.plot
+    monkeypatch.setattr(Axes, "plot", lambda self, *a, **kw: (labels.append(kw.get("label")), original(self, *a, **kw))[1])
+    html = build_report(failed_sweep_dir).read_text(encoding="utf-8")
+    assert "$V_{th}$ + 1 V" not in labels and "$k^*$" not in labels  # 다른 점에 표식을 찍지 않는다
+    svgs = _svgs(html)
+    assert all("<image" not in svgs[k] for k in K_STAR_MAPS) and "<image" in svgs[3] and "<image" in svgs[5]
+    assert html.count("그림 없음:") == 2 and html.count(_esc_reason(reason)) == 3  # 맵 사유 2개 + 추출값 표의 k* 행
+    section = re.search(r'<section id="extraction">.*?</section>', html, re.DOTALL).group(0)
+    assert "<th scope=\"row\">k*</th>" in section and _esc_reason(reason) in section
+
+
+def _esc_reason(reason: str) -> str:
+    return reason.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

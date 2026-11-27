@@ -1,7 +1,8 @@
 """MOSFET 리포트 그림 9개(SVG 바이트). figures.py와 같은 RC·FIGSIZE·색 토큰을 쓰고 devsim을 import하지 않는다.
 
 입력은 결과 파일을 읽은 Run과 추출 단계가 쓴 extract.json(형식은 results/format.md)이다. 선형 게이트 스윕(D-15)의 고정
-바이어스 행으로 I_d–V_g·g_m을 그리고, 단면 맵은 점 0과 k*(D-11)의 저장 필드를 쓴다. 그릴 수 없는 그림은 "no data"로
+바이어스 행으로 I_d–V_g·g_m을 그리고, 단면 맵은 점 0과 k*(D-11)의 저장 필드를 쓴다.
+k*는 다시 구하지 않고 기록된 값만 쓴다(extract.json mu_ext.point, 없으면 run.json의 field_points·diagnostics.field_point). 그릴 수 없는 그림은 "no data"로
 비우고(그림 안 글자는 ASCII·mathtext뿐) 한글 까닭은 `notes`에 담아 HTML이 그림 아래에 보인다.
 추출값·카드 판정은 계산하지 않는다(extract.json과 verify.json에서 읽기만 한다).
 """
@@ -55,6 +56,7 @@ class MosfetFigureData:
     fields0: Fields | None  # 점 0의 필드
     fields_k: Fields | None  # 점 k*의 필드
     notes: dict[str, str] = field(default_factory=dict)  # 그림 함수 이름 -> 비운 까닭(한글)
+    kstar_reason: str | None = None  # k*가 없을 때 그 까닭(표에 보인다)
 
     @classmethod
     def from_run(cls, primary: Run) -> MosfetFigureData:
@@ -67,6 +69,7 @@ class MosfetFigureData:
         vg = i_d = empty
         points = np.array([], dtype=np.int64)
         kstar = None
+        kstar_reason = None
         fields_k = None
         if sweep is None:
             for name in _LINEAR_FIGURES + _KSTAR_FIGURES:
@@ -80,18 +83,10 @@ class MosfetFigureData:
             if len(points) == 0:
                 for name in _LINEAR_FIGURES:
                     notes[name] = NO_POINTS
-            mu, vth = _entry(extract, sweep, "mu_ext"), _entry(extract, sweep, "vth")
-            reason = None
-            if extract is None:
-                reason = f"{EXTRACT_FILE}가 없다"
-            elif mu is not None and "error" not in mu:
-                kstar = int(mu["point"])
-            elif vth is not None and "error" not in vth and len(points):
-                # k*가 끝 점이라 g_m(중앙 차분)을 못 구해도 D-11의 k*는 정의된다: V_th + 1 V에 가장 가까운 점
-                kstar = int(points[extraction.nearest_index(vg, vth["value"] + extraction.MOBILITY_OFFSET)])
+            kstar, reason = _recorded_kstar(meta, decl, _entry(extract, sweep, "mu_ext"))
+            if kstar is None:
+                kstar_reason = reason
             else:
-                reason = "추출값 mu_ext가 없다" if mu is None else f"k*를 구하지 못했다: {mu['error']}"
-            if kstar is not None:
                 fields_k, reason = _load(primary, sweep, kstar)
             if reason:
                 for name in _KSTAR_FIGURES:
@@ -106,7 +101,7 @@ class MosfetFigureData:
             fields = {"fields0": fields0, "fields_k": fields_k}[fields]
             if fields is not None and not any(quantity in values for values in fields.node.values()):
                 notes[name] = f"필드에 {quantity}가 없다"
-        return cls(primary, extract, sweep, vg, i_d, points, kstar, fields0, fields_k, notes)
+        return cls(primary, extract, sweep, vg, i_d, points, kstar, fields0, fields_k, notes, kstar_reason)
 
     def entry(self, key: str) -> dict | None:
         """선형 스윕의 추출 항목(vth·ss·mu_ext·vth_max_gm). 없거나 못 구했으면(`error`) None."""
@@ -122,6 +117,26 @@ def _entry(extract: dict | None, sweep: str | None, key: str) -> dict | None:
     if extract is None or sweep is None:
         return None
     return ((extract.get("sweeps") or {}).get(sweep) or {}).get(key)
+
+
+def _recorded_kstar(meta: dict, decl: dict, mu: dict | None) -> tuple[int | None, str | None]:
+    """기록된 k*(D-11)와 없을 때의 까닭. 러너가 k*를 못 정했거나 그 점에 닿기 전에 멈췄으면(diagnostics.field_point)
+    k*의 필드는 저장되지 않았으니 다른 점으로 바꿔 짚지 않는다."""
+    stored = decl["field_points"]  # 보통 [0, k*, 마지막 점]
+    unreached = (meta.get("diagnostics") or {}).get("field_point")
+    if unreached is not None and unreached.get("sweep") != decl["name"]:
+        unreached = None
+    if mu is not None and "error" not in mu:
+        kstar = int(mu["point"])
+    elif unreached is None and len(stored) > 1:
+        kstar = int(stored[1])
+    else:
+        kstar = None
+    if unreached is not None and kstar not in stored:
+        return None, unreached["reason"]
+    if kstar is None:
+        return None, "run.json에 k*의 필드가 기록되지 않았다"
+    return kstar, None
 
 
 def _load(run: Run, sweep: str, point: int) -> tuple[Fields | None, str | None]:
