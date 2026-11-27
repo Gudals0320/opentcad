@@ -17,7 +17,7 @@ runs/<name>/
   engine.log            엔진 출력(선택)
   fields/<sweep>/<k:04d>.npz   점별 필드(k = 요청 격자 번호)
   verify.json, report.html     검증·리포트 단계가 더한다
-  ref/, ref-fine/       하위 실행. 같은 형식의 실행 디렉터리
+  ref/, ref-fine/, mesh-half/   하위 실행. 같은 형식의 실행 디렉터리
 ```
 
 실행 이름·스윕 이름·영역 이름·전극 이름은 `^[A-Za-z0-9][A-Za-z0-9._-]*$`만 쓴다(경로가 되므로).
@@ -34,19 +34,20 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `kind` | `"opentcad.run"` |
 | `name` | 실행 이름 |
 | `solver` | `"devsim"` 또는 `"refsolver"` |
-| `role` | `"primary"`, `"reference-same-nodes"`, `"reference-fine"` |
+| `role` | `"primary"`, `"reference-same-nodes"`, `"reference-fine"`, `"mesh-half"` |
 | `dimension` | 1, 2, 3 |
+| `device` | 소자 메타 dict 또는 null(아래 "device"). 읽는 쪽은 null·키 없음을 `{"kind": "diode"}`로 본다 |
 | `status` | `"running"`(시작 때), `"ok"`, `"failed"`. running인 실행도 읽히며 `Run.meta["status"]`로 보인다 |
-| `units` | `{length: cm, potential: V, concentration: cm^-3, edge_current_density: A/cm^2, terminal_current: A/cm^2}` |
+| `units` | `{length: cm, potential: V, concentration: cm^-3, edge_current_density: A/cm^2, terminal_current: A/cm^2(1D) 또는 A/cm(2D)}`(아래 "단자 전류 단위") |
 | `current_method` | `"contact_current"`(DEVSIM) 또는 `"recombination_integral"`(참조 솔버) |
 | `precision` | `{extended_solver, extended_model, extended_equation}`(없으면 null) |
 | `solver_settings` | 수렴 허용치·반복 상한·최소 스텝 등 자유 dict(없으면 null) |
 | `temperature` | K |
 | `parameters` | `{재료: {이름: {value, unit, source}}}`. 실제로 쓴 값과 출처 |
 | `structure` | 검증된 구조의 내부 단위 dump |
-| `mesh` | `{file: "mesh.npz", regions: [{name, material, n_nodes, n_edges}], contacts: [{name, type, regions}]}`. `contacts` 순서가 iv.csv 전극 열 순서 |
+| `mesh` | `{file: "mesh.npz", regions: [{name, material, n_nodes, n_edges}], contacts: [{name, type, regions, n_nodes}]}`. `contacts` 순서가 iv.csv 전극 열 순서. `n_nodes`는 전극이 영역마다 차지하는 노드 수의 합 |
 | `fields` | `{node: [...], edge: [...]}`. 실제로 저장한 양만 |
-| `sweeps` | `[{name, contact, from, to, step, n_requested, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed` |
+| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
 | `children` | `[{label, path, role}]` |
 | `diagnostics` | 자유 dict(선택, 예: 참조 솔버 edge_spread) |
 | `provenance` | `{created, wall_time_s, host, versions: {opentcad, devsim\|null, python, numpy, scipy, matplotlib}, engine: {...}\|null}`. `created`·`wall_time_s`는 writer가 채운다 |
@@ -103,6 +104,70 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 - `run.json`·`mesh.npz`·`<sweep>.iv.csv`·필드 npz처럼 `run.json`이 가리키는 파일이 없음
 - 배열 길이 불일치: `mesh.npz` 배열 모양이 `n_nodes`·`n_edges`와 다름, iv.csv 줄의 칸 수가 머리줄과 다름,
   status가 running이 아닌 스윕의 `n_converged`가 iv.csv 행 수와 다름, 필드 배열 길이가 영역의 노드·edge 수와 다름
+
+## 2D
+
+2D 실행도 같은 파일·키를 쓴다. 영역마다 `coords`는 (N, 2)(x, y, cm), `elements`는 (M, 3) 삼각형의 노드 번호(영역 안 번호)다.
+`edges`는 삼각형 변에서 모은 (E, 2)다. 절연체 영역(산화막)의 `NetDoping`·`Donors`·`Acceptors`는 0 배열로 쓴다(키 규칙 그대로).
+공기 영역은 만들지도 쓰지도 않는다. 필드 npz는 영역에 있는 양만 가진다(산화막은 보통 `Potential`과 `ElectricField`이고
+`Electrons`·`Holes`·`USRH`·전류 edge 양은 없다). 읽는 쪽은 영역마다 있는 양만 `Fields.node`·`Fields.edge`에 담고, 각 배열 길이를
+그 영역의 노드·edge 수와 대조한다(어긋나면 `ResultsError` "배열 길이 불일치").
+
+## 단자 전류 단위
+
+`units.terminal_current`는 1D가 `A/cm^2`, 2D가 `A/cm`(소자 폭 W = 1 cm당 전류)이다. `units.edge_current_density`는 둘 다 `A/cm^2`다.
+
+## 산화막 전극
+
+`type`이 `oxide`인 전극(게이트)은 DC에서 캐리어 방정식이 없어 전류가 정의상 0이다. iv.csv의 그 전극 `In_`·`Ip_`·`I_` 값은 0.0이다.
+
+## 점 번호와 고정 바이어스
+
+모든 스윕의 점 0은 모든 전극 0 V 열평형이다. 스윕 선언에 `bias`가 있으면 점 1은 "고정 바이어스를 모두 건 뒤 스윕 전극 = from"이고,
+스윕 격자의 둘째 점부터 점 2, 3, …이다. `bias`가 없으면 격자의 둘째 점이 점 1이다. `n_requested` = 격자 점 수 + (`bias`가 있으면 1).
+
+## 스윕 선언의 bias·segments·field_points
+
+스윕 선언(`run.json` `sweeps[]`)에 키 셋을 더한다(키 추가는 뜻을 바꾸지 않으므로 `schema_version`은 1 그대로).
+
+- `bias`: `{전극: V}` 고정 바이어스(스윕 전극 제외) 또는 null. 선언 순서대로 하나씩 올린다.
+- `segments`: `[{from, to, step}]` 구간 스윕 또는 null. 있으면 `to`는 마지막 목표이고 `step`은 null이다.
+- `field_points`: 필드 npz를 쓴 점 번호 목록(오름차순). writer가 필드를 쓴 점으로 채운다. 1D는 필드를 저장한 수렴 점 전부다.
+
+1D는 `bias`·`segments`가 null이다. writer는 선언에 두 키가 없으면 null로 쓴다.
+
+## device
+
+`run.json` `device`: 1D는 `{"kind": "diode"}`(또는 null·키 없음). MOSFET은
+`{kind, channel, roles: {gate, source, drain, body}, L, t_ox, W, C_ox, x_j, n_a, n_d, gate_region, semiconductor_region}`이고
+길이 cm, `C_ox` F/cm^2, 농도 cm^-3, `W` = 1.0 cm이다. `L`은 source 쪽 n+ 상자 끝과 drain 쪽 n+ 상자 시작 사이의 거리,
+`t_ox`는 gate 전극이 놓인 절연체 영역의 y 폭, `C_ox` = ε_ox/`t_ox`다. `Run.device`는 값이 없으면 `{"kind": "diode"}`를 준다.
+
+## mesh-half 하위 실행
+
+`--mesh-check`가 만드는 하위 실행이다. `<출력>/<name>/mesh-half/`에 같은 형식으로 쓰고 `role`은 `"mesh-half"`이다. 부모 `children`에
+`{label: "mesh-half", path: "mesh-half", role: "mesh-half"}`로 올린다. 같은 구조·물리·솔버 설정·스윕이고 메쉬 노드 좌표만 축마다
+이분(모든 간격의 가운데 점을 더함)한 격자다. 닫힌 실행의 `children`은 `opentcad.results.register_child(부모, label, path, role)`로 올린다
+(같은 label은 바꿔 넣고, 모르는 role은 `ValueError`).
+
+## extract.json
+
+`run`의 추출 단계가 `<출력>/<name>/extract.json`(그리고 mesh-half에도 따로)에 쓴다. JSON은 `ensure_ascii=False, allow_nan=False`.
+
+```
+{"schema_version": 1, "kind": "opentcad.extraction",
+ "device": {kind, channel, L, t_ox, W, C_ox},
+ "i_crit": float, "i_floor": float, "i_leak": float | null,
+ "linear_sweep": str | null,
+ "sweeps": {<이름>: {"v_d": float, "points": [int],
+    "vth": {"value", "points"} | {"error"},
+    "ss": {"value", "points", "n_points"} | {"error"},
+    "mu_ext": {"value", "gm", "point", "points", "vg"} | {"error"},
+    "vth_max_gm": {"value", "points"} | {"error"}}}}
+```
+
+스윕 직속 `points`는 고정 바이어스 행의 point 번호이고, 각 양 안의 `points`는 그 값에 쓴 point 번호다. 양을 못 구하면 `{"error": <사유 문구>}`이다.
+단위: `vth`·`vth_max_gm` V, `ss` mV/dec, `mu_ext` cm^2/(V·s), `gm` S/cm.
 
 ## 확장 방침
 

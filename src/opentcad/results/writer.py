@@ -21,7 +21,7 @@ SCHEMA_VERSION = 1
 KIND = "opentcad.run"
 
 SOLVERS = ("devsim", "refsolver")
-ROLES = ("primary", "reference-same-nodes", "reference-fine")
+ROLES = ("primary", "reference-same-nodes", "reference-fine", "mesh-half")
 CURRENT_METHODS = ("contact_current", "recombination_integral")
 
 REQUIRED_META = ("name", "solver", "role", "dimension", "units", "current_method", "sweeps")
@@ -76,6 +76,25 @@ def _check_name(kind: str, name: str) -> None:
         raise ValueError(f"{kind} 이름 {name!r}은 {_NAME_RE.pattern} 꼴이어야 한다")
 
 
+def register_child(parent_dir: str | Path, label: str, path: str | Path, role: str) -> None:
+    """닫힌 실행 parent_dir의 run.json children에 하위 실행을 올린다(D-25). 같은 label은 바꿔 넣는다.
+
+    path는 parent_dir 기준 상대 경로. 임시 파일에 쓴 뒤 os.replace(원자적). 열린 writer는 add_child를 쓴다.
+    """
+    if role not in ROLES:
+        raise ValueError(f"role은 {ROLES} 중 하나여야 한다: {role!r}")
+    parent_dir = Path(parent_dir)
+    run_json = parent_dir / "run.json"
+    doc = json.loads(run_json.read_text(encoding="utf-8"))
+    entry = {"label": label, "path": Path(path).as_posix(), "role": role}
+    doc["children"] = [c for c in doc["children"] if c["label"] != label] + [entry]
+    tmp = parent_dir / "run.json.tmp"
+    with tmp.open("w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False, allow_nan=False, indent=2)
+        fh.write("\n")
+    os.replace(tmp, run_json)
+
+
 def _as_array(label: str, value: object, *, integer: bool = False) -> np.ndarray:
     arr = np.asarray(value, dtype=np.int64 if integer else None)
     if arr.dtype.kind not in "biuf":
@@ -120,6 +139,9 @@ class RunWriter:
                 raise ValueError(f"스윕 이름 중복: {name}")
             self._sweeps[name] = {
                 **{k: decl[k] for k in SWEEP_DECLARATION_KEYS},
+                "bias": decl.get("bias"),
+                "segments": decl.get("segments"),
+                "field_points": [],
                 "n_converged": 0,
                 "status": "running",
                 "failure": None,
@@ -144,6 +166,7 @@ class RunWriter:
             "solver": m["solver"],
             "role": m["role"],
             "dimension": m["dimension"],
+            "device": m.get("device"),
             "status": self._status,
             "units": m["units"],
             "current_method": m["current_method"],
@@ -214,7 +237,8 @@ class RunWriter:
                     raise ValueError(f"전극 {cname}이 모르는 영역 {rname}을 가리킨다")
                 arrays[f"contact/{cname}/{rname}/nodes"] = _as_array(
                     f"contact/{cname}/{rname}/nodes", nodes, integer=True)
-            contact_meta.append({"name": cname, "type": contact_types[cname], "regions": list(per_region)})
+            contact_meta.append({"name": cname, "type": contact_types[cname], "regions": list(per_region),
+                                 "n_nodes": sum(len(nodes) for nodes in per_region.values())})
         np.savez(self.path / "mesh.npz", **arrays)
         self._contacts = list(contacts)
         self._mesh_meta = {"file": "mesh.npz", "regions": region_meta, "contacts": contact_meta}
@@ -289,6 +313,9 @@ class RunWriter:
             csv.writer(fh).writerow([format_value(v) for v in row])
         self._points[sweep].add(point)
         self._sweeps[sweep]["n_converged"] = len(self._points[sweep])
+        if staged:
+            self._sweeps[sweep]["field_points"] = sorted(
+                {*self._sweeps[sweep]["field_points"], point})
 
     def finish_sweep(self, name: str, status: str, failure: dict | None = None) -> None:
         if name not in self._sweeps:

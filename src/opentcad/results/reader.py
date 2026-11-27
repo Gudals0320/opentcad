@@ -72,6 +72,11 @@ class Run:
     mesh: Mesh
     sweeps: dict[str, Sweep] = field(default_factory=dict)
 
+    @property
+    def device(self) -> dict:
+        """run.json device. 없는 옛 run.json은 1D 다이오드다."""
+        return self.meta.get("device") or {"kind": "diode"}
+
     def fields(self, sweep: str, point: int) -> Fields:
         """점 하나의 필드를 읽는다(지연 로드)."""
         if sweep not in self.sweeps:
