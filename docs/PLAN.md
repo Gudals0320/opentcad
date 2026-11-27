@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 4단계(브리프 전, 시작은 사람 지시 뒤): 2D 단채널 L 스윕(V_th roll-off·DIBL), 확장 모델과 켬·끔 비교 리포트(`docs/testing.md` S4)
+- 4단계(브리프 전, 시작은 사람 지시 뒤): 첫 파동은 실행 가속(DEVSIM `threads_available`, 독립 실행 프로세스 병렬, pytest-xdist 시험 병렬, BRIEF "병렬 실행"). 이어서 2D 단채널 L 스윕(V_th roll-off·DIBL), 확장 모델과 켬·끔 비교 리포트(`docs/testing.md` S4)
 
 ## 다음
 
@@ -15,7 +15,7 @@
 
 ## 열린 결정
 
-- 기본 시험 묶음: 3단계 끝 765개, 깨끗한 상태 약 129 s(3단계 예산 130 s). 4단계 시험을 더하기 전에 병렬 실행(pytest-xdist, 새 의존성)이나 예산과 slow로 옮길 기준을 정한다
+- 기본 시험 묶음 예산: pytest-xdist를 넣은 뒤 다시 재서 정한다(3단계 끝 직렬 765개 약 129 s)
 - 3단계 후속(막지 않음): 극단 입력 경계 사례 6건(V_th 보간 float 동률, 1,200만 점 segments 할당, iv.csv 기록 원자성, 10**400 정수 OverflowError, 손상된 extract.json, 1D step 1e-310 V)과 1,000만 점 시험의 메모리(약 2.1 GB). 목록은 `.atrium/records/omo-m3-exec-uc28bdc/summary.md`. 언제 고칠지 정한다
 - 멀티셀 트랙을 언제, 어느 단계 뒤에 시작할지: 진행을 보고 정한다
 - 6단계 단채널 목표 수치와 6a 재현 예제(후보: devsim/devsim_3dmos): DEVSIM 결과가 나온 뒤 정한다
