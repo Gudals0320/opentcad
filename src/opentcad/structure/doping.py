@@ -43,7 +43,8 @@ def net_doping(
         return donors, acceptors
 
     nodes = axis_nodes(structure)
-    device_end = {"x": max(r.x[1] for r in structure.regions), "y": max(r.y[1] for r in structure.regions)}
+    # 소자 끝은 그 축의 마지막 복제 노드다: 끝 메쉬 선이 허용 오차 안에서 어긋나도 끝 노드를 닫힌 끝으로 본다.
+    device_end = {axis: nodes[axis][-1] for axis in ("x", "y")}
     tol = LENGTH_REL_TOL * max(
         device_end[axis] - min(getattr(r, axis)[0] for r in structure.regions) for axis in ("x", "y")
     )

@@ -163,7 +163,8 @@ class SweepSegment(_Strict):
 
 
 class Sweep(_Strict):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    # 필드 이름(start·stop)으로는 읽지 않는다: validate.py가 원시 키 from·to만 읽으므로 별칭을 받으면 검사를 건너뛴다.
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
 
     contact: str
     start: Voltage = Field(alias="from")

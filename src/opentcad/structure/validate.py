@@ -16,6 +16,7 @@ pydantic 스키마(schema.py)가 필드 하나로 알 수 있는 오류를 걸�
 
 from __future__ import annotations
 
+import math
 from collections.abc import Hashable
 from dataclasses import dataclass
 from pathlib import Path
@@ -196,6 +197,11 @@ def _span(interval: tuple[float, float]) -> str:
     return f"[{format_length(interval[0])}, {format_length(interval[1])}]"
 
 
+def _off_grid(points: float) -> bool:
+    """(to − 시작)/step가 정수가 아니거나 유한하지 않다(유한한 두 전압의 나눔셈도 극소 step에서는 inf가 된다)."""
+    return not math.isfinite(points) or abs(points - round(points)) > _POINTS_REL_TOL * points
+
+
 def _cross_checks(raw: dict) -> list[Issue]:
     dimension = raw.get("dimension")
     geometry = _geometry(raw) if dimension == 1 else _geometry_2d(raw) if dimension == 2 else []
@@ -233,6 +239,11 @@ def _mesh_axis(
             continue
         if spacing is not None and spacing > 0:
             pairs.append((at, spacing))
+            if dimension == 2 and spacing < SLIVER_ABS:
+                # 조각 간격 하한 밑 spacing은 좌표가 늘지 않는 등간격 생성을 만들 수 있어 메쉬를 만들기 전에 막는다(D-4).
+                issues.append(
+                    Issue(f"mesh.{axis}.{i}.spacing", f"spacing은 {format_length(SLIVER_ABS)} 이상이어야 한다(조각 간격 하한): {format_length(spacing)}")
+                )
         loc = f"mesh.{axis}.{i}.at"
         if previous is not None and at - previous <= eps:
             issues.append(Issue(loc, "메쉬 선 위치는 앞의 선보다 커야 한다(엄격히 증가)"))
@@ -240,7 +251,9 @@ def _mesh_axis(
         if extent is None:
             continue
         lo, hi = extent
-        if i == 0 and abs(at - lo) > eps:
+        if dimension == 1 and (at < lo - eps or at > hi + eps):  # 1D는 기존 순서: 밖이면 우선 "밖"이다
+            issues.append(Issue(loc, f"소자 범위 {_span(extent)} 밖이다: {format_length(at)}"))
+        elif i == 0 and abs(at - lo) > eps:
             issues.append(Issue(loc, f"첫 메쉬 선은 소자 시작({format_length(lo)})과 같은 위치여야 한다"))
         elif i == len(lines) - 1 and abs(at - hi) > eps:
             issues.append(Issue(loc, f"마지막 메쉬 선은 소자 끝({format_length(hi)})과 같은 위치여야 한다"))
@@ -479,7 +492,7 @@ def _consistency(raw: dict) -> list[Issue]:
         if isinstance(material, str) and material not in MATERIALS:
             issues.append(Issue(f"regions.{i}.material", f"모르는 재료 '{material}' (아는 재료: {', '.join(MATERIALS)})"))
     for i, d in _items(raw, "regions"):
-        if d.get("name") in _RESERVED_REGIONS:
+        if raw.get("dimension") == 2 and d.get("name") in _RESERVED_REGIONS:  # 1D에는 공기 영역이 없다
             issues.append(Issue(f"regions.{i}.name", f"영역 이름 '{d['name']}'은 예약이다(실행이 소자를 두르는 공기 영역의 이름)"))
     region_names = {_name(d) for _, d in _items(raw, "regions")}
     for i, d in _items(raw, "doping"):
@@ -502,7 +515,7 @@ def _consistency(raw: dict) -> list[Issue]:
             issues.append(Issue(f"solve.{i}.sweep.to", "from과 to가 같다(스윕할 구간이 없다)"))
         elif None not in (start, stop, step) and step > 0:
             points = abs(stop - start) / step
-            if abs(points - round(points)) > _POINTS_REL_TOL * points:
+            if _off_grid(points):
                 issues.append(
                     Issue(f"solve.{i}.sweep.step", f"(to − from)/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)")
                 )
@@ -639,7 +652,7 @@ def _segment_issues(index: int, start: float | None, segments: list) -> list[Iss
             issues.append(Issue(f"{base}.to", f"to는 같은 방향으로 엄격히 늘거나 줄어야 한다: 앞 구간 끝 {previous:g} V -> {to:g} V"))
         if step is not None and step > 0:
             points = abs(to - previous) / step
-            if abs(points - round(points)) > _POINTS_REL_TOL * points:
+            if _off_grid(points):
                 issues.append(Issue(f"{base}.step", f"(to − 시작)/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)"))
         previous = to
     return issues

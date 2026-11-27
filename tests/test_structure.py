@@ -544,3 +544,43 @@ def test_klaassen_2D_덮음_거부와_통과():
     deep = {"region": "si", "species": "donor", "profile": "uniform", "conc": 1e5, "x": ["0 um", "3 um"], "y": ["0.1 um", "1 um"]}
     channel = {"region": "si", "species": "donor", "profile": "uniform", "conc": 1e5, "x": ["0.5 um", "2.5 um"], "y": ["0 um", "0.1 um"]}
     assert validate_structure(apply_edits(B2, kla2d_edits(deep, channel)), "t.yaml").physics.models[-1] == "mobility.klaassen"
+
+
+# ---- 검증에서 찾은 결함의 회귀 시험 ----
+
+
+def test_스윕_start_별칭은_받지_않는다():
+    """원시 키는 from만 읽으므로 start를 받으면 0 V 시작 검사를 건너뛴다."""
+    for data in (B2, base()):
+        edits = {"solve.0.sweep.from": DEL, "solve.0.sweep.start": "0.1 V"}
+        assert any(i.loc == "solve.0.sweep.start" for i in issues_of(apply_edits(data, edits)))
+
+
+def test_유한한_극소_step은_정수_오류로_거부한다():
+    for data, loc, key in ((B2, "solve.0.sweep.segments.0.step", None), (base(), "solve.0.sweep.step", None)):
+        issues = issues_of(apply_edits(data, {loc: "1e-310 V"}))
+        assert any(i.loc == loc and "정수가 아니다" in i.message for i in issues), issues
+
+
+def test_2D_소자끝_허용오차_안_메쉬선도_끝_노드의_도핑을_닫는다():
+    from opentcad.structure import axis_nodes
+
+    s = validate_structure(apply_edits(B2, {"mesh.x.9.at": "3.000000001 um", "mesh.y.6.at": "1.000000001 um"}), "t.yaml")
+    nodes = axis_nodes(s)
+    donors, acceptors = net_doping(s, "si", np.array([nodes["x"][-1]]), np.array([nodes["y"][-1]]))
+    assert (donors[0], acceptors[0]) == (0.0, 1e17)
+
+
+def test_1D_동작은_2D_규칙에_끌려_바뀌지_않는다():
+    # air는 2D 실행이 더하는 공기 영역의 이름이라 2D에서만 예약이다.
+    data = apply_edits(base(), {"regions.0.name": "air", "doping.0.region": "air", "doping.1.region": "air"})
+    assert validate_structure(data, "t.yaml").regions[0].name == "air"
+    # 1D 첫 메쉬 선이 소자 밖이면 기존 문구다("소자 시작" 문구는 2D 몫).
+    issues = issues_of(apply_edits(base(), {"mesh.x.0.at": "-10 nm"}))
+    assert any(i.loc == "mesh.x.0.at" and "밖이다" in i.message for i in issues), issues
+
+
+def test_2D_메쉬_spacing이_조각_하한_밑이면_메쉬를_만들기_전에_거부한다():
+    edits = {"mesh.x.1.spacing": "1e-25 cm", "mesh.x.2.spacing": "1e-25 cm"}
+    issues = issues_of(apply_edits(B2, edits))
+    assert any(i.loc in ("mesh.x.1.spacing", "mesh.x.2.spacing") and "spacing" in i.message for i in issues), issues
