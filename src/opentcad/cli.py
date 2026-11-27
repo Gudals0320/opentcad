@@ -71,8 +71,10 @@ def _summary_2d(structure: Structure) -> list[str]:
     nodes = axis_nodes(structure)
     semiconductor = next(r for r in structure.regions if r.name == geometry.semiconductor_region)
     # 반도체 범위 경계는 검증(D-5)과 같은 허용치로 복제 노드에 맞춘 뒤 닫힌 범위로 센다.
+    # 허용치는 검증과 같이 영역 범위 기준 소자 크기에 비례한다(마지막 메쉬 노드 기준이 아니다).
     tol = LENGTH_REL_TOL * max(
-        nodes[axis][-1] - min(getattr(r, axis)[0] for r in structure.regions) for axis in ("x", "y")
+        max(getattr(r, axis)[1] for r in structure.regions) - min(getattr(r, axis)[0] for r in structure.regions)
+        for axis in ("x", "y")
     )
     mesh = []
     for axis in ("x", "y"):

@@ -88,6 +88,17 @@ def test_check_mosfet2d_summary_counts_silicon_end_node_within_d5_tolerance(tmp_
     assert line.endswith("최대 이웃비 5"), line
 
 
+def test_check_mosfet2d_summary_snaps_silicon_bounds_with_region_extent_tolerance(tmp_path):
+    """마지막 x 메쉬 선이 1e-9 um 안쪽이고 Si y 하한이 3e-13 cm여도 D-5(영역 범위 기준)가 통과시키므로 요약도 종료 0이다."""
+    text = EXAMPLE_2D.read_text(encoding="utf-8")
+    assert text.count("at: 3 um,") == 1 and text.count("y: [0 um, 1 um]") == 2
+    text = text.replace("at: 3 um,", "at: 2.9999999985 um,").replace("y: [0 um, 1 um]", "y: [2.999999999e-13 cm, 1 um]")
+    path = tmp_path / "bounds.yaml"
+    path.write_text(text, encoding="utf-8")
+    result = sim(["check", str(path)], tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
 def test_check_mosfet2d_does_not_import_devsim(tmp_path):
     code = "import sys; from opentcad import cli; code = cli.main(['check', sys.argv[1]]); print('devsim' in sys.modules, code)"
     result = subprocess.run([sys.executable, "-c", code, str(EXAMPLE_2D)], cwd=tmp_path, capture_output=True,
