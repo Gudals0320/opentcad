@@ -279,6 +279,7 @@ def test_example_run_stores_fields_per_point(example_run):
     assert set(fields.edge["si"]) == {"ElectronCurrent", "HoleCurrent", "ElectricField"}
 
 
+@pytest.mark.slow
 def test_rerun_into_same_directory_replaces_stale_results(example_run, tmp_path):
     """같은 폴더에 다시 돌려도 이전 결과가 섞이지 않는다(점 수가 그대로)."""
     out = tmp_path / "again"
