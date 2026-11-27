@@ -287,7 +287,7 @@ def _summary(run: Run, cards: list[dict]) -> tuple[str, str]:
         (run_kind, {"ok": "완료", "failed": "실패"}.get(run.meta["status"], run.meta["status"]), "실행 상태"),
         ("pass" if counts[True] == len(cards) else "", f"{counts[True]} / {len(cards)}", "카드 통과"),
         ("fail" if failed else "", str(failed), "카드 실패"),
-        *([("warn", str(warnings), "경고")] if warnings else []),  # 경고 카드가 있을 때만
+        *([("warn", str(warnings), "경고")] if any(_is_warning(c) for c in cards) else []),  # 경고 등급 카드가 있을 때만(0건도 보인다)
         ("", str(counts[None]), "해당 없음"),
     ]
     stats = "".join(f'<div class="stat {kind}"><b>{_esc(value)}</b><span>{label}</span></div>' for kind, value, label in tiles)

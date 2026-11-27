@@ -6,15 +6,19 @@ extract.json은 `extraction` 순수 함수로 results/format.md 형식대로 만
 """
 
 import base64
+import dataclasses
 import json
 import re
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
+from matplotlib.axes import Axes
 
 from opentcad.report import build_report
-from opentcad.report.figures_mosfet import MOSFET_CAPTIONS, MOSFET_FIGURES, MosfetFigureData
+from opentcad.report.html import _summary
+from opentcad.report.figures_mosfet import MOSFET_CAPTIONS, MOSFET_FIGURES, MosfetFigureData, id_vg_log
 from opentcad.results import extraction, load_run
 
 pytestmark = pytest.mark.filterwarnings("error::UserWarning")
@@ -208,3 +212,69 @@ def test_without_extract_json_builds_with_reason(mosfet_dir, tmp_path):
     html = build_report(run_dir).read_text(encoding="utf-8")
     assert html.count(DATA_URI) == 9
     assert html.count("그림 없음: extract.json가 없다") == 2
+
+
+def _copy(mosfet_dir: Path, tmp_path: Path) -> Path:
+    run_dir = tmp_path / "run"
+    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))
+    return run_dir
+
+
+def test_kstar_maps_are_drawn_when_mobility_is_impossible(mosfet_dir, tmp_path):
+    """k*가 끝 점이면 extract.json mu_ext가 error지만 k*의 필드는 저장돼 있으므로 맵·표식은 그려야 한다."""
+    full = MosfetFigureData.from_run(load_run(mosfet_dir))
+    run_dir = _copy(mosfet_dir, tmp_path)
+    extract = json.loads((run_dir / "extract.json").read_text(encoding="utf-8"))
+    extract["sweeps"]["idvg"]["mu_ext"] = {"error": "k*가 끝 점이라 중앙 차분을 할 수 없다"}
+    (run_dir / "extract.json").write_text(json.dumps(extract, ensure_ascii=False), encoding="utf-8")
+    data = MosfetFigureData.from_run(load_run(run_dir))
+    assert data.kstar == full.kstar and data.fields_k is not None and data.notes == {}
+    assert data.entry("mu_ext") is None  # g_m에서 나오는 값만 없다
+    svgs = _svgs(build_report(run_dir).read_text(encoding="utf-8"))
+    assert all("<image" in svgs[k] for k in range(MAPS.start, MAPS.stop))
+
+
+def test_field_missing_one_quantity_empties_only_that_figure(mosfet_dir, tmp_path):
+    k_star = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))["sweeps"]["idvg"]["mu_ext"]["point"]
+    run_dir = _copy(mosfet_dir, tmp_path)
+    path = run_dir / "fields" / "idvg" / f"{k_star:04d}.npz"
+    with np.load(path) as npz:
+        kept = {k: npz[k] for k in npz.files if not k.endswith("Electrons")}
+        assert len(kept) < len(npz.files)
+    np.savez(path, **kept)
+    data = MosfetFigureData.from_run(load_run(run_dir))
+    assert data.fields_k is not None and set(data.notes) == {"map_electrons_kstar"}
+    html = build_report(run_dir).read_text(encoding="utf-8")
+    svgs = _svgs(html)
+    assert "<image" in svgs[4] and "<image" not in svgs[6]  # 전위 맵은 그려지고 전자 맵만 빔
+    assert "그림 없음: 필드에 Electrons가 없다" in html and html.count("그림 없음:") == 1
+
+
+def test_log_plot_draws_magnitude_of_negative_current(mosfet_dir, monkeypatch):
+    data = MosfetFigureData.from_run(load_run(mosfet_dir))
+    i_d = data.i_d.copy()
+    i_d[0] = -1e-12  # 음수 표본
+    i_d[1] = 0.0  # 정확한 0만 버린다
+    plotted: list[np.ndarray] = []
+    original = Axes.plot
+
+    def spy(self, *args, **kwargs):
+        if kwargs.get("label") == "$I_d$":
+            plotted.append(np.asarray(args[1]))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Axes, "plot", spy)
+    id_vg_log(dataclasses.replace(data, i_d=i_d))
+    assert len(plotted) == 1 and len(plotted[0]) == len(i_d) - 1
+    assert plotted[0][0] == 1e-12 and np.all(plotted[0] > 0)
+
+
+def test_warning_tile_follows_severity_not_failure(mosfet_dir):
+    run = load_run(mosfet_dir)
+    card = {"id": "S3-6", "title": "t", "passed": True, "value": 0.0, "limit": 1.0, "unit": "V", "details": {}}
+    stats, _ = _summary(run, [{**card, "severity": "warning"}])
+    assert '<div class="stat warn"><b>0</b><span>경고</span></div>' in stats  # 통과한 경고 카드도 0건으로 보인다
+    stats, _ = _summary(run, [{**card, "severity": "warning", "passed": None}])
+    assert "<span>경고</span>" in stats
+    stats, _ = _summary(run, [card, {**card, "id": "x", "passed": False}])  # severity 없는 다이오드 꼴 카드
+    assert "경고" not in stats and '<b>1</b><span>카드 실패</span>' in stats

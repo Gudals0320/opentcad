@@ -80,15 +80,18 @@ class MosfetFigureData:
             if len(points) == 0:
                 for name in _LINEAR_FIGURES:
                     notes[name] = NO_POINTS
-            mu = _entry(extract, sweep, "mu_ext")
+            mu, vth = _entry(extract, sweep, "mu_ext"), _entry(extract, sweep, "vth")
+            reason = None
             if extract is None:
                 reason = f"{EXTRACT_FILE}가 없다"
-            elif mu is None:
-                reason = "추출값 mu_ext가 없다"
-            elif "error" in mu:
-                reason = f"k*를 구하지 못했다: {mu['error']}"
-            else:
+            elif mu is not None and "error" not in mu:
                 kstar = int(mu["point"])
+            elif vth is not None and "error" not in vth and len(points):
+                # k*가 끝 점이라 g_m(중앙 차분)을 못 구해도 D-11의 k*는 정의된다: V_th + 1 V에 가장 가까운 점
+                kstar = int(points[extraction.nearest_index(vg, vth["value"] + extraction.MOBILITY_OFFSET)])
+            else:
+                reason = "추출값 mu_ext가 없다" if mu is None else f"k*를 구하지 못했다: {mu['error']}"
+            if kstar is not None:
                 fields_k, reason = _load(primary, sweep, kstar)
             if reason:
                 for name in _KSTAR_FIGURES:
@@ -98,6 +101,11 @@ class MosfetFigureData:
         if why:
             for name in _EQ_FIGURES:
                 notes[name] = why
+        # 필드 파일은 읽히지만 그림이 요구하는 양이 없는 경우: 그 그림만 비운다
+        for name, fields, quantity in _MAP_QUANTITIES:
+            fields = {"fields0": fields0, "fields_k": fields_k}[fields]
+            if fields is not None and not any(quantity in values for values in fields.node.values()):
+                notes[name] = f"필드에 {quantity}가 없다"
         return cls(primary, extract, sweep, vg, i_d, points, kstar, fields0, fields_k, notes)
 
     def entry(self, key: str) -> dict | None:
@@ -138,12 +146,13 @@ def id_vg_log(data: MosfetFigureData) -> bytes:
         if "id_vg_log" in data.notes:
             _empty(ax)
             return
-        keep = data.i_d > 0
-        ax.plot(data.vg[keep], data.i_d[keep], color=COLOR_DEVSIM, label="$I_d$")
+        keep = data.i_d != 0  # 로그 축에는 0만 못 그린다. 음수 표본은 절댓값으로 그린다
+        mag = np.abs(data.i_d)
+        ax.plot(data.vg[keep], mag[keep], color=COLOR_DEVSIM, label="$I_d$")
         ss = data.entry("ss")
         if ss is not None:
             sel = keep & np.isin(data.points, ss["points"])
-            ax.plot(data.vg[sel], data.i_d[sel], linestyle="none", marker="o", markersize=4, color=COLOR_DEVSIM,
+            ax.plot(data.vg[sel], mag[sel], linestyle="none", marker="o", markersize=4, color=COLOR_DEVSIM,
                     label="SS window")
         extract = data.extract or {}
         i_crit = extract.get("i_crit") or extraction.critical_current(data.primary.device["L"], data.primary.device["W"])
@@ -275,6 +284,11 @@ def map_electrons_kstar(data: MosfetFigureData) -> bytes:
 _LINEAR_FIGURES = ("id_vg_log", "id_vg_linear", "gm_vg")
 _KSTAR_FIGURES = ("map_potential_kstar", "map_electrons_kstar")
 _EQ_FIGURES = ("map_potential_eq", "map_electrons_eq")
+# (그림 함수 이름, 필드 속성 이름, 필요한 양)
+_MAP_QUANTITIES = (
+    ("map_potential_eq", "fields0", "Potential"), ("map_potential_kstar", "fields_k", "Potential"),
+    ("map_electrons_eq", "fields0", "Electrons"), ("map_electrons_kstar", "fields_k", "Electrons"),
+)
 
 # 리포트가 싣는 순서. (8)·(9)는 primary만 쓰므로 다이오드 그림 함수를 그대로 부른다.
 MOSFET_FIGURES: tuple[Callable[[MosfetFigureData], bytes], ...] = (
