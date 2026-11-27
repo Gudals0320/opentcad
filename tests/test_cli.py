@@ -235,7 +235,10 @@ def write_klaassen(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("write", [write_no_srh, write_klaassen], ids=["srh-off", "klaassen"])
+@pytest.mark.parametrize(
+    "write",
+    [pytest.param(write_no_srh, id="srh-off", marks=pytest.mark.slow), pytest.param(write_klaassen, id="klaassen")],
+)
 def test_run_unsolvable_models_skips_reference_and_marks_six_cards_not_applicable(tmp_path, write):
     path = write(tmp_path)
     result = sim(["run", str(path)], tmp_path)
