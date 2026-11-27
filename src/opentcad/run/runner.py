@@ -285,10 +285,7 @@ class _Run:
             if fixed:
                 biases.update(bias)
             biases[sweep.contact] = value
-            currents = extract.currents(self.ds, self.info)
-            fields.observe(point, value, currents)
-            values = extract.fields(self.ds, self.info) if fields.wanted(point) else {}
-            self.writer.add_point(entry.name, point, biases, currents, values)
+            fields.push(point, value, biases, extract.currents(self.ds, self.info))
 
         for contact in self.info.contacts:
             set_bias(self.ds, self.info.device, contact, 0.0)
@@ -324,7 +321,7 @@ class _Run:
                 log=log,
                 on_point=lambda point, value: store(point, value, fixed=True),
             )
-        fields.diagnose()
+        fields.finish()
         if result.status == "failed":
             self._fail_sweep(entry.name, result.failure)
         else:
@@ -396,7 +393,12 @@ class _FieldPoints:
     """D-11: 필드를 저장할 점. 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*.
 
     k*는 스윕 도중 지금까지의 (V_g, I_drain)으로 ``extraction.mobility_point``를 불러 처음 None이 아닌 격자 번호로 고정한다.
-    고정 바이어스 행(점 ``offset``부터)만 쓴다. 정하지 못하거나 이미 지난 점이면 run.json ``diagnostics.field_point``에 까닭을 남긴다.
+    고정 바이어스 행(점 ``offset``부터)만 쓴다. 정하지 못하거나 스윕이 k*에 닿기 전에 멈추면 run.json
+    ``diagnostics.field_point``에 까닭을 남긴다.
+
+    첫 I_crit 교차 점 c에서 k*가 정해질 때 k*는 c이거나 직전 점 c-1이다(V_th가 [V_(c-1), V_c]에 있어 V_th + 1 V에서
+    더 가까운 점은 c-1 이상이다). 그래서 k*가 정해지기 전의 점은 기록을 한 점 늦춰 필드 배열을 쥐고 있다가
+    다음 점에서 k*가 정해지면 그 점의 필드만 함께 쓴다(2D 필드 한 벌, 이후 바로 놓는다). 점 번호 순서는 유지된다.
     """
 
     def __init__(self, run: _Run, sweep: str, points: list[float], offset: int) -> None:
@@ -413,8 +415,36 @@ class _FieldPoints:
         self.i_d: list[float] = []
         self.k: int | None = None
         self.stored: set[int] = set()
+        self.pending: tuple[int, dict, dict, dict] | None = None  # (점, 바이어스, 전류, 필드): 기록을 한 점 늦춘 점
 
-    def observe(self, point: int, value: float, currents: dict[str, tuple[float, float, float]]) -> None:
+    def push(
+        self, point: int, value: float, biases: dict[str, float], currents: dict[str, tuple[float, float, float]]
+    ) -> None:
+        """수렴한 점 하나를 관찰하고 점 번호 순서로 기록한다(필드는 선택한 점만)."""
+        self._observe(point, value, currents)
+        self.flush()
+        run = self.run
+        if self.every or point in (0, self.last, self.k):
+            self._write(point, biases, currents, extract.fields(run.ds, run.info))
+        elif self.watch and self.k is None:
+            self.pending = (point, biases, currents, extract.fields(run.ds, run.info))
+        else:
+            self._write(point, biases, currents, {})
+
+    def flush(self) -> None:
+        """쥐고 있던 점을 쓴다. k*가 그 점이면 필드도 쓰고, 아니면 필드 배열을 버린다."""
+        if self.pending is None:
+            return
+        point, biases, currents, values = self.pending
+        self.pending = None
+        self._write(point, biases, currents, values if point == self.k else {})
+
+    def _write(self, point: int, biases: dict, currents: dict, values: dict) -> None:
+        self.run.writer.add_point(self.sweep, point, biases, currents, values)
+        if values:
+            self.stored.add(point)
+
+    def _observe(self, point: int, value: float, currents: dict[str, tuple[float, float, float]]) -> None:
         if not self.watch or point < self.offset:
             return
         self.vg.append(value)
@@ -424,20 +454,16 @@ class _FieldPoints:
             if k is not None:
                 self.k = k + self.offset
 
-    def wanted(self, point: int) -> bool:
-        keep = self.every or point in (0, self.last, self.k)
-        if keep:
-            self.stored.add(point)
-        return keep
-
-    def diagnose(self) -> None:
+    def finish(self) -> None:
+        """스윕이 끝나면(멈춰도) 쥐고 있던 점을 쓰고, k*의 필드가 없으면 까닭을 남긴다."""
+        self.flush()
         if not self.watch:
             return
         if self.k is None:
             crossed = any(i >= self.i_crit for i in self.i_d)
             reason = "V_th를 구하지 못함(k* 없음)" if crossed else "I_crit 교차 없음(k* 없음)"
         elif self.k not in self.stored:
-            reason = f"k* = 점 {self.k}의 필드를 저장하지 못했다(k*를 정한 때 이미 지났거나 스윕이 그 전에 멈췄다)"
+            reason = f"k* = 점 {self.k}의 필드를 저장하지 못했다(스윕이 그 점에 닿기 전에 멈췄다)"
         else:
             return
         self.run.diagnostics["field_point"] = {"sweep": self.sweep, "reason": reason}

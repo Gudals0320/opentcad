@@ -173,6 +173,28 @@ def test_tiny_without_crossing_leaves_field_point_diagnostic(tiny_run):
     assert "I_crit 교차 없음" in meta["diagnostics"]["field_point"]["reason"]
 
 
+def test_kstar_one_point_before_crossing_is_stored(tmp_path):
+    """성긴 게이트 간격: 처음 I_crit 교차는 점 3이고 k*는 직전 점 2라, 점 2의 필드를 한 점 늦게 써야 한다(D-11)."""
+    data = yaml.safe_load(TINY.read_text(encoding="utf-8"))
+    data["solve"][0]["sweep"] = {
+        "contact": "gate",
+        "from": "0 V",
+        "segments": [{"to": "0.9 V", "step": "0.9 V"}, {"to": "4.5 V", "step": "3.6 V"}],
+    }
+    out = run_structure(validate_structure(data, "late-kstar"), tmp_path / "late", source_text="")
+    run = load_run(out)
+    cols = run.sweeps["idvg"].columns
+    rows = cols["point"] >= 1
+    vg, i_d = cols["V_gate"][rows], cols["I_drain"][rows]
+    k = extraction.mobility_point(vg, vg, i_d, extraction.critical_current(run.device["L"]))
+    assert run.meta["status"] == "ok" and cols["point"].tolist() == [0, 1, 2, 3]
+    assert i_d.tolist().index(next(i for i in i_d if i >= extraction.critical_current(run.device["L"]))) == 2  # 교차는 점 3
+    assert k == 1  # 격자 번호 1 = 점 2(0.9 V)
+    assert run.meta["sweeps"][0]["field_points"] == [0, 2, 3]
+    assert sorted(p.name for p in (out / "fields" / "idvg").iterdir()) == ["0000.npz", "0002.npz", "0003.npz"]
+    assert run.meta["diagnostics"] is None
+
+
 # 빈 전극 검사(D-7) ------------------------------------------------------------
 
 
