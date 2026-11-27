@@ -21,7 +21,7 @@ dependencies = [
 sim = "opentcad.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-xdist>=3.6"]
 
 [build-system]
 requires = ["hatchling"]
@@ -32,7 +32,7 @@ packages = ["src/opentcad"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = '-m "not slow and not meshcheck"'
+addopts = '-m "not slow and not meshcheck" -n 12'
 markers = [
     "slow: 느린 시험(3D 메쉬, DEVSIM 원본 예제 실행, MKL 스레드 비교). 'uv run pytest -m slow'로 돌린다",
     "meshcheck: 3단계 S3-5 메쉬 수렴(기준·반분 두 실행, 약 97분). 'uv run pytest -m meshcheck'로 돌린다",

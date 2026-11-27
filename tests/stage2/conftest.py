@@ -1,7 +1,8 @@
 """2단계 fixture: 예제마다 O·N 하위 프로세스를 세션에서 한 번만 돌려 결과(Side)와 조립 스냅샷을 준다.
 
 O·N은 `run_example.py` 하위 프로세스 둘이고(`MKL_NUM_THREADS=1`) 동시에 돌린다. 부모와는 npz·json 파일로만 주고받는다
-(stdout 파싱 없음). 이 프로세스에서는 DEVSIM을 부르지 않는다. 먼저 `--assemble-only`로 싼 조립 비교용 스냅샷을 만들고,
+(stdout 파싱 없음). 이 프로세스에서는 DEVSIM을 부르지 않는다. 예제마다 xdist 워커 사이에서도 한 번만 돈다(`_shared.shared_dir`,
+이름 `stage2-<예제>`). 먼저 `--assemble-only`로 싼 조립 비교용 스냅샷을 만들고,
 이어서 전체 풀이를 돌린다(조립이 달라도 풀이는 건너뛰지 않고, 두 시험이 각자 실패를 보고한다).
 """
 
@@ -16,6 +17,7 @@ from typing import NamedTuple
 
 import pytest
 from _devsim_src import devsim_src
+from _shared import shared_dir
 from s2_harness import read_payload, read_side
 
 RUN_EXAMPLE = Path(__file__).resolve().parent / "run_example.py"
@@ -65,16 +67,23 @@ def _run_pair(example: str, tag: str, workdir: Path, src: Path | None, extra: li
 
 
 @pytest.fixture(scope="session")
-def stage2_pair(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Stage2Pair:
+def stage2_pair(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, worker_id: str
+) -> Stage2Pair:
     example: str = request.param
     src = None
     if example in NEEDS_SRC:
         src = devsim_src()
         if src is None:
             pytest.fail("DEVSIM v2.12.0rc2 저장소가 없다: OPENTCAD_DEVSIM_SRC를 설정한다")
-    workdir = tmp_path_factory.mktemp(f"stage2-{example}")
-    assembly_o, assembly_n = _run_pair(example, "assemble", workdir, src, ["--assemble-only"])
-    solve_o, solve_n = _run_pair(example, "solve", workdir, src, [])
+
+    def build(workdir: Path) -> None:
+        _run_pair(example, "assemble", workdir, src, ["--assemble-only"])
+        _run_pair(example, "solve", workdir, src, [])
+
+    workdir = shared_dir(tmp_path_factory, worker_id, f"stage2-{example}", build)
+    assembly_o, assembly_n = workdir / "assemble-O", workdir / "assemble-N"
+    solve_o, solve_n = workdir / "solve-O", workdir / "solve-N"
     return Stage2Pair(
         o=read_side(solve_o),
         n=read_side(solve_n),
