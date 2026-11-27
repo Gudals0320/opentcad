@@ -180,6 +180,7 @@ class RunWriter:
             "current_method": m["current_method"],
             "precision": m.get("precision"),
             "solver_settings": m.get("solver_settings"),
+            "parallel": m.get("parallel"),
             "temperature": m.get("temperature"),
             "parameters": m.get("parameters"),
             "structure": m.get("structure"),

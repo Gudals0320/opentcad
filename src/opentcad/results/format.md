@@ -42,6 +42,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `current_method` | `"contact_current"`(DEVSIM) 또는 `"recombination_integral"`(참조 솔버) |
 | `precision` | `{extended_solver, extended_model, extended_equation}`(없으면 null) |
 | `solver_settings` | 수렴 허용치·반복 상한·최소 스텝 등 자유 dict(없으면 null) |
+| `parallel` | `{threads, mkl_num_threads, jobs}`. DEVSIM 모델 평가 스레드 수, 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
 | `temperature` | K |
 | `parameters` | `{재료: {이름: {value, unit, source}}}`. 실제로 쓴 값과 출처 |
 | `structure` | 검증된 구조의 내부 단위 dump |
