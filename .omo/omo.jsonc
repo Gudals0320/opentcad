@@ -39,7 +39,7 @@
     "librarian":       { "model": "anthropic-subscription/claude-sonnet-5-5", "reasoning": "low" }
   },
   // 구독 한도와 429를 막으려고 동시에 도는 하위 작업 수를 묶는다
-  "task": { "global_concurrency": 3, "provider_concurrency": { "anthropic-subscription": 3, "chatgpt-subscription": 2 } },
+  "task": { "global_concurrency": 10, "provider_concurrency": { "anthropic-subscription": 6, "chatgpt-subscription": 4 } },
   "_migrations": [
     "2026-08-reasoning-unification"
   ]

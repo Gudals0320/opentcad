@@ -49,7 +49,7 @@ OMO 워커는 저장소 옆 별도 체크아웃에서 `omo/dev` 브랜치를 걸
 
 - 메인 세션이 일을 하위 작업(노드)의 의존 그래프로 나눠 `workflow` 도구로 돌린다. 그래프는 eval 셀에서 SDK(`define` → `node` → `start` → `wait`)로 정의한다. run 하나가 페이즈 하나(계획의 파동 하나)이고 다음 페이즈는 새 run이다.
 - 노드는 `id`, 영어 `prompt`(TASK, DELIVERABLE, SCOPE, VERIFY, STOP WHEN), `category`, `dependsOn`을 갖는다. category는 quick부터 일의 어려움만큼 올리고 까닭을 단다. ultrabrain은 그래프에 하나까지다. `dependsOn`은 순서만 정하고 데이터는 파일로 넘긴다. 동시에 도는 노드는 같은 파일을 쓰지 않는다.
-- 의존이 풀린 노드는 병렬로 돈다. 동시 수는 `task.provider_concurrency`(3)로 묶이고 나머지는 줄을 선다. run 하나에 노드 64개까지다.
+- 의존이 풀린 노드는 병렬로 돈다. 동시 수는 `task.global_concurrency`(10)와 `task.provider_concurrency`(Claude 6, ChatGPT 4)로 묶이고 나머지는 줄을 선다. run 하나에 노드 64개까지다.
 - 실패한 노드는 `retry`, 도는 노드의 방향은 `send`, 정의를 고치면 `amend`로 되살린다. 끝난 노드의 결과는 다시 쓴다. run은 기록되어 세션이 죽어도 같은 key로 이어진다. 사람은 OMO 화면에서 `/dag`로 노드 상태를 본다.
 - 끝남은 노드 보고가 아니라 진짜 검사(시험, 빌드, 파일)로 정한다. 범위·비용·되돌릴 수 없는 일처럼 사람만 정할 결정은 run을 시작하기 전에 질문 도구로 묻는다(머리 "권한", 필수). 답이 없거나 시간이 지나면 그 run을 시작하지 않는다.
 - ulw-execute 계약 안에서 쓰면 목표·증거·게이트는 ulw-execute가 갖고, mass-ulw는 파동마다 run을 정의하고 돌리는 일만 한다.
