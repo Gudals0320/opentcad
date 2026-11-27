@@ -10,6 +10,8 @@ import dataclasses
 import json
 import re
 import shutil
+import warnings
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -102,12 +104,53 @@ def mosfet_dir(stage3_smoke_run, tmp_path_factory) -> Path:
     shutil.copytree(stage3_smoke_run, path)
     extract = _extract_doc(path)
     _write(path, extract, _verify_doc(extract))
-    build_report(path)
-    return path
+    return path  # report.html은 variant_dirs가 프로세스 풀에서 함께 만든다
 
 
 @pytest.fixture(scope="module")
-def html_text(mosfet_dir) -> str:
+def variant_dirs(mosfet_dir, tmp_path_factory) -> dict[str, Path]:
+    """기본 실행과 입력을 바꾼 사본들의 리포트를 프로세스 풀에서 동시에 한 번씩 만든다(리포트 빌드가 시험 시간의 대부분이다).
+
+    사본마다 report.html이 들어 있고, 시험은 각자 자기 사본의 결과만 검사한다. 글리프 경고(UserWarning)는 일꾼 프로세스에서도 실패다.
+    """
+    base = tmp_path_factory.mktemp("report-mosfet-variants")
+    extract = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))
+    k_star = extract["sweeps"]["idvg"]["mu_ext"]["point"]
+    dirs: dict[str, Path] = {"base": mosfet_dir}
+
+    def copy(name: str, *ignore: str) -> Path:
+        dirs[name] = base / name
+        shutil.copytree(mosfet_dir, dirs[name], ignore=shutil.ignore_patterns("report.html", *ignore))
+        return dirs[name]
+
+    copy("twin")  # 같은 입력을 다시 만들었을 때 바이트가 같은지 본다
+    (copy("missing_kstar") / "fields" / "idvg" / f"{k_star:04d}.npz").unlink()
+
+    run_dir = copy("no_linear")
+    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    meta["sweeps"][0]["bias"] = {"drain": 0.1}  # 드레인이 0.05 V가 아니라 D-15 선형 게이트 스윕이 아니다
+    (run_dir / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+    copy("no_extract", "extract.json")
+
+    run_dir = copy("mu_error")
+    extract["sweeps"]["idvg"]["mu_ext"] = {"error": "k*가 끝 점이라 중앙 차분을 할 수 없다"}
+    (run_dir / "extract.json").write_text(json.dumps(extract, ensure_ascii=False), encoding="utf-8")
+
+    path = copy("no_electrons") / "fields" / "idvg" / f"{k_star:04d}.npz"
+    with np.load(path) as npz:
+        kept = {k: npz[k] for k in npz.files if not k.endswith("Electrons")}
+        assert len(kept) < len(npz.files)
+    np.savez(path, **kept)
+
+    with ProcessPoolExecutor(max_workers=len(dirs), initializer=warnings.simplefilter, initargs=("error", UserWarning)) as pool:
+        for future in [pool.submit(build_report, run_dir) for run_dir in dirs.values()]:
+            future.result()
+    return dirs
+
+
+@pytest.fixture(scope="module")
+def html_text(mosfet_dir, variant_dirs) -> str:
     return (mosfet_dir / "report.html").read_text(encoding="utf-8")
 
 
@@ -172,19 +215,17 @@ def test_sweep_table_shows_segments_and_fixed_bias(html_text):
     assert "고정 drain 0.05 V" in sweeps and "0 → 0.7 (0.35)" in sweeps and "None" not in sweeps
 
 
-def test_same_input_builds_the_same_bytes(mosfet_dir):
+def test_same_input_builds_the_same_bytes(mosfet_dir, variant_dirs):
     first = (mosfet_dir / "report.html").read_bytes()
-    assert build_report(mosfet_dir).read_bytes() == first
+    assert (variant_dirs["twin"] / "report.html").read_bytes() == first
 
 
-def test_missing_kstar_field_gives_empty_figures_with_reason(mosfet_dir, tmp_path):
+def test_missing_kstar_field_gives_empty_figures_with_reason(mosfet_dir, variant_dirs):
     k_star = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))["sweeps"]["idvg"]["mu_ext"]["point"]
-    run_dir = tmp_path / "run"
-    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))
-    (run_dir / "fields" / "idvg" / f"{k_star:04d}.npz").unlink()
+    run_dir = variant_dirs["missing_kstar"]
     data = MosfetFigureData.from_run(load_run(run_dir))
     assert set(data.notes) == {"map_potential_kstar", "map_electrons_kstar"} and data.fields_k is None
-    html = build_report(run_dir).read_text(encoding="utf-8")
+    html = (run_dir / "report.html").read_text(encoding="utf-8")
     svgs = _svgs(html)
     for k in K_STAR_MAPS:
         assert "<image" not in svgs[k]
@@ -194,61 +235,40 @@ def test_missing_kstar_field_gives_empty_figures_with_reason(mosfet_dir, tmp_pat
     print("notes:", data.notes)
 
 
-def test_without_linear_sweep_linear_figures_and_kstar_maps_are_empty(mosfet_dir, tmp_path):
-    run_dir = tmp_path / "run"
-    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))
-    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-    meta["sweeps"][0]["bias"] = {"drain": 0.1}  # 드레인이 0.05 V가 아니라 D-15 선형 게이트 스윕이 아니다
-    (run_dir / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    html = build_report(run_dir).read_text(encoding="utf-8")
+def test_without_linear_sweep_linear_figures_and_kstar_maps_are_empty(variant_dirs):
+    html = (variant_dirs["no_linear"] / "report.html").read_text(encoding="utf-8")
     svgs = _svgs(html)
     assert html.count("그림 없음: 선형 게이트 스윕 없음") == 5
     assert [("<image" in svg) for svg in svgs[:7]] == [False, False, False, True, False, True, False]
     assert "선형 게이트 스윕" in re.search(r'<section id="extraction">.*?</section>', html, re.DOTALL).group(0)
 
 
-def test_without_extract_json_takes_kstar_from_run_json(mosfet_dir, tmp_path):
+def test_without_extract_json_takes_kstar_from_run_json(mosfet_dir, variant_dirs):
     """extract.json이 없어도 k*는 run.json이 기록한 값(field_points의 둘째 점)이라 맵이 그려진다."""
     full = MosfetFigureData.from_run(load_run(mosfet_dir))
-    run_dir = tmp_path / "run"
-    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html", "extract.json"))
+    run_dir = variant_dirs["no_extract"]
     data = MosfetFigureData.from_run(load_run(run_dir))
     assert data.kstar == full.kstar and data.notes == {} and data.kstar_reason is None
-    html = build_report(run_dir).read_text(encoding="utf-8")
+    html = (run_dir / "report.html").read_text(encoding="utf-8")
     assert html.count(DATA_URI) == 9 and "그림 없음:" not in html
 
 
-def _copy(mosfet_dir: Path, tmp_path: Path) -> Path:
-    run_dir = tmp_path / "run"
-    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))
-    return run_dir
-
-
-def test_kstar_maps_are_drawn_when_mobility_is_impossible(mosfet_dir, tmp_path):
+def test_kstar_maps_are_drawn_when_mobility_is_impossible(mosfet_dir, variant_dirs):
     """k*가 끝 점이면 extract.json mu_ext가 error지만 k*의 필드는 저장돼 있으므로 맵·표식은 그려야 한다."""
     full = MosfetFigureData.from_run(load_run(mosfet_dir))
-    run_dir = _copy(mosfet_dir, tmp_path)
-    extract = json.loads((run_dir / "extract.json").read_text(encoding="utf-8"))
-    extract["sweeps"]["idvg"]["mu_ext"] = {"error": "k*가 끝 점이라 중앙 차분을 할 수 없다"}
-    (run_dir / "extract.json").write_text(json.dumps(extract, ensure_ascii=False), encoding="utf-8")
+    run_dir = variant_dirs["mu_error"]
     data = MosfetFigureData.from_run(load_run(run_dir))
     assert data.kstar == full.kstar and data.fields_k is not None and data.notes == {}
     assert data.entry("mu_ext") is None  # g_m에서 나오는 값만 없다
-    svgs = _svgs(build_report(run_dir).read_text(encoding="utf-8"))
+    svgs = _svgs((run_dir / "report.html").read_text(encoding="utf-8"))
     assert all("<image" in svgs[k] for k in range(MAPS.start, MAPS.stop))
 
 
-def test_field_missing_one_quantity_empties_only_that_figure(mosfet_dir, tmp_path):
-    k_star = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))["sweeps"]["idvg"]["mu_ext"]["point"]
-    run_dir = _copy(mosfet_dir, tmp_path)
-    path = run_dir / "fields" / "idvg" / f"{k_star:04d}.npz"
-    with np.load(path) as npz:
-        kept = {k: npz[k] for k in npz.files if not k.endswith("Electrons")}
-        assert len(kept) < len(npz.files)
-    np.savez(path, **kept)
+def test_field_missing_one_quantity_empties_only_that_figure(variant_dirs):
+    run_dir = variant_dirs["no_electrons"]
     data = MosfetFigureData.from_run(load_run(run_dir))
     assert data.fields_k is not None and set(data.notes) == {"map_electrons_kstar"}
-    html = build_report(run_dir).read_text(encoding="utf-8")
+    html = (run_dir / "report.html").read_text(encoding="utf-8")
     svgs = _svgs(html)
     assert "<image" in svgs[4] and "<image" not in svgs[6]  # 전위 맵은 그려지고 전자 맵만 빔
     assert "그림 없음: 필드에 Electrons가 없다" in html and html.count("그림 없음:") == 1
