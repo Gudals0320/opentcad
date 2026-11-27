@@ -17,10 +17,38 @@ import pytest
 from opentcad.results import load_run, register_child
 from opentcad.results.extraction import load_extraction, write_extraction
 from opentcad.verify import run_cards, write_verify
+from opentcad.verify import cards_mosfet
 from opentcad.verify.cards_mosfet import CARDS_S3, premises, run_cards_mosfet
 
 IDS = ["S3-1", "S3-2", "S3-3", "S3-4", "S3-5", "S3-6", "S3-7"]
 SOUND_MODELS = ["poisson", "continuity", "srh", "mobility.klaassen"]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _paosah_once():
+    """Pao–Sah 계산(드레인 전류·reproduce)을 입력이 같으면 모듈 안에서 한 번만 한다.
+
+    키는 입력 전체(V_g 격자 바이트 + MosInputs)라 t_ox 같은 입력을 바꾸는 변이 시험은 다른 키로 다시 계산한다.
+    """
+    drain, repro = {}, {}
+    real_drain, real_repro = cards_mosfet.drain_current, cards_mosfet.reproduce
+
+    def cached_drain(vg, inputs):
+        key = (vg.tobytes(), repr(inputs))
+        if key not in drain:
+            drain[key] = real_drain(vg, inputs)
+        return drain[key].copy()
+
+    def cached_repro(*args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        if key not in repro:
+            repro[key] = real_repro(*args, **kwargs)
+        return dict(repro[key])
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cards_mosfet, "drain_current", cached_drain)
+        mp.setattr(cards_mosfet, "reproduce", cached_repro)
+        yield
 
 
 def _copy(src: Path, dst: Path) -> Path:
