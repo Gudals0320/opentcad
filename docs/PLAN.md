@@ -4,10 +4,11 @@
 
 ## 지금
 
-- 4단계(브리프 전, 시작은 사람 지시 뒤): 첫 파동은 실행 가속(DEVSIM `threads_available`, 독립 실행 프로세스 병렬, pytest-xdist 시험 병렬, BRIEF "병렬 실행"). 이어서 2D 단채널 L 스윕(V_th roll-off·DIBL), 확장 모델과 켬·끔 비교 리포트(`docs/testing.md` S4)
+- 4a단계(브리프 준비됨, OMO 계획 시작은 사람 지시 뒤): 실행 가속(DEVSIM `threads_available`, 독립 실행 프로세스 병렬, pytest-xdist), L 스윕 배치 실행과 카드 S4-1…S4-3, 3단계 후속 6건
 
 ## 다음
 
+- 4b단계: 확장 모델 넷(밴드갭 축소, Fermi–Dirac, 충돌 이온화, density gradient)과 속도 포화의 켬·끔 비교, 카드 S4-4·S4-5
 - 5단계: Gmsh 3D, 3D = 2D × 폭 검증
 - 6단계: FinFET·GAA 나노시트, 양자 보정
 - 7단계(선택): 엔진 수준 확장
