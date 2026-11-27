@@ -123,7 +123,6 @@ def variant_dirs(mosfet_dir, tmp_path_factory) -> dict[str, Path]:
         shutil.copytree(mosfet_dir, dirs[name], ignore=shutil.ignore_patterns("report.html", *ignore))
         return dirs[name]
 
-    copy("twin")  # 같은 입력을 다시 만들었을 때 바이트가 같은지 본다
     (copy("missing_kstar") / "fields" / "idvg" / f"{k_star:04d}.npz").unlink()
 
     run_dir = copy("no_linear")
@@ -216,8 +215,10 @@ def test_sweep_table_shows_segments_and_fixed_bias(html_text):
 
 
 def test_same_input_builds_the_same_bytes(mosfet_dir, variant_dirs):
+    """같은 경로에 다시 빌드해도(기존 report.html을 덮어써야 한다) 바이트가 같다."""
     first = (mosfet_dir / "report.html").read_bytes()
-    assert (variant_dirs["twin"] / "report.html").read_bytes() == first
+    build_report(mosfet_dir)
+    assert (mosfet_dir / "report.html").read_bytes() == first
 
 
 def test_missing_kstar_field_gives_empty_figures_with_reason(mosfet_dir, variant_dirs):
