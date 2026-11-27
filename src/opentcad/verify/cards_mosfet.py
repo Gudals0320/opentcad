@@ -282,12 +282,18 @@ def _child_failure(child: Run) -> str | None:
     return "; ".join(reasons) or None
 
 
-def _half_values(half: dict, sweep: str) -> dict[str, float]:
-    """mesh-half extract.json에서 SS·μ_ext·V_th. JSON 형식이 틀리거나 값이 오류면 ExtractionError."""
+def _number(doc: dict, sweep: str, key: str) -> float:
+    """extract.json의 `<스윕>.<값>`을 유한한 실수로 읽는다. 형식이 틀리거나 오류 항목이거나 숫자가 아니면 까닭을 담은 ExtractionError."""
     try:
-        return {key: _extracted(half, sweep, key)["value"] for key in ("ss", "mu_ext", "vth")}
+        item = doc["sweeps"][sweep][key]
+        if "error" in item:
+            raise ExtractionError(f"{sweep}.{key} 추출 오류: {item['error']}")
+        value = item["value"]
     except (TypeError, KeyError) as exc:
-        raise ExtractionError(f"mesh-half extract.json 형식이 틀렸다({type(exc).__name__}: {exc})") from None
+        raise ExtractionError(f"{sweep}.{key} extract.json 형식이 틀렸다({type(exc).__name__}: {exc})") from None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ExtractionError(f"{sweep}.{key} 숫자가 아님: {value!r}")
+    return float(value)
 
 
 @_card("S3-5")
@@ -303,8 +309,12 @@ def card_s3_5(d: Run, extraction: dict):
     if failure is not None:
         return False, None, {"reason": f"판정 못 함(하위 실행 실패: {failure})"}
     name = linear_gate_sweep(d.meta)
-    base = {key: _extracted(extraction, name, key)["value"] for key in ("ss", "mu_ext", "vth")}
-    other = _half_values(load_extraction(child.path), name)
+    half = load_extraction(child.path)
+    try:
+        base = {key: _number(extraction, name, key) for key in ("ss", "mu_ext", "vth")}
+        other = {key: _number(half, name, key) for key in ("ss", "mu_ext", "vth")}
+    except ExtractionError as exc:
+        return False, None, {"reason": f"판정 못 함({exc})"}
     d_ss = abs(other["ss"] / base["ss"] - 1.0) / MESH_TOL["d_ss"]
     d_mu = abs(other["mu_ext"] / base["mu_ext"] - 1.0) / MESH_TOL["d_mu"]
     d_vth = abs(other["vth"] - base["vth"]) / MESH_TOL["d_vth"]
@@ -364,7 +374,10 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
 
 
 def write_verify_mosfet(primary_dir: Path, cards: list[Card]) -> Path:
-    """primary_dir/verify.json을 쓴다(UTF-8, NaN 없음, schema_version 1). extract.json이 없으면 함께 만든다."""
+    """primary_dir/verify.json을 쓴다(UTF-8, NaN 없음, schema_version 1). 받은 cards를 그대로 쓰며 기존 extract.json은 다시 읽지 않는다.
+
+    extract.json이 없으면 함께 만든다. premises는 run.json만 읽으므로 extraction 자리에는 빈 딕셔너리를 준다(D-26).
+    """
     primary_dir = Path(primary_dir)
     d = load_run(primary_dir)
     try:
@@ -377,7 +390,7 @@ def write_verify_mosfet(primary_dir: Path, cards: list[Card]) -> Path:
         "schema_version": SCHEMA_VERSION,
         "cards": [vars(c) for c in cards],
         "noise_floor": {"devsim": noise_floor(d), "mesh_half": noise_floor(half) if half else None},
-        "diagnostics": {"premises": premises(d, load_extraction(primary_dir)), "extraction": "extract.json"},
+        "diagnostics": {"premises": premises(d, {}), "extraction": "extract.json"},
     }
     path = primary_dir / "verify.json"
     path.write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8")

@@ -350,6 +350,32 @@ def test_s3_5_malformed_mesh_half_extract_json_is_a_failed_card(tmp_path, smoke,
     assert card.passed is False and card.value is None and "형식" in card.details["reason"]
 
 
+@pytest.mark.parametrize("key", ["ss", "mu_ext", "vth"])
+@pytest.mark.parametrize("bad", [None, "79.7", float("nan"), float("inf"), True], ids=["null", "string", "nan", "inf", "bool"])
+def test_s3_5_non_numeric_mesh_half_value_is_a_failed_card(tmp_path, smoke, key, bad):
+    path, half = _registered_half(tmp_path, smoke)
+    doc = json.loads((half / "extract.json").read_text(encoding="utf-8"))
+    doc["sweeps"]["idvg"][key]["value"] = bad
+    (half / "extract.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and card.value is None
+    assert card.details["reason"] == f"판정 못 함(idvg.{key} 숫자가 아님: {bad!r})"
+
+
+def test_write_verify_records_cards_it_is_given_even_if_primary_extract_json_is_corrupted(tmp_path, smoke):
+    path, _ = _registered_half(tmp_path, smoke)
+    passing = run_cards(path)
+    assert _by_id(passing)["S3-5"].passed is True
+    write_verify(path, passing)
+    (path / "mesh-half.error.txt").write_text("RuntimeError: 수렴하지 않았다\n", encoding="utf-8")
+    failing = run_cards(path)
+    assert _by_id(failing)["S3-5"].passed is False
+    (path / "extract.json").write_text("{", encoding="utf-8")
+    doc = json.loads(write_verify(path, failing).read_text(encoding="utf-8"))
+    assert doc["cards"][4]["passed"] is False
+    assert "수렴하지 않았다" in doc["cards"][4]["details"]["reason"]
+
+
 # 변이: Pao–Sah 입력이 실제 소자에서 오는지 --------------------------------------------------------
 
 
