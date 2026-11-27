@@ -394,7 +394,8 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
     def s3_5() -> Card:
         # 하위 실행(mesh-half)이 있어도 선형 게이트 스윕이 없거나(P5) 단채널이면(P1) 메쉬 수렴은 S3-5가 아니라 S4-3이 판정한다.
         # premises()의 모음은 P2 위반 때 P1에 P2 까닭을 넣으므로 쓰지 않고, L_min을 실제로 계산해 확인한 P1만 본다.
-        if any(entry["label"] == MESH_HALF for entry in d.meta["children"]):
+        # 반분이 실패해 등록되지 않았어도(오류 파일만 있어도) `--mesh-check`였으므로 같은 규칙을 먼저 적용한다. 종료 코드 4는 pipeline.exit_code가 따로 낸다.
+        if _mesh_half_error(d) is not None or any(entry["label"] == MESH_HALF for entry in d.meta["children"]):
             p5 = _p5(d)
             if p5 is not None:
                 return not_applicable(CARDS_S3, "S3-5", f"해당 없음({p5})")

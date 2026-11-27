@@ -419,6 +419,30 @@ def test_s3_5_not_applicable_for_short_channel(tmp_path, smoke):
     assert "장채널이 아니다" in card.details["reason"]
 
 
+def _failed_half_without_registration(tmp_path, smoke) -> Path:
+    """`--mesh-check`의 반분이 실패한 실행: 오류 파일만 있고 children에는 등록되지 않는다."""
+    path = _copy(smoke["path"], tmp_path / "run")
+    (path / "mesh-half.error.txt").write_text("RuntimeError: 반분 수렴 실패\n", encoding="utf-8")
+    assert load_run(path).meta["children"] == []
+    return path
+
+
+def test_s3_5_short_channel_with_failed_mesh_half_is_not_applicable(tmp_path, smoke):
+    path = _failed_half_without_registration(tmp_path, smoke)
+    _edit_run_json(path, lambda meta: meta["device"].update(L=0.25e-4))
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "해당 없음(단채널: 메쉬 수렴은 S4-3이 판정)" in card.details["reason"]
+    assert "장채널이 아니다" in card.details["reason"]
+
+
+def test_s3_5_long_channel_with_failed_mesh_half_stays_not_judged(tmp_path, smoke):
+    path = _failed_half_without_registration(tmp_path, smoke)
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and card.value is None
+    assert card.details["reason"].startswith("판정 못 함(하위 실행 실패: ") and "반분 수렴 실패" in card.details["reason"]
+
+
 def test_s3_5_still_judged_when_only_p2_is_violated(tmp_path, smoke):
     path, _ = _registered_half(tmp_path, smoke)
     _edit_run_json(path, lambda meta: meta["structure"]["doping"].remove(

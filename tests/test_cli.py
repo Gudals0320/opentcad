@@ -601,6 +601,11 @@ def test_run_mesh_check_short_channel_half_failure_exits_4_with_reason(tmp_path,
     assert started == {"threads": 1, "jobs": 2, "half_dir": True}
     run_dir = tmp_path / "out" / "mosfet-2d-short"
     assert load_run(run_dir).meta["children"] == [] and (run_dir / "report.html").is_file()
+    # 종료 4는 pipeline.exit_code(mesh_half_failed)가 내고, S3-5 카드는 단채널이라 반분 실패와 무관하게 해당 없음(P1)이다.
+    cards = {c["id"]: c for c in json.loads((run_dir / "verify.json").read_text(encoding="utf-8"))["cards"]}
+    assert cards["S3-5"]["passed"] is None and cards["S3-5"]["value"] is None
+    assert "해당 없음(단채널: 메쉬 수렴은 S4-3이 판정)" in cards["S3-5"]["details"]["reason"]
+    assert "판정 못 함" not in cards["S3-5"]["details"]["reason"]
 
 
 def test_run_mesh_check_half_failure_exits_4_even_when_every_card_passes(tmp_path, monkeypatch):
