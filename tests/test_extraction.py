@@ -81,6 +81,29 @@ def test_threshold_voltage_adjacent_floats_do_not_give_nan():
     assert vth == pytest.approx(0.5, abs=1e-12)
 
 
+def test_threshold_voltage_tied_log_matches_log_space_value():
+    # 검증자 repro: 로그가 같게 반올림되는 인접 float 교차에서 V_th는 로그 공간(100자리) 값과 같아 k*가 185다.
+    from decimal import Decimal as D, getcontext
+
+    getcontext().prec = 100
+    c = 5e-4
+    lo, hi = float(np.nextafter(c, 0.0)), float(np.nextafter(c, np.inf))
+    segs = [(0.0, 0.498, 0.006), (0.498, 0.503, 0.005), (0.503, 1.493, 0.01), (1.493, 1.5, 0.007),
+            (1.5, 1.501, 0.001), (1.501, 2.501, 0.01)]
+    g = [0.0]
+    for a, b, s in segs:
+        n = round((b - a) / s)
+        g += [a + (b - a) * m / n for m in range(1, n + 1)]
+    g = np.array(g)
+    j = int(np.argmin(np.abs(g - 0.503)))
+    v = g[: j + 1]
+    i = np.array([c / 10] * (j - 1) + [lo, hi])
+    exact = D(float(v[j - 1])) + (D(c).ln() - D(lo).ln()) / (D(hi).ln() - D(lo).ln()) * (D(float(v[j])) - D(float(v[j - 1])))
+    expected = min(range(len(g)), key=lambda k: abs(D(float(g[k])) - (exact + 1)))
+    assert expected == 185
+    assert mobility_point(g, v, i, c) == expected
+
+
 def test_threshold_voltage_extreme_finite_currents_do_not_overflow():
     # 전류 비가 float 범위를 넘어도(상대 차 오버플로) 로그 공간 보간이라 NaN·틀린 값이 나오지 않는다.
     c = 5e-4
