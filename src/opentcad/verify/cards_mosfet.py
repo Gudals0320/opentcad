@@ -327,8 +327,8 @@ def card_s3_5(d: Run, extraction: dict):
     if failure is not None:
         return False, None, {"reason": f"판정 못 함(하위 실행 실패: {failure})"}
     name = linear_gate_sweep(d.meta)
-    half = load_extraction(child.path)
     try:
+        half = load_extraction(child.path)
         base = {key: _number(extraction, name, key) for key in ("ss", "mu_ext", "vth")}
         other = {key: _number(half, name, key) for key in ("ss", "mu_ext", "vth")}
     except ExtractionError as exc:

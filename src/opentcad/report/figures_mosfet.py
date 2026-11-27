@@ -9,7 +9,6 @@ k*는 다시 구하지 않고 기록된 값만 쓴다(extract.json mu_ext.point,
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,7 +61,7 @@ class MosfetFigureData:
     def from_run(cls, primary: Run) -> MosfetFigureData:
         meta = primary.meta
         path = primary.path / EXTRACT_FILE
-        extract = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        extract = extraction.load_extraction(primary.path) if path.is_file() else None
         sweep = extraction.linear_gate_sweep(meta)
         notes: dict[str, str] = {}
         empty = np.array([])

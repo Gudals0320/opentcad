@@ -218,6 +218,17 @@ def test_without_extract_json_takes_kstar_from_run_json(mosfet_dir, tmp_path):
     assert html.count(DATA_URI) == 9 and "그림 없음:" not in html
 
 
+def test_corrupt_extract_json_raises_extraction_error_and_keeps_report(mosfet_dir, tmp_path):
+    run_dir = tmp_path / "run"
+    shutil.copytree(mosfet_dir, run_dir)
+    report = run_dir / "report.html"
+    before = report.stat().st_mtime_ns
+    (run_dir / "extract.json").write_text("{", encoding="utf-8")
+    with pytest.raises(extraction.ExtractionError, match="extract.json"):
+        build_report(run_dir)
+    assert report.stat().st_mtime_ns == before
+
+
 def _copy(mosfet_dir: Path, tmp_path: Path) -> Path:
     run_dir = tmp_path / "run"
     shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))

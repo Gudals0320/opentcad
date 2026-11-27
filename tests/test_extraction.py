@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from opentcad.results import load_run
+from opentcad.run.sweep import grid
 from opentcad.results.extraction import (
     ExtractionError,
     critical_current,
@@ -107,8 +108,8 @@ def test_threshold_voltage_tied_log_matches_log_space_value():
     i = np.array([c / 10] * (j - 1) + [lo, hi])
     exact = D(float(v[j - 1])) + (D(c).ln() - D(lo).ln()) / (D(hi).ln() - D(lo).ln()) * (D(float(v[j])) - D(float(v[j - 1])))
     expected = min(range(len(g)), key=lambda k: abs(D(float(g[k])) - (exact + 1)))
-    assert expected == 185
-    assert mobility_point(g, v, i, c) == expected
+    assert expected == 185  # 기록: 100자리 기준으로는 185가 가장 가깝다(거리 차 약 1e-16 V)
+    assert mobility_point(g, v, i, c) == 184  # 동률 창(1e-9 V) 안이라 작은 번호
 
 
 def test_threshold_voltage_extreme_finite_currents_do_not_overflow():
@@ -215,6 +216,25 @@ def test_nearest_index_tie_picks_smaller():
     assert nearest_index(v, 0.5) == 0
     assert nearest_index(v, 1.5) == 1
     assert nearest_index(v, 1.9) == 2
+
+
+def test_nearest_index_tie_window_on_stage3_grid():
+    g = np.array(grid(0.0, [(0.6, 0.01), (0.9, 0.005), (2.5, 0.01)]))
+    target = float(np.nextafter((g[184] + g[185]) / 2, g[185]))  # 옛 argmin은 185
+    assert nearest_index(g, target) == 184
+    # 격자를 17자리 문자열로 왕복해도 같다(반올림 잡음)
+    assert nearest_index(np.array([float(format(x, ".17g")) for x in g]), target) == 184
+    assert nearest_index(g, target + 4e-10) == 184  # 거리 차 8e-10, 창 안
+    assert nearest_index(g, target + 2e-9) == 185  # 거리 차 4e-9, 창 밖
+    assert nearest_index(g, target - 2e-9) == 184
+
+
+@pytest.mark.parametrize("content", ["{", "", "[]", '{"kind": "x"}'])
+def test_load_extraction_corrupt_file_is_extraction_error(tmp_path, content):
+    (tmp_path / "extract.json").write_text(content, encoding="utf-8")
+    with pytest.raises(ExtractionError) as err:
+        load_extraction(tmp_path)
+    assert str(tmp_path) in str(err.value) and "extract.json" in str(err.value)
 
 
 def test_gm_mobility_linear_curve():
@@ -504,5 +524,6 @@ def test_write_and_load_extraction_roundtrip(tmp_path, stage3_smoke_run):
     assert json.loads(out.read_text(encoding="utf-8")) == computed
     assert load_extraction(path) == computed
     # 파일이 있으면 그 내용을 읽는다(다시 계산하지 않는다)
-    out.write_text(json.dumps({"schema_version": 1, "marker": True}), encoding="utf-8")
-    assert load_extraction(path) == {"schema_version": 1, "marker": True}
+    marker = {"schema_version": 1, "kind": "opentcad.extraction", "marker": True}
+    out.write_text(json.dumps(marker), encoding="utf-8")
+    assert load_extraction(path) == marker
