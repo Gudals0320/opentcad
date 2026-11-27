@@ -155,6 +155,20 @@ def test_axis_stats_ratio_only_between_gaps_inside_range():
     assert sm.axis_stats(nodes, 0.0, 1 * NM).max_ratio == 1.0
 
 
+def test_axis_stats_range_edge_is_not_widened_by_tolerance():
+    # 경계(6.995e-8)가 마지막 노드(7e-8)보다 5e-11 cm 안쪽이다(< TOLERANCE). 범위 밖 간격 5e-8은 세지 않는다:
+    # 범위 안 노드는 0, 1e-8, 2e-8이고 간격은 1e-8 두 개라 최대비 1.0이다.
+    lines = [(0.0, 1e-8), (1e-8, 1e-8), (2e-8, 5e-8), (7e-8, 5e-8)]
+    nodes = sm.axis_nodes(lines)
+    assert sm.slivers(lines, nodes) == []
+    stats = sm.axis_stats(nodes, 0.0, 6.995e-8)
+    assert stats.n_nodes == 3
+    assert stats.min_spacing == pytest.approx(1e-8)
+    assert stats.max_ratio == 1.0
+    # 부동소수 잡음 크기만큼 경계를 벗어난 노드는 범위 안으로 본다.
+    assert sm.axis_stats(nodes, 0.0, 2e-8 * (1 - 1e-13)).n_nodes == 3
+
+
 def test_single_interval_line_pair_makes_one_sliver():
     # (e) D-4: (-10 nm, 2 nm)·(0, 0.1 nm)는 요청 0.1 nm의 0.05배인 조각 하나를 만든다. DEVSIM 1D 메셔도 같은
     # 마지막 간격 0.005265 nm를 낸다(계획 D-4 본문의 0.0026 nm는 이 구성의 값이 아니다: 할 일 2 보고 참조).
