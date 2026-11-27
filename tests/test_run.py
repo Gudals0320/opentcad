@@ -20,7 +20,7 @@ from opentcad.physics.contacts import set_bias
 from opentcad.results import load_run
 from opentcad.run import EQUILIBRIUM_MAX_ITERATIONS, SolveOutcome, extract, ramp, run_structure, targets
 from opentcad.run.device import build_device, structure_spec
-from opentcad.run.sweep import grid
+from opentcad.run.sweep import grid, point_count
 from opentcad.structure import load_structure, validate_structure
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
@@ -43,6 +43,21 @@ def test_targets_reverse_grid():
     assert len(grid) == 21
     assert grid[3] == -0.3
     assert grid[-1] == -2.0
+
+
+@pytest.mark.parametrize(
+    ("start", "segments"),
+    [
+        (0.0, [(0.6, 0.01), (0.9, 0.005), (2.5, 0.01)]),  # 3단계 기준 구간
+        (0.0, [(0.8, 0.05)]),  # 1D
+        (0.0, [(-2.0, 0.1)]),  # 내림 스윕
+        (0.0, [(0.5, 0.1), (0.2, 0.05), (0.2 - 0.3, 0.1)]),  # 방향이 섞인 구간 셋
+        (0.0, [(1.0, 1 / 3)]),  # targets 반올림 경계
+    ],
+    ids=["3단계", "1D", "내림", "방향-섞임", "반올림-경계"],
+)
+def test_point_count_equals_grid_length(start, segments):
+    assert point_count(start, segments) == len(grid(start, segments))
 
 
 def test_grid_reference_device_segments():

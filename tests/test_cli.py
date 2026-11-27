@@ -136,6 +136,22 @@ def test_check_1d_single_sweep_extremes_match_base_behavior(tmp_path, capsys, to
     assert out.err == "" and f"forward: 전극 anode, {summary}" in out.out
 
 
+def test_check_1d_ten_million_points_summary_allocates_no_grid(tmp_path, capsys):
+    """점 수 1천만 요약은 점 수만 세고 목록을 만들지 않는다(tracemalloc 최대 20 MB 아래)."""
+    import tracemalloc
+
+    path = write_variant(tmp_path, "to: 0.8 V, step: 0.05 V", "to: 1.0000001 V, step: 0.0000001 V")
+    tracemalloc.start()
+    try:
+        code = cli.main(["check", str(path)])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert code == 0
+    assert "10000002점" in capsys.readouterr().out
+    assert peak < 20 * 2**20, peak
+
+
 # 1D에서 거부하는 2D 문법(고정 바이어스·구간 스윙·oxide 전극): 실행 전에 종료 1로 막는다.
 @pytest.mark.parametrize(
     ("old", "new", "line"),

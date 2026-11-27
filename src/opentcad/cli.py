@@ -25,7 +25,7 @@ from opentcad.results.extraction import write_extraction
 from opentcad.results.writer import register_child
 from opentcad.run import run_structure
 from opentcad.run.runner import prepare_out_dir
-from opentcad.run.sweep import grid
+from opentcad.run.sweep import point_count
 from opentcad.structure import Structure, StructureError, axis_nodes, interfaces, load_structure, mosfet_geometry
 from opentcad.structure.geometry import LENGTH_REL_TOL
 from opentcad.structure.mesh import axis_stats, snap
@@ -67,7 +67,7 @@ def _position(structure_axis: str, value: float | tuple[float, float]) -> str:
 def _sweep_line(entry) -> str:
     """스윕 한 줄. 점 수는 요청 점 수(n_requested): 격자 점 수에 고정 바이어스를 올리는 점이 더해진다(D-9)."""
     s = entry.sweep
-    points = len(grid(s.start, s.segment_list())) + (1 if entry.bias else 0)
+    points = point_count(s.start, s.segment_list()) + (1 if entry.bias else 0)
     if s.segments is None and not entry.bias:
         return f"  {entry.name}: 전극 {s.contact}, {s.start:g} V -> {s.stop:g} V, step {s.step:g} V, {points}점"
     parts = [f"  {entry.name}: 전극 {s.contact}, {s.start:g} V -> {s.segment_list()[-1][0]:g} V"]
