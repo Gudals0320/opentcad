@@ -155,7 +155,8 @@ def test_axis_stats_ratio_only_between_gaps_inside_range():
     assert sm.axis_stats(nodes, 0.0, 1 * NM).max_ratio == 1.0
 
 
-def test_axis_stats_range_edge_is_not_widened_by_tolerance():
+def test_axis_stats_compares_closed_range_exactly():
+    # 계약: 호출자가 노드 float로 맞춘(snap) 경계를 넘기고, axis_stats는 닫힌 범위를 정확히 비교한다.
     # 경계(6.995e-8)가 마지막 노드(7e-8)보다 5e-11 cm 안쪽이다(< TOLERANCE). 범위 밖 간격 5e-8은 세지 않는다:
     # 범위 안 노드는 0, 1e-8, 2e-8이고 간격은 1e-8 두 개라 최대비 1.0이다.
     lines = [(0.0, 1e-8), (1e-8, 1e-8), (2e-8, 5e-8), (7e-8, 5e-8)]
@@ -165,8 +166,11 @@ def test_axis_stats_range_edge_is_not_widened_by_tolerance():
     assert stats.n_nodes == 3
     assert stats.min_spacing == pytest.approx(1e-8)
     assert stats.max_ratio == 1.0
-    # 부동소수 잡음 크기만큼 경계를 벗어난 노드는 범위 안으로 본다.
-    assert sm.axis_stats(nodes, 0.0, 2e-8 * (1 - 1e-13)).n_nodes == 3
+    # 스냅하지 않은 경계는 허용 없이 정확히 비교한다: 노드보다 조금 작은 hi는 그 노드를 뺀다.
+    assert sm.axis_stats(nodes, 0.0, 2e-8 * (1 - 1e-13)).n_nodes == 2
+    # 같은 경계를 snap(D-5 허용치)으로 맞춰 넘기면 노드 float가 되어 끝 노드가 들어온다.
+    hi = sm.snap(2e-8 * (1 - 1e-13), nodes, 1e-9 * 7e-8)
+    assert sm.axis_stats(nodes, 0.0, hi).n_nodes == 3
 
 
 def test_single_interval_line_pair_makes_one_sliver():

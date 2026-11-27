@@ -19,7 +19,8 @@ from opentcad.results import load_run
 from opentcad.run import run_structure
 from opentcad.run.sweep import grid
 from opentcad.structure import Structure, StructureError, axis_nodes, interfaces, load_structure, mosfet_geometry
-from opentcad.structure.mesh import axis_stats
+from opentcad.structure.geometry import LENGTH_REL_TOL
+from opentcad.structure.mesh import axis_stats, snap
 from opentcad.units import format_length
 from opentcad.verify import Card, run_cards, run_reference, write_verify
 
@@ -69,9 +70,14 @@ def _summary_2d(structure: Structure) -> list[str]:
     geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)
     semiconductor = next(r for r in structure.regions if r.name == geometry.semiconductor_region)
+    # 반도체 범위 경계는 검증(D-5)과 같은 허용치로 복제 노드에 맞춘 뒤 닫힌 범위로 센다.
+    tol = LENGTH_REL_TOL * max(
+        nodes[axis][-1] - min(getattr(r, axis)[0] for r in structure.regions) for axis in ("x", "y")
+    )
     mesh = []
     for axis in ("x", "y"):
-        stats = axis_stats(nodes[axis], *getattr(semiconductor, axis))
+        lo, hi = (snap(v, nodes[axis], tol) for v in getattr(semiconductor, axis))
+        stats = axis_stats(nodes[axis], lo, hi)
         mesh.append(
             f"메쉬 {axis}: 선 {len(getattr(structure.mesh, axis))}개, 노드 {len(nodes[axis])}개, "
             f"최소 간격 {stats.min_spacing * 1e7:.4g} nm, 최대 이웃비 {stats.max_ratio:.4g}"

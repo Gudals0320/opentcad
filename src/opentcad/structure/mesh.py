@@ -87,13 +87,12 @@ def axis_stats(nodes: np.ndarray, lo: float | None = None, hi: float | None = No
     """[lo, hi] 안 노드의 개수, 최소 간격, 최대 이웃 간격비 max(d_k/d_(k-1), d_(k-1)/d_k).
 
     간격은 양 끝 노드가 모두 범위 안일 때만 세고, 간격비는 이웃한 두 간격이 모두 그럴 때만 센다. 간격이 하나뿐이면 1.0이다.
-    범위 경계의 허용은 부동소수 잡음 수준(어떤 간격보다 훨씬 작은 값)이다: TOLERANCE(1e-10 cm)로 넓히면 그보다 큰 간격의
-    노드가 경계 밖에서 들어온다.
+    닫힌 범위 lo <= 노드 <= hi를 노드 float 그대로 정확히 비교한다. 허용 오차는 이 함수가 아니라 호출자가 쓴다: D-5가
+    같은 노드로 보는 경계는 호출자가 ``snap``으로 노드 float에 맞춰 넘긴다.
     """
     lo = nodes[0] if lo is None else lo
     hi = nodes[-1] if hi is None else hi
-    eps = 1e-12 * max(abs(lo), abs(hi), 1e-7)
-    inside = nodes[(nodes >= lo - eps) & (nodes <= hi + eps)]
+    inside = nodes[(nodes >= lo) & (nodes <= hi)]
     gaps = np.diff(inside)
     ratios = gaps[1:] / gaps[:-1]
     max_ratio = float(np.max(np.maximum(ratios, 1.0 / ratios))) if len(gaps) > 1 else 1.0

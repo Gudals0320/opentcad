@@ -71,6 +71,23 @@ def test_check_mosfet2d_summary(tmp_path):
     assert not (tmp_path / "runs").exists()
 
 
+def test_check_mosfet2d_summary_counts_silicon_end_node_within_d5_tolerance(tmp_path):
+    """Si y 상한이 끝 노드보다 1e-14 cm 안쪽이어도 D-5가 같은 노드로 보므로 요약의 y 최대 이웃비는 끝 간격 쌍을 센다."""
+    text = EXAMPLE_2D.read_text(encoding="utf-8")
+    old_lines = "    - {at: 0.2 um, spacing: 10 nm}\n    - {at: 1 um,   spacing: 50 nm}\n"
+    new_lines = (
+        "    - {at: 0.11 um, spacing: 10 nm}\n    - {at: 0.12 um, spacing: 50 nm}\n    - {at: 0.17 um, spacing: 50 nm}\n"
+    )
+    assert old_lines in text and text.count("y: [0 um, 1 um]") == 2 and text.count("y: 1 um}") == 1
+    text = text.replace(old_lines, new_lines).replace("y: [0 um, 1 um]", "y: [0 um, 0.1699999999 um]")
+    path = tmp_path / "edge.yaml"
+    path.write_text(text.replace("y: 1 um}", "y: 0.1699999999 um}"), encoding="utf-8")
+    result = sim(["check", str(path)], tmp_path)
+    assert result.returncode == 0, result.stderr
+    (line,) = [row for row in result.stdout.splitlines() if row.startswith("메쉬 y:")]
+    assert line.endswith("최대 이웃비 5"), line
+
+
 def test_check_mosfet2d_does_not_import_devsim(tmp_path):
     code = "import sys; from opentcad import cli; code = cli.main(['check', sys.argv[1]]); print('devsim' in sys.modules, code)"
     result = subprocess.run([sys.executable, "-c", code, str(EXAMPLE_2D)], cwd=tmp_path, capture_output=True,
