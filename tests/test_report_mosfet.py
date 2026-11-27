@@ -1,0 +1,210 @@
+"""MOSFET report.html 시험.
+
+스모크 소자 실행(세션 fixture ``stage3_smoke_run``, 실제 DEVSIM)의 복사본에 extract.json과 verify.json을 더해 리포트를 만든다.
+extract.json은 `extraction` 순수 함수로 results/format.md 형식대로 만들고, verify.json은 손으로 쓴 카드(S3-6 경고 실패 포함)다.
+카드 값은 시험용 숫자이고 판정 계산은 이 시험의 대상이 아니다. 글리프 경고(UserWarning)는 실패로 본다.
+"""
+
+import base64
+import json
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+from opentcad.report import build_report
+from opentcad.report.figures_mosfet import MOSFET_CAPTIONS, MOSFET_FIGURES, MosfetFigureData
+from opentcad.results import extraction, load_run
+
+pytestmark = pytest.mark.filterwarnings("error::UserWarning")
+
+DATA_URI = "data:image/svg+xml;base64,"
+MAPS = slice(3, 7)  # 9개 중 단면 맵 4개
+K_STAR_MAPS = (4, 6)
+
+
+def _extract_doc(run_dir: Path) -> dict:
+    """선형 게이트 스윕의 추출값을 순수 함수로 구해 extract.json 형식(할 일 7)의 dict로 돌려준다."""
+    run = load_run(run_dir)
+    device, roles = run.device, run.device["roles"]
+    name = extraction.linear_gate_sweep(run.meta)
+    decl = next(s for s in run.meta["sweeps"] if s["name"] == name)
+    columns = run.sweeps[name].columns
+    rows = extraction.fixed_bias_rows(columns, decl["bias"])
+    pts = [int(p) for p in columns["point"][rows]]
+    vg, i_d = columns[f"V_{roles['gate']}"][rows], columns[f"I_{roles['drain']}"][rows]
+    v_d = decl["bias"][roles["drain"]]
+    i_crit = extraction.critical_current(device["L"], device["W"])
+    i_floor, i_leak = 1e-13, extraction.leakage_current(i_d)
+
+    vth, (a, b) = extraction.threshold_voltage(vg, i_d, i_crit)
+    ss, used = extraction.subthreshold_swing(vg, i_d, i_crit, i_floor=i_floor, i_leak=i_leak)
+    mu = extraction.gm_mobility(vg, i_d, vth, length=device["L"], width=device["W"], c_ox=device["C_ox"], v_d=v_d)
+    vmax, rows3 = extraction.vth_max_gm(vg, i_d, v_d)
+    return {
+        "schema_version": 1, "kind": "opentcad.extraction",
+        "device": {k: device[k] for k in ("kind", "channel", "L", "t_ox", "W", "C_ox")},
+        "i_crit": i_crit, "i_floor": i_floor, "i_leak": i_leak, "linear_sweep": name,
+        "sweeps": {name: {
+            "v_d": v_d, "points": pts,
+            "vth": {"value": vth, "points": [pts[a], pts[b]]},
+            "ss": {"value": ss, "points": [pts[k] for k in used], "n_points": len(used)},
+            "mu_ext": {"value": mu["mu_ext"], "gm": mu["gm"], "point": pts[mu["point"]],
+                       "points": [pts[k] for k in mu["points"]], "vg": mu["vg"]},
+            "vth_max_gm": {"value": vmax, "points": [pts[k] for k in rows3]},
+        }},
+    }
+
+
+def _verify_doc(extract: dict) -> dict:
+    """손으로 쓴 verify.json: 오류 등급 카드는 통과, S3-6(경고)만 실패."""
+    sweep = extract["sweeps"][extract["linear_sweep"]]
+    ss, mu = sweep["ss"]["value"], sweep["mu_ext"]["value"]
+
+    def card(cid, title, passed, value, limit, unit, details, severity="error"):
+        return {"id": cid, "title": title, "passed": passed, "value": value, "limit": limit, "unit": unit,
+                "details": details, "severity": severity}
+
+    return {
+        "schema_version": 1,
+        "cards": [
+            card("S3-1", "SS가 Pao–Sah와 같다", True, 0.004, 0.01, "비",
+                 {"ss": ss, "ss_ref": ss / 1.004, "ss_textbook": 79.77, "ss_points": sweep["ss"]["points"],
+                  "ss_ref_points": sweep["ss"]["points"]}),
+            card("S3-2", "μ_ext가 μ_in과 같다", True, 0.03, 0.05, "비",
+                 {"mu_ext": mu, "mu_in": 1417.0, "ratio": mu / 1417.0, "mu_ratio_ref": 0.95}),
+            card("S3-3", "열평형 전류", True, 1e-11, 5e-10, "A/cm", {"per_contact": {}, "i_min": 1e-13}),
+            card("S3-6", "V_th가 Pao–Sah와 같다", False, 0.05, 0.02, "V",
+                 {"vth": sweep["vth"]["value"], "vth_ref": sweep["vth"]["value"] - 0.05, "vth_testing": 0.946},
+                 severity="warning"),
+            card("S3-7", "SS_ref 재현", None, None, None, "", {"reason": "해당 없음: 시험용"}),
+        ],
+        "noise_floor": {"devsim": extract["i_floor"], "mesh_half": None},
+        "diagnostics": {"premises": {}, "extraction": "extract.json"},
+    }
+
+
+def _write(run_dir: Path, extract: dict | None, verify: dict) -> None:
+    if extract is not None:
+        (run_dir / "extract.json").write_text(json.dumps(extract, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    (run_dir / "verify.json").write_text(json.dumps(verify, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def mosfet_dir(stage3_smoke_run, tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("report-mosfet") / "run"
+    shutil.copytree(stage3_smoke_run, path)
+    extract = _extract_doc(path)
+    _write(path, extract, _verify_doc(extract))
+    build_report(path)
+    return path
+
+
+@pytest.fixture(scope="module")
+def html_text(mosfet_dir) -> str:
+    return (mosfet_dir / "report.html").read_text(encoding="utf-8")
+
+
+def _svgs(html: str) -> list[str]:
+    return [base64.b64decode(p).decode("utf-8") for p in re.findall(r'src="data:image/svg\+xml;base64,([^"]+)"', html)]
+
+
+def test_nine_inline_svg_images(html_text):
+    assert len(MOSFET_FIGURES) == len(MOSFET_CAPTIONS) == 9
+    assert html_text.count(DATA_URI) == 9
+    images = re.findall(r"<img [^>]*>", html_text)
+    assert len(images) == 9
+    for tag in images:
+        assert 'width="384"' in tag and 'height="288"' in tag and "alt=" in tag
+    for svg in _svgs(html_text):
+        assert svg.lstrip().startswith("<?xml") and "<svg" in svg
+
+
+def test_report_is_offline_and_static(html_text):
+    assert "http://" not in html_text and "https://" not in html_text
+    assert "<script" not in html_text and "<link" not in html_text
+    assert not re.search(r'(?:src|href)\s*=\s*"(?!data:image/svg\+xml;base64,)', html_text)
+    for svg in _svgs(html_text):
+        assert "<script" not in svg
+        assert all(href.startswith(("data:image/png;base64,", "#")) for href in re.findall(r'href="([^"]*)"', svg))
+
+
+def test_cross_section_maps_are_raster_and_the_rest_are_vector(html_text):
+    svgs = _svgs(html_text)
+    for k, svg in enumerate(svgs):
+        assert ("<image" in svg) == (k in range(MAPS.start, MAPS.stop)), k
+
+
+def test_viewport_charset_and_sections(html_text):
+    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in html_text
+    assert '<meta charset="utf-8">' in html_text
+    for heading in ("검증 카드", "추출값", "그림", "스윕 상태", "파라미터", "실행 환경"):
+        assert f"<h2>{heading}</h2>" in html_text
+
+
+def test_warning_card_badge_and_summary_tiles(html_text):
+    row = re.search(r'<tr id="card-S3-6".*?</tr>', html_text, re.DOTALL).group(0)
+    assert 'class="warn"' in row and '<span class="badge warn">경고</span>' in row and "실패" not in row
+    assert '<div class="stat "><b>0</b><span>카드 실패</span></div>' in html_text
+    assert '<div class="stat warn"><b>1</b><span>경고</span></div>' in html_text
+    assert "통과" in re.search(r'<tr id="card-S3-1".*?</tr>', html_text, re.DOTALL).group(0)
+
+
+def test_extraction_table(html_text, mosfet_dir):
+    section = re.search(r'<section id="extraction">.*?</section>', html_text, re.DOTALL).group(0)
+    assert "W = 1 cm" in section and "SS_ref" in section
+    extract = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))
+    sweep = extract["sweeps"]["idvg"]
+    assert f"{sweep['vth']['value']:.4g}" in section and f"{sweep['ss']['value']:.4g}" in section
+    for label in ("V_th", "SS", "μ_ext", "μ_ext/μ_in", "SS 교과서 식", "V_th,ref", "최대 g_m 외삽", "I_crit", "I_floor", "SS 점 수"):
+        assert label in section, label
+    assert "A/cm" in section  # I_floor 단위는 run.json units.terminal_current
+
+
+def test_sweep_table_shows_segments_and_fixed_bias(html_text):
+    sweeps = re.search(r'<section id="sweeps">.*?</section>', html_text, re.DOTALL).group(0)
+    assert "고정 drain 0.05 V" in sweeps and "0 → 0.7 (0.35)" in sweeps and "None" not in sweeps
+
+
+def test_same_input_builds_the_same_bytes(mosfet_dir):
+    first = (mosfet_dir / "report.html").read_bytes()
+    assert build_report(mosfet_dir).read_bytes() == first
+
+
+def test_missing_kstar_field_gives_empty_figures_with_reason(mosfet_dir, tmp_path):
+    k_star = json.loads((mosfet_dir / "extract.json").read_text(encoding="utf-8"))["sweeps"]["idvg"]["mu_ext"]["point"]
+    run_dir = tmp_path / "run"
+    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))
+    (run_dir / "fields" / "idvg" / f"{k_star:04d}.npz").unlink()
+    data = MosfetFigureData.from_run(load_run(run_dir))
+    assert set(data.notes) == {"map_potential_kstar", "map_electrons_kstar"} and data.fields_k is None
+    html = build_report(run_dir).read_text(encoding="utf-8")
+    svgs = _svgs(html)
+    for k in K_STAR_MAPS:
+        assert "<image" not in svgs[k]
+        assert f"점 {k_star}의 필드를 읽을 수 없다: 필드 파일이 없다" in html
+    assert html.count("그림 없음:") == 2
+    assert "<image" in svgs[3] and "<image" in svgs[5] and "<image" not in svgs[0]
+    print("notes:", data.notes)
+
+
+def test_without_linear_sweep_linear_figures_and_kstar_maps_are_empty(mosfet_dir, tmp_path):
+    run_dir = tmp_path / "run"
+    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html"))
+    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    meta["sweeps"][0]["bias"] = {"drain": 0.1}  # 드레인이 0.05 V가 아니라 D-15 선형 게이트 스윕이 아니다
+    (run_dir / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    html = build_report(run_dir).read_text(encoding="utf-8")
+    svgs = _svgs(html)
+    assert html.count("그림 없음: 선형 게이트 스윕 없음") == 5
+    assert [("<image" in svg) for svg in svgs[:7]] == [False, False, False, True, False, True, False]
+    assert "선형 게이트 스윕" in re.search(r'<section id="extraction">.*?</section>', html, re.DOTALL).group(0)
+
+
+def test_without_extract_json_builds_with_reason(mosfet_dir, tmp_path):
+    run_dir = tmp_path / "run"
+    shutil.copytree(mosfet_dir, run_dir, ignore=shutil.ignore_patterns("report.html", "extract.json"))
+    html = build_report(run_dir).read_text(encoding="utf-8")
+    assert html.count(DATA_URI) == 9
+    assert html.count("그림 없음: extract.json가 없다") == 2

@@ -1,0 +1,299 @@
+"""MOSFET 리포트 그림 9개(SVG 바이트). figures.py와 같은 RC·FIGSIZE·색 토큰을 쓰고 devsim을 import하지 않는다.
+
+입력은 결과 파일을 읽은 Run과 추출 단계가 쓴 extract.json(형식은 results/format.md)이다. 선형 게이트 스윕(D-15)의 고정
+바이어스 행으로 I_d–V_g·g_m을 그리고, 단면 맵은 점 0과 k*(D-11)의 저장 필드를 쓴다. 그릴 수 없는 그림은 "no data"로
+비우고(그림 안 글자는 ASCII·mathtext뿐) 한글 까닭은 `notes`에 담아 HTML이 그림 아래에 보인다.
+추출값·카드 판정은 계산하지 않는다(extract.json과 verify.json에서 읽기만 한다).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from matplotlib.axes import Axes
+from matplotlib.colors import Normalize
+from matplotlib.tri import Triangulation
+
+from opentcad.report.figures import (
+    COLOR_DEVSIM,
+    COLOR_LIMIT,
+    COLOR_REF,
+    GRID,
+    UM_PER_CM,
+    _empty,
+    _legend,
+    _render,
+    final_rel_error,
+    newton_iterations,
+)
+from opentcad.results import Fields, ResultsError, Run, extraction
+from opentcad.verify.compare import FLOOR_FACTOR
+
+EXTRACT_FILE = "extract.json"
+MAP_DPI = 200  # 맵의 래스터 해상도(그림 폭 4 inch)
+NO_LINEAR_SWEEP = "선형 게이트 스윕 없음"
+NO_POINTS = "선형 게이트 스윕에 고정 바이어스 점이 없다"
+LOG_FLOOR = 1e-30  # log10 전자 농도 아래쪽 자름(양수 보장)
+CMAP = "viridis"
+
+
+@dataclass
+class MosfetFigureData:
+    """그림에 쓰는 값. 선형 게이트 스윕이 없으면 sweep이 None이고 vg·i_d·points는 비어 있다."""
+
+    primary: Run
+    extract: dict | None
+    sweep: str | None
+    vg: np.ndarray
+    i_d: np.ndarray
+    points: np.ndarray  # vg·i_d 행의 point 번호
+    kstar: int | None  # k*의 point 번호(extract.json mu_ext.point)
+    fields0: Fields | None  # 점 0의 필드
+    fields_k: Fields | None  # 점 k*의 필드
+    notes: dict[str, str] = field(default_factory=dict)  # 그림 함수 이름 -> 비운 까닭(한글)
+
+    @classmethod
+    def from_run(cls, primary: Run) -> MosfetFigureData:
+        meta = primary.meta
+        path = primary.path / EXTRACT_FILE
+        extract = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        sweep = extraction.linear_gate_sweep(meta)
+        notes: dict[str, str] = {}
+        empty = np.array([])
+        vg = i_d = empty
+        points = np.array([], dtype=np.int64)
+        kstar = None
+        fields_k = None
+        if sweep is None:
+            for name in _LINEAR_FIGURES + _KSTAR_FIGURES:
+                notes[name] = NO_LINEAR_SWEEP
+        else:
+            roles = primary.device["roles"]
+            decl = next(s for s in meta["sweeps"] if s["name"] == sweep)
+            columns = primary.sweeps[sweep].columns
+            rows = extraction.fixed_bias_rows(columns, decl.get("bias") or {})
+            vg, i_d, points = columns[f"V_{roles['gate']}"][rows], columns[f"I_{roles['drain']}"][rows], columns["point"][rows]
+            if len(points) == 0:
+                for name in _LINEAR_FIGURES:
+                    notes[name] = NO_POINTS
+            mu = _entry(extract, sweep, "mu_ext")
+            if extract is None:
+                reason = f"{EXTRACT_FILE}가 없다"
+            elif mu is None:
+                reason = "추출값 mu_ext가 없다"
+            elif "error" in mu:
+                reason = f"k*를 구하지 못했다: {mu['error']}"
+            else:
+                kstar = int(mu["point"])
+                fields_k, reason = _load(primary, sweep, kstar)
+            if reason:
+                for name in _KSTAR_FIGURES:
+                    notes[name] = reason
+        base_sweep = sweep or meta["sweeps"][0]["name"]
+        fields0, why = _load(primary, base_sweep, 0)
+        if why:
+            for name in _EQ_FIGURES:
+                notes[name] = why
+        return cls(primary, extract, sweep, vg, i_d, points, kstar, fields0, fields_k, notes)
+
+    def entry(self, key: str) -> dict | None:
+        """선형 스윕의 추출 항목(vth·ss·mu_ext·vth_max_gm). 없거나 못 구했으면(`error`) None."""
+        value = _entry(self.extract, self.sweep, key)
+        return None if value is None or "error" in value else value
+
+    @property
+    def unit(self) -> str:
+        return self.primary.meta["units"]["terminal_current"]
+
+
+def _entry(extract: dict | None, sweep: str | None, key: str) -> dict | None:
+    if extract is None or sweep is None:
+        return None
+    return ((extract.get("sweeps") or {}).get(sweep) or {}).get(key)
+
+
+def _load(run: Run, sweep: str, point: int) -> tuple[Fields | None, str | None]:
+    try:
+        return run.fields(sweep, point), None
+    except ResultsError as exc:
+        return None, f"점 {point}의 필드를 읽을 수 없다: {exc.reason}"
+
+
+# I_d-V_g ----------------------------------------------------------------------------------
+
+
+def _vg_axes(ax: Axes) -> None:
+    ax.set_xlabel("$V_g$ (V)")
+    ax.grid(True, **GRID)
+
+
+def id_vg_log(data: MosfetFigureData) -> bytes:
+    """(1) |I_d|–V_g 로그. SS 구간 점, I_crit·V_th, I_floor·1000 I_floor."""
+
+    def draw(ax: Axes) -> None:
+        if "id_vg_log" in data.notes:
+            _empty(ax)
+            return
+        keep = data.i_d > 0
+        ax.plot(data.vg[keep], data.i_d[keep], color=COLOR_DEVSIM, label="$I_d$")
+        ss = data.entry("ss")
+        if ss is not None:
+            sel = keep & np.isin(data.points, ss["points"])
+            ax.plot(data.vg[sel], data.i_d[sel], linestyle="none", marker="o", markersize=4, color=COLOR_DEVSIM,
+                    label="SS window")
+        extract = data.extract or {}
+        i_crit = extract.get("i_crit") or extraction.critical_current(data.primary.device["L"], data.primary.device["W"])
+        ax.axhline(i_crit, color=COLOR_LIMIT, linestyle="--", linewidth=0.8, label="$I_{crit}$")
+        vth = data.entry("vth")
+        if vth is not None:
+            ax.axvline(vth["value"], color=COLOR_REF, linewidth=0.8, label="$V_{th}$")
+        floor = extract.get("i_floor") or 0.0
+        if floor > 0:
+            ax.axhline(floor, color=COLOR_LIMIT, linestyle=":", linewidth=0.8, label="$I_{floor}$")
+            ax.axhline(FLOOR_FACTOR * floor, color=COLOR_LIMIT, linestyle=":", linewidth=0.8,
+                       label=f"${FLOOR_FACTOR:.0f}\\,I_{{floor}}$")
+        ax.set_yscale("log")
+        _vg_axes(ax)
+        ax.set_ylabel(f"$|I_d|$ ({data.unit})")
+        _legend(ax)
+
+    return _render(draw)
+
+
+def _kstar_row(data: MosfetFigureData) -> int | None:
+    rows = np.flatnonzero(data.points == data.kstar) if data.kstar is not None else []
+    return int(rows[0]) if len(rows) else None
+
+
+def id_vg_linear(data: MosfetFigureData) -> bytes:
+    """(2) I_d–V_g 선형. V_th + 1 V 점(k*)에 표식."""
+
+    def draw(ax: Axes) -> None:
+        if "id_vg_linear" in data.notes:
+            _empty(ax)
+            return
+        ax.plot(data.vg, data.i_d, color=COLOR_DEVSIM, label="$I_d$")
+        k = _kstar_row(data)
+        if k is not None:
+            ax.plot(data.vg[k], data.i_d[k], linestyle="none", marker="x", markersize=7, color=COLOR_REF,
+                    label="$V_{th}$ + 1 V")
+        _vg_axes(ax)
+        ax.set_ylabel(f"$I_d$ ({data.unit})")
+        _legend(ax)
+
+    return _render(draw)
+
+
+def gm_vg(data: MosfetFigureData) -> bytes:
+    """(3) g_m–V_g. 인접 두 점의 중앙 차분(extraction.gm_mobility와 같은 정의), k*에 표식."""
+
+    def draw(ax: Axes) -> None:
+        if "gm_vg" in data.notes or len(data.vg) < 3:
+            _empty(ax)
+            return
+        v, i = data.vg, data.i_d
+        gm = (i[2:] - i[:-2]) / (v[2:] - v[:-2])
+        ax.plot(v[1:-1], gm, color=COLOR_DEVSIM, label="$g_m$")
+        k = _kstar_row(data)
+        if k is not None and 1 <= k <= len(v) - 2:
+            ax.plot(v[k], gm[k - 1], linestyle="none", marker="x", markersize=7, color=COLOR_REF, label="$k^*$")
+        _vg_axes(ax)
+        ax.set_ylabel("$g_m$ (S/cm)")
+        _legend(ax)
+
+    return _render(draw)
+
+
+# 단면 맵 ----------------------------------------------------------------------------------
+
+
+def _map(data: MosfetFigureData, fields: Fields | None, *, quantity: str, log: bool, title: str, label: str) -> bytes:
+    run, device = data.primary, data.primary.device
+
+    def draw(ax: Axes) -> None:
+        parts = [(run.mesh.regions[name], values[quantity]) for name, values in fields.node.items() if quantity in values]
+        colors = [np.log10(np.clip(v, LOG_FLOOR, None)) if log else v for _, v in parts]
+        norm = Normalize(min(float(c.min()) for c in colors), max(float(c.max()) for c in colors))
+        for (region, _), color in zip(parts, colors, strict=True):
+            tri = Triangulation(region.coords[:, 0] * UM_PER_CM, region.coords[:, 1] * UM_PER_CM, region.elements)
+            mappable = ax.tripcolor(tri, color, shading="gouraud", norm=norm, cmap=CMAP, rasterized=True)
+        x = np.concatenate([r.coords[:, 0] for r, _ in parts]) * UM_PER_CM
+        ax.set_xlim(float(x.min()), float(x.max()))
+        ax.set_ylim(2.0 * device["x_j"] * UM_PER_CM, -device["t_ox"] * UM_PER_CM)  # y는 아래로 증가
+        ax.set_xlabel("$x$ ($\\mu$m)")
+        ax.set_ylabel("$y$ ($\\mu$m)")
+        ax.set_title(title)
+        ax.figure.colorbar(mappable, ax=ax, label=label)
+
+    return _render(draw, dpi=MAP_DPI)
+
+
+def _map_title(fields: Fields, gate: str, symbol: str, name: str) -> str:
+    return f"{symbol}, {name} ($V_g$ = {fields.meta['bias'][gate]:.3g} V)"
+
+
+def _eq_or_empty(data: MosfetFigureData, key: str, *, fields: Fields | None, quantity: str, log: bool, symbol: str,
+                 name: str, label: str) -> bytes:
+    if key in data.notes or fields is None:
+        return _render(_empty)
+    gate = data.primary.device["roles"]["gate"]
+    return _map(data, fields, quantity=quantity, log=log, title=_map_title(fields, gate, symbol, name), label=label)
+
+
+_PSI = "$\\psi$ (V)"
+_LOG_N = "$\\log_{10}\\,n$ (cm$^{-3}$)"
+
+
+def map_potential_eq(data: MosfetFigureData) -> bytes:
+    """(4) 점 0의 전위(Si + 산화막)."""
+    return _eq_or_empty(data, "map_potential_eq", fields=data.fields0, quantity="Potential", log=False, symbol="$\\psi$",
+                        name="point 0", label=_PSI)
+
+
+def map_potential_kstar(data: MosfetFigureData) -> bytes:
+    """(5) 점 k*의 전위(Si + 산화막)."""
+    return _eq_or_empty(data, "map_potential_kstar", fields=data.fields_k, quantity="Potential", log=False,
+                        symbol="$\\psi$", name="$k^*$", label=_PSI)
+
+
+def map_electrons_eq(data: MosfetFigureData) -> bytes:
+    """(6) 점 0의 log10 전자 농도(Si)."""
+    return _eq_or_empty(data, "map_electrons_eq", fields=data.fields0, quantity="Electrons", log=True, symbol="$\\log_{10}\\,n$",
+                        name="point 0", label=_LOG_N)
+
+
+def map_electrons_kstar(data: MosfetFigureData) -> bytes:
+    """(7) 점 k*의 log10 전자 농도(Si)."""
+    return _eq_or_empty(data, "map_electrons_kstar", fields=data.fields_k, quantity="Electrons", log=True,
+                        symbol="$\\log_{10}\\,n$", name="$k^*$", label=_LOG_N)
+
+
+_LINEAR_FIGURES = ("id_vg_log", "id_vg_linear", "gm_vg")
+_KSTAR_FIGURES = ("map_potential_kstar", "map_electrons_kstar")
+_EQ_FIGURES = ("map_potential_eq", "map_electrons_eq")
+
+# 리포트가 싣는 순서. (8)·(9)는 primary만 쓰므로 다이오드 그림 함수를 그대로 부른다.
+MOSFET_FIGURES: tuple[Callable[[MosfetFigureData], bytes], ...] = (
+    id_vg_log, id_vg_linear, gm_vg, map_potential_eq, map_potential_kstar, map_electrons_eq, map_electrons_kstar,
+    newton_iterations, final_rel_error,
+)
+
+# (alt, figcaption) 순서는 MOSFET_FIGURES와 같다.
+MOSFET_CAPTIONS = (
+    ("|I_d|–V_g 로그 그래프",
+     "선형 게이트 스윕의 |I_d|–V_g(로그). 채운 점은 SS 구간, 파선은 I_crit, 세로선은 V_th, 점선은 I_floor와 1000·I_floor."),
+    ("I_d–V_g 선형 그래프", "선형 게이트 스윕의 I_d–V_g(선형). x 표식은 V_th + 1 V에 가장 가까운 점 k*."),
+    ("g_m–V_g 그래프", "g_m–V_g. 이웃한 두 점의 중앙 차분이고, x 표식은 이동도를 구한 점 k*."),
+    ("점 0 전위 단면 맵",
+     "점 0(열평형)의 전위 ψ 단면 맵(Si + 산화막). x·y는 µm이고 y는 아래로 증가하며 범위는 [−t_ox, 2 x_j]."),
+    ("점 k* 전위 단면 맵", "점 k*(V_th + 1 V 부근)의 전위 ψ 단면 맵. 축은 점 0 맵과 같다."),
+    ("점 0 전자 농도 단면 맵", "점 0(열평형)의 log10 전자 농도 단면 맵(Si). 축은 전위 맵과 같다."),
+    ("점 k* 전자 농도 단면 맵", "점 k*(V_th + 1 V 부근)의 log10 전자 농도 단면 맵(Si). 채널의 반전층이 보인다."),
+    ("점별 Newton 반복 수 그래프", "점별 Newton 반복 수(DEVSIM 실행). 스윕마다 한 선."),
+    ("점별 마지막 rel_error 로그 그래프",
+     "점별 마지막 반복의 rel_error(영역·방정식 중 최댓값, 로그, DEVSIM 실행)."),
+)

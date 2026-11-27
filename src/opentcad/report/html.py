@@ -1,7 +1,8 @@
 """실행 디렉터리 하나에서 오프라인 단일 report.html을 만든다.
 
-입력은 run.json 계열(load_run)과 verify.json뿐이다. 그림은 SVG를 base64 data URI <img>로 넣고, JS·외부 링크·외부 파일이 없다.
-동적 문장은 모두 html.escape를 거친다. 카드 값은 유효숫자 4자리 지수 표기(.3e)다.
+입력은 run.json 계열(load_run)과 verify.json뿐이다(MOSFET은 추출 단계의 extract.json도 읽는다). 그림은 SVG를 base64 data URI
+<img>로 넣고, JS·외부 링크·외부 파일이 없다. 동적 문장은 모두 html.escape를 거친다. 카드 값은 유효숫자 4자리 지수 표기(.3e)다.
+소자 종류(run.json device)가 MOSFET이면 그림 묶음·추출값 표·경고 표시를 더하고, 다이오드 출력은 그대로다.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from pathlib import Path
 from string import Template
 
 from opentcad.report.figures import FIGURES, FigureData
+from opentcad.report.figures_mosfet import MOSFET_CAPTIONS, MOSFET_FIGURES, MosfetFigureData
 from opentcad.results import Run, load_run
 
 VERIFY_SCHEMA_VERSION = 1
@@ -74,6 +76,15 @@ img{max-width:100%;height:auto;display:block;margin:auto}
 figcaption{margin-top:var(--s2);color:var(--muted);font-size:var(--fs-s)}
 """
 
+# MOSFET 리포트에만 더하는 스타일(다이오드 리포트의 바이트를 지키려고 CSS와 따로 둔다). warn은 severity warning 카드의 실패 표시다.
+MOSFET_CSS = """:root{--warn:#7a4f00;--warn-bg:#fdf0d5;--warn-line:#c98a00}
+.stat.warn{background:var(--warn-bg);border-color:var(--warn-line)}
+tr.warn td,tr.warn th{background:var(--warn-bg)}
+.badge.warn{background:var(--warn-bg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warn-line)}
+.ext tbody th{white-space:normal}
+.note{margin:var(--s1) 0 0;color:var(--warn);font-size:var(--fs-s)}
+"""
+
 PAGE = Template("""<!doctype html>
 <html lang="ko">
 <head>
@@ -99,7 +110,7 @@ $cards
 </tbody>
 </table>
 </div>
-</section>
+</section>$extraction
 <section id="figures">
 <h2>그림</h2>
 <div class="figs">
@@ -173,8 +184,14 @@ def _badge(kind: str, label: str) -> str:
 # 섹션 -------------------------------------------------------------------------------------
 
 
+def _is_warning(card: dict) -> bool:
+    return card.get("severity", "error") == "warning"
+
+
 def _card_row(card: dict) -> str:
     kind, label = STATUS_LABEL[card["passed"]]
+    if card["passed"] is False and _is_warning(card):
+        kind, label = "warn", "경고"
     details = card.get("details") or {}
     reason = f"<small>{_esc(details['reason'])}</small>" if details.get("reason") else ""
     if details.get("pointwise_floor"):
@@ -194,11 +211,13 @@ def _card_row(card: dict) -> str:
         f'<td class="num">{floor}</td><td>{_esc(", ".join(notes)) if notes else "-"}</td></tr>')
 
 
-def _figure(svg: bytes, alt_caption: tuple[str, str]) -> str:
+def _figure(svg: bytes, alt_caption: tuple[str, str], note: str = "") -> str:
+    """note는 비운 그림의 까닭(MOSFET 그림 묶음). 있으면 figcaption 아래에 보인다."""
     uri = "data:image/svg+xml;base64," + base64.b64encode(svg).decode("ascii")
     alt, caption = alt_caption
+    shown = f'<p class="note">그림 없음: {_esc(note)}</p>' if note else ""
     return (f'<figure><img src="{uri}" width="{IMG_WIDTH}" height="{IMG_HEIGHT}" alt="{_esc(alt)}">'
-            f"<figcaption>{_esc(caption)}</figcaption></figure>")
+            f"<figcaption>{_esc(caption)}</figcaption>{shown}</figure>")
 
 
 def _failure_text(failure: dict | None) -> str:
@@ -208,9 +227,19 @@ def _failure_text(failure: dict | None) -> str:
             f"마지막 스텝 {failure['last_step']} V, 시도 {failure['attempts']}회, 사유 {failure['reason']}")
 
 
+def _sweep_step(sweep: dict) -> object:
+    """간격 열. 구간 스윕(step이 null)은 구간 목록이다."""
+    if sweep["step"] is None and sweep.get("segments"):
+        return "; ".join(f'{s["from"]:.6g} → {s["to"]:.6g} ({s["step"]:.6g})' for s in sweep["segments"])
+    return sweep["step"]
+
+
 def _sweep_row(sweep: dict) -> str:
     kind, label = SWEEP_STATUS[sweep["status"]]
-    cells = "".join(f"<td>{_esc(sweep[key])}</td>" for key in ("contact", "from", "to", "step"))
+    bias = sweep.get("bias")
+    fixed = "<small>고정 " + ", ".join(f"{_esc(c)} {v:.6g} V" for c, v in bias.items()) + "</small>" if bias else ""
+    cells = (f"<td>{_esc(sweep['contact'])}{fixed}</td><td>{_esc(sweep['from'])}</td><td>{_esc(sweep['to'])}</td>"
+             f"<td>{_esc(_sweep_step(sweep))}</td>")
     return (f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(sweep["name"])}</th>{cells}'
             f'<td class="num">{sweep["n_requested"]}</td><td class="num">{sweep["n_converged"]}</td>'
             f'<td>{_badge(kind, label)}</td><td>{_esc(_failure_text(sweep["failure"]))}</td></tr>')
@@ -243,23 +272,80 @@ def _environment_rows(run: Run, verify: dict) -> str:
         ("호스트", provenance.get("host")),
         ("버전", provenance.get("versions")),
         ("엔진", provenance.get("engine")),
-        ("I_floor (A/cm^2)", {k: _sci(v) for k, v in floors.items()}),
+        (f"I_floor ({meta.get('units', {}).get('terminal_current', 'A/cm^2')})", {k: _sci(v) for k, v in floors.items()}),
         ("진단", verify.get("diagnostics")),
     ]
     return "\n".join(f'<tr><th scope="row">{_esc(k)}</th><td>{_esc(_inline(v))}</td></tr>' for k, v in pairs)
 
 
 def _summary(run: Run, cards: list[dict]) -> tuple[str, str]:
-    counts = {passed: sum(1 for c in cards if c["passed"] is passed) for passed in (True, False, None)}
+    counts = {passed: sum(1 for c in cards if c["passed"] is passed) for passed in (True, None)}
+    warnings = sum(1 for c in cards if c["passed"] is False and _is_warning(c))
+    failed = sum(1 for c in cards if c["passed"] is False) - warnings  # "카드 실패"는 error 등급만 센다
     run_kind = "pass" if run.meta["status"] == "ok" else "fail"
     tiles = [
         (run_kind, {"ok": "완료", "failed": "실패"}.get(run.meta["status"], run.meta["status"]), "실행 상태"),
         ("pass" if counts[True] == len(cards) else "", f"{counts[True]} / {len(cards)}", "카드 통과"),
-        ("fail" if counts[False] else "", str(counts[False]), "카드 실패"),
+        ("fail" if failed else "", str(failed), "카드 실패"),
+        *([("warn", str(warnings), "경고")] if warnings else []),  # 경고 카드가 있을 때만
         ("", str(counts[None]), "해당 없음"),
     ]
     stats = "".join(f'<div class="stat {kind}"><b>{_esc(value)}</b><span>{label}</span></div>' for kind, value, label in tiles)
     return stats, f'{_esc(run.meta["solver"])} · {_esc(run.meta["role"])} · {run.meta["dimension"]}D'
+
+
+def _num(value: float | int | None) -> str:
+    """표의 값. 0.01~1e5는 유효숫자 4자리 일반 표기, 그 밖은 지수 표기."""
+    if value is None:
+        return "-"
+    return f"{value:.4g}" if value == 0 or 1e-2 <= abs(value) < 1e5 else f"{value:.3e}"
+
+
+def _extraction_section(run: Run, data: MosfetFigureData, cards: list[dict]) -> str:
+    """MOSFET "추출값" 표 절. 값은 extract.json과 verify.json S3-1·S3-2·S3-6 details에서 읽기만 한다(D-27)."""
+
+    def details(card_id: str) -> dict:
+        return next((c.get("details") or {} for c in cards if c["id"] == card_id), {})
+
+    s1, s2, s6 = details("S3-1"), details("S3-2"), details("S3-6")
+    device, extract = run.device, data.extract or {}
+
+    def get(key: str, field: str = "value") -> float | int | None:
+        entry = data.entry(key)
+        return None if entry is None else entry.get(field)
+
+    def why(key: str) -> str:
+        entry = ((extract.get("sweeps") or {}).get(data.sweep) or {}).get(key) if data.sweep else None
+        return f"추출 실패: {entry['error']}" if entry and "error" in entry else ""
+
+    mu_in, ref_ratio = s2.get("mu_in"), s2.get("mu_ratio_ref")
+    rows = [
+        ("V_th", get("vth"), "V", why("vth") or "정전류법, I_d = I_crit"),
+        ("SS", get("ss"), "mV/dec", why("ss") or "I_d ∈ [1e-3, 1e-1] I_crit 구간 최소제곱"),
+        ("μ_ext", get("mu_ext"), "cm²/(V·s)", why("mu_ext") or "V_g = V_th + 1 V 점(k*)의 g_m"),
+        ("μ_ext/μ_in", s2.get("ratio"),
+         "", f"μ_in = {_num(mu_in)}, 같은 격자 Pao–Sah 비 {_num(ref_ratio)}" if mu_in is not None else ""),
+        ("SS_ref (Pao–Sah)", s1.get("ss_ref"), "mV/dec", "같은 추출을 Pao–Sah 전류에 적용(S3-1)"),
+        ("SS 교과서 식", s1.get("ss_textbook"), "mV/dec", "해석식(S3-1)"),
+        ("V_th,ref", s6.get("vth_ref"), "V", f"Pao–Sah 전류의 V_th(S3-6), testing 기준값 {_num(s6.get('vth_testing'))}"
+         if s6.get("vth_testing") is not None else "Pao–Sah 전류의 V_th(S3-6)"),
+        ("V_th(최대 g_m 외삽, 참고)", get("vth_max_gm"), "V", why("vth_max_gm") or "참고값"),
+        ("L", device["L"], "cm", ""),
+        ("t_ox", device["t_ox"], "cm", ""),
+        ("W", device["W"], "cm", "W = 1 cm: 2D 전류는 폭 1 cm당(A/cm)이다"),
+        ("C_ox", device["C_ox"], "F/cm²", ""),
+        ("I_crit", extract.get("i_crit"), data.unit, "1e-7 A × W/L"),
+        ("SS 점 수", get("ss", "n_points"), "", ""),
+        ("I_floor", extract.get("i_floor"), data.unit, ""),
+    ]
+    if data.sweep is None:
+        rows.insert(0, ("선형 게이트 스윕", None, "", "없음: 추출·해석식 비교 대상이 아니다"))
+    body = "\n".join(
+        f'<tr><th scope="row">{_esc(label)}</th><td class="num">{_num(value)}</td><td>{_esc(unit)}</td><td>{_esc(note)}</td></tr>'
+        for label, value, unit, note in rows)
+    return (f'\n<section id="extraction">\n<h2>추출값</h2>\n<div style="overflow-x:auto">\n<table class="ext">\n'
+            f"<thead><tr><th>항목</th><th>값</th><th>단위</th><th>비고</th></tr></thead>\n<tbody>\n{body}\n</tbody>\n"
+            f"</table>\n</div>\n</section>")
 
 
 def build_report(run_dir: Path) -> Path:
@@ -271,12 +357,18 @@ def build_report(run_dir: Path) -> Path:
         raise ValueError(f"{run_dir / 'verify.json'}: 지원하지 않는 schema_version {verify.get('schema_version')!r}"
                          f"(지원: {VERIFY_SCHEMA_VERSION})")
     cards = verify["cards"]
-    data = FigureData.from_run(run)
+    if run.device["kind"] == "mosfet":
+        data, figures, captions = MosfetFigureData.from_run(run), MOSFET_FIGURES, MOSFET_CAPTIONS
+        notes, css, extraction = data.notes, CSS + MOSFET_CSS, _extraction_section(run, data, cards)
+    else:
+        data, figures, captions = FigureData.from_run(run), FIGURES, CAPTIONS
+        notes, css, extraction = {}, CSS, ""
     stats, subtitle = _summary(run, cards)
     page = PAGE.substitute(
-        title=_esc(run.meta["name"]), css=CSS, subtitle=subtitle, stats=stats,
+        title=_esc(run.meta["name"]), css=css, subtitle=subtitle, stats=stats, extraction=extraction,
         cards="\n".join(_card_row(c) for c in cards),
-        figures="\n".join(_figure(fig(data), caption) for fig, caption in zip(FIGURES, CAPTIONS, strict=True)),
+        figures="\n".join(_figure(fig(data), caption, notes.get(fig.__name__, ""))
+                          for fig, caption in zip(figures, captions, strict=True)),
         sweeps="\n".join(_sweep_row(s) for s in run.meta["sweeps"]),
         parameters=_parameter_rows(run),
         environment=_environment_rows(run, verify),

@@ -62,12 +62,13 @@ class FigureData:
         return cls(primary, child("ref"), child("ref-fine"))
 
 
-def _render(draw: Callable[[Axes], None]) -> bytes:
+def _render(draw: Callable[[Axes], None], *, dpi: float | None = None) -> bytes:
+    """dpi는 래스터로 그린 부분(figures_mosfet의 단면 맵)의 해상도다. 벡터 그림은 영향이 없다."""
     with rc_context(RC):
         fig = Figure(figsize=FIGSIZE, layout="constrained")
         draw(fig.subplots())
         buf = io.BytesIO()
-        fig.savefig(buf, format="svg", metadata={"Date": None})
+        fig.savefig(buf, format="svg", metadata={"Date": None}, dpi=dpi)
     return buf.getvalue()
 
 
