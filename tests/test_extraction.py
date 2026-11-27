@@ -79,6 +79,25 @@ def test_threshold_voltage_adjacent_floats_do_not_give_nan():
     assert vth == pytest.approx(0.5, abs=1e-12)
 
 
+def test_threshold_voltage_extreme_finite_currents_do_not_overflow():
+    # 전류 비가 float 범위를 넘어도(상대 차 오버플로) 로그 공간 보간이라 NaN·틀린 값이 나오지 않는다.
+    c = 5e-4
+    v = np.array([0.9, 0.905])
+    grid = np.linspace(0.0, 2.5, 501)
+    with np.errstate(all="raise"):
+        vth, pair = threshold_voltage(v, np.array([1e-312, c]), c)
+        assert vth == 0.905
+        assert pair == (0, 1)
+        assert mobility_point(grid, v, np.array([1e-312, c]), c) == 381
+        vth, pair = threshold_voltage(v, np.array([1e-312, 1e-3]), c)
+        assert vth == pytest.approx(0.9049951289644714, abs=1e-15)
+        assert pair == (0, 1)
+        vth, pair = threshold_voltage(v, np.array([1e-307, 20.0]), c)
+        assert vth == pytest.approx(0.9049253641807263, abs=1e-15)
+        assert pair == (0, 1)
+        assert mobility_point(grid, v, np.array([1e-307, 20.0]), c) == 381
+
+
 def test_threshold_voltage_no_crossing(vg):
     v = vg[vg < 0.5]
     with pytest.raises(ExtractionError, match="교차"):
