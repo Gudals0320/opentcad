@@ -549,11 +549,25 @@ def test_klaassen_2D_덮음_거부와_통과():
 # ---- 검증에서 찾은 결함의 회귀 시험 ----
 
 
-def test_스윕_start_별칭은_받지_않는다():
-    """원시 키는 from만 읽으므로 start를 받으면 0 V 시작 검사를 건너뛴다."""
+def test_스윕_start_stop_별칭도_from_to와_같은_검사를_받는다():
+    """스키마가 필드 이름으로도 읽으므로(1D 기존 동작) 별칭이 0 V 시작 검사를 건너뛰면 안 된다."""
     for data in (B2, base()):
         edits = {"solve.0.sweep.from": DEL, "solve.0.sweep.start": "0.1 V"}
-        assert any(i.loc == "solve.0.sweep.start" for i in issues_of(apply_edits(data, edits)))
+        assert any(i.loc == "solve.0.sweep.from" and "0 V만" in i.message for i in issues_of(apply_edits(data, edits)))
+    # 0 V 시작의 별칭은 1D에서 기존처럼 받는다.
+    edits = {"solve.0.sweep.from": DEL, "solve.0.sweep.to": DEL, "solve.0.sweep.start": "0 V", "solve.0.sweep.stop": "0.8 V"}
+    assert validate_structure(apply_edits(base(), edits), "t.yaml").solve[0].sweep.stop == 0.8
+
+
+def test_스윕_점이_너무_많으면_목록을_만들기_전에_거부한다():
+    # 유한한 극소 step(1e-15 V)도, 구간마다는 작지만 합이 상한을 넘는 구간 목록도 located Issue다.
+    issues = issues_of(apply_edits(base(), {"solve.0.sweep.step": "1e-15 V"}))
+    assert any(i.loc == "solve.0.sweep.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
+    issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments.0.step": "1e-15 V"}))
+    assert any(i.loc == "solve.0.sweep.segments.0.step" and "스윕 점이 너무 많다(" in i.message for i in issues), issues
+    segments = [{"to": "0.5 V", "step": "0.01 mV"}, {"to": "1.2 V", "step": "0.01 mV"}]
+    issues = issues_of(apply_edits(B2, {"solve.0.sweep.segments": segments}))
+    assert [i.loc for i in issues if "너무 많다" in i.message] == ["solve.0.sweep.segments.1.step"], issues
 
 
 def test_유한한_극소_step은_정수_오류로_거부한다():

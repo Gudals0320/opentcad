@@ -47,6 +47,8 @@ _POINTS_REL_TOL = 1e-9
 _LENGTH_REL_TOL = LENGTH_REL_TOL
 # 한 축의 복제 노드 수 상한(메모리 폭주 방지, 검사 쪽 보호).
 _MAX_AXIS_NODES = 100_000
+# 스윕 하나의 점 수 상한(점마다 DEVSIM 풀이 한 번이다. 목록을 만들기 전에 센다).
+_MAX_SWEEP_POINTS = 100_000
 # 2D 소자 역할(device)과 예약된 영역 이름(실행이 소자를 두르는 공기 영역).
 _ROLES = ("gate", "source", "drain", "body")
 _RESERVED_REGIONS = ("air",)
@@ -202,6 +204,20 @@ def _span(interval: tuple[float, float]) -> str:
 def _off_grid(points: float) -> bool:
     """(to − 시작)/step가 정수가 아니거나 유한하지 않다(유한한 두 전압의 나눔셈도 극소 step에서는 inf가 된다)."""
     return not math.isfinite(points) or abs(points - round(points)) > _POINTS_REL_TOL * points
+
+
+def _grid_issue(points: float, loc: str, what: str) -> Issue | None:
+    """(끝 − 시작)/step 점 수 검사: 정수가 아니거나 유한하지 않으면 격자 오류, 상한을 넘으면 개수 오류."""
+    if _off_grid(points):
+        return Issue(loc, f"({what})/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)")
+    if points > _MAX_SWEEP_POINTS:
+        return Issue(loc, f"스윕 점이 너무 많다({points:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
+    return None
+
+
+def _alias(sweep: dict, key: str, alias: str) -> object:
+    """스키마는 필드 이름(start·stop)으로도 읽으므로(1D 기존 동작) 원시 키 from·to와 같은 검사를 받게 한다."""
+    return sweep[key] if key in sweep else sweep.get(alias)
 
 
 def _cross_checks(raw: dict) -> list[Issue]:
@@ -488,7 +504,7 @@ def _sweeps(raw: dict) -> list[tuple[int, dict, float | None, float | None, floa
     for i, d in _items(raw, "solve"):
         sweep = d.get("sweep")
         if isinstance(sweep, dict):
-            out.append((i, sweep, *(_voltage(sweep.get(k)) for k in ("from", "to", "step"))))
+            out.append((i, sweep, *(_voltage(v) for v in (_alias(sweep, "from", "start"), _alias(sweep, "to", "stop"), sweep.get("step")))))
     return out
 
 
@@ -521,11 +537,9 @@ def _consistency(raw: dict) -> list[Issue]:
         if start is not None and stop is not None and start == stop:
             issues.append(Issue(f"solve.{i}.sweep.to", "from과 to가 같다(스윕할 구간이 없다)"))
         elif None not in (start, stop, step) and step > 0:
-            points = abs(stop - start) / step
-            if _off_grid(points):
-                issues.append(
-                    Issue(f"solve.{i}.sweep.step", f"(to − from)/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)")
-                )
+            issue = _grid_issue(abs(stop - start) / step, f"solve.{i}.sweep.step", "to − from")
+            if issue is not None:
+                issues.append(issue)
     return issues
 
 
@@ -548,7 +562,7 @@ def _limits(raw: dict, dimension: object) -> list[Issue]:
     issues.extend(_model_issues(raw, dimension))
     for i, sweep, start, *_ in _sweeps(raw):
         if start is not None and start != 0:
-            issues.append(Issue(f"solve.{i}.sweep.from", f"스윕은 from 0 V만(열평형에서 시작) 받는다: {sweep['from']!r}"))
+            issues.append(Issue(f"solve.{i}.sweep.from", f"스윕은 from 0 V만(열평형에서 시작) 받는다: {_alias(sweep, 'from', 'start')!r}"))
     return issues
 
 
@@ -635,14 +649,14 @@ def _solve_issues(raw: dict, dimension: object) -> list[Issue]:
         if dimension == 1:
             issues.append(Issue(f"solve.{i}.sweep.segments", "1D에서는 segments를 아직 지원하지 않음(to·step 하나만 쓴다)"))
         elif isinstance(segments, list):
-            issues.extend(_segment_issues(i, _voltage(sweep.get("from")), segments))
+            issues.extend(_segment_issues(i, _voltage(_alias(sweep, "from", "start")), segments))
     return issues
 
 
 def _segment_issues(index: int, start: float | None, segments: list) -> list[Issue]:
     """구간 스윕: to가 같은 방향으로 엄격히 늘거나 줄고, 구간마다 (to − 시작)/step이 정수다."""
     issues: list[Issue] = []
-    previous, direction = start, None
+    previous, direction, total = start, None, 0.0
     for j, segment in enumerate(segments):
         if not isinstance(segment, dict) or previous is None:
             break
@@ -659,8 +673,13 @@ def _segment_issues(index: int, start: float | None, segments: list) -> list[Iss
             issues.append(Issue(f"{base}.to", f"to는 같은 방향으로 엄격히 늘거나 줄어야 한다: 앞 구간 끝 {previous:g} V -> {to:g} V"))
         if step is not None and step > 0:
             points = abs(to - previous) / step
-            if _off_grid(points):
-                issues.append(Issue(f"{base}.step", f"(to − 시작)/step가 정수가 아니다: {points:.12g} (점이 격자에 맞지 않는다)"))
+            issue = _grid_issue(points, f"{base}.step", "to − 시작")
+            if issue is None:
+                total += points
+                if total > _MAX_SWEEP_POINTS:  # 구간 하나는 작아도 합이 상한을 넘는 경우
+                    issue = Issue(f"{base}.step", f"스윕 점이 너무 많다({total:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
+            if issue is not None:
+                issues.append(issue)
         previous = to
     return issues
 
