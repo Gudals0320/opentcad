@@ -126,6 +126,7 @@ def test_srh_off_usrh_field_is_zero_at_every_point(no_srh_run):
         assert usrh.size and not np.any(usrh), point
 
 
+@pytest.mark.slow
 def test_klaassen_run_records_parameters_and_changes_current(klaassen_run, no_srh_run):
     """(b) Klaassen 실행: 모든 스위프 ok, run.json에 Klaassen 31개(출처 Klaassen.py)와 mu_n·mu_p(값은 상수 이동도 실행과 같다), 0.6 V 전류가 상수 이동도와 다르다."""
     assert klaassen_run.meta["status"] == "ok"
@@ -142,6 +143,7 @@ def test_klaassen_run_records_parameters_and_changes_current(klaassen_run, no_sr
     assert current != base and abs(current / base - 1) > 1e-6
 
 
+@pytest.mark.slow
 def test_klaassen_parameter_override_is_recorded_and_changes_current(klaassen_run, override_run):
     """(c) Klaassen에서 mu_max_e를 덮어쓰면 출처가 input:physics.params이고 전류가 (b)와 다르다."""
     param = override_run.meta["parameters"]["Si"]["mu_max_e"]
