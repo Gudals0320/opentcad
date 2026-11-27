@@ -64,19 +64,23 @@ DEVSIM 원본 예제(원본 `python_packages`)와 같은 예제를 opentcad `phy
 
 ## 3단계: 2D 장채널 MOSFET
 
-n채널 평면형, 단위 폭당. Si x ∈ [0, 3] µm, 깊이 d ∈ [0, 1] µm(d = 0이 계면), p 1e17. source·drain x ∈ [0, 0.5) / [2.5, 3] µm, d < 0.1 µm, n 1e20 상자. L = 2.0 µm. SiO2 t_ox = 10 nm, x ∈ [0.4, 2.6] µm. 전극: gate 산화막 윗면(`CreateOxideContact`, ψ = V_g, 일함수 없음), source Si 윗면 [0, 0.4] µm, drain [2.6, 3] µm, body 바닥면. τ = 1e-5 s. 스윕: V_d = 0.05 V에서 V_g 0 → 2.5 V(10 mV, 0.6–0.9 V는 5 mV). 메쉬: 계면 Si 쪽 첫 간격 ≤ 0.1 nm, 등비 ≤ 1.2로 d = 0.2 µm에서 ≤ 10 nm, 산화막 노드 ≥ 5, 접합 근처 ≤ 20 nm, 채널 가운데 ≤ 100 nm(근거 basis "3단계 메쉬").
+n채널 평면형, 단위 폭당. Si x ∈ [0, 3] µm, 깊이 y ∈ [0, 1] µm(y = 0이 계면, 산화막은 y < 0), p 1e17. source·drain x ∈ [0, 0.5) / [2.5, 3] µm, y < 0.1 µm, n 1e20 상자. L = 2.0 µm. SiO2 t_ox = 10 nm, x ∈ [0.4, 2.6] µm. 전극: gate 산화막 윗면(`CreateOxideContact`, ψ = V_g, 일함수 없음), source Si 윗면 [0, 0.4] µm, drain [2.6, 3] µm, body 바닥면. τ = 1e-5 s. 스윕: V_d = 0.05 V에서 V_g 0 → 2.5 V(10 mV, 0.6–0.9 V는 5 mV). 메쉬: 계면 Si 쪽 첫 간격 ≤ 0.1 nm, 등비 ≤ 1.2로 y = 0.2 µm에서 ≤ 10 nm, 산화막 노드 ≥ 5, 접합 근처 ≤ 20 nm, 채널 가운데 ≤ 100 nm(근거 basis "3단계 메쉬"). 기준 소자 파일 `examples/mosfet2d.yaml`.
 
-판정 기준값: SS_ref = 79.8 mV/dec(같은 물리의 장채널 1D Pao–Sah 계산), V_th,ref = 0.946 V. BRIEF 식 ln10·V_t·(1 + C_dep/C_ox) = 76.4 mV/dec는 함께 보고만 한다. 계산식과 입력은 basis "SS_ref 재현".
+판정 기준값: SS_ref·V_th,ref는 그 실행의 파라미터(N_A, t_ox, T, μ_n, V_d, 상수)와 V_g 격자로 같은 물리의 장채널 1D Pao–Sah를 풀어 §0.8로 맞춘 값이다(기준 소자 79.8 mV/dec, 0.946 V). BRIEF 식 ln10·V_t·(1 + C_dep/C_ox) = 76.4 mV/dec는 함께 보고만 한다. 계산식과 입력은 basis "SS_ref 재현".
+
+해석식 전제: (P1) L ≥ 2 × Brews L_min, (P2) 균일 기판(acceptor 상자 하나가 반도체 전체, donor는 source·drain n+ 둘), (P3) 상수 이동도(srh는 있어도 됨), (P4) 일함수 없음, (P5) 선형 게이트 스윕(gate를 올리며 source·body 0 V, drain 고정 0.05 V). 어기면 S3-1·S3-2·S3-6(P1–P5), S3-7(P1–P4)은 "해당 없음"과 어긴 전제를 적는다. S3-3은 늘 판정, S3-4는 추출 점이, S3-5는 반분 실행이 없으면 해당 없음. 전제는 run.json만 읽는다.
 
 | 번호 | 무엇 | 방법 | 허용 |
 |---|---|---|---|
 | S3-1 | SS | §0.8 SS와 SS_ref의 상대 차. 76.4도 보고 | ≤ 5% |
 | S3-2 | 이동도 | §0.8 g_m 이동도, μ_in = 400 | \|μ_ext/μ_in − 1\| ≤ 10% |
-| S3-3 | 열평형 전류 | §0.5, I_min = 1e-10 A / L = 5e-7 A/cm | 전극 4개 각각 ≤ 5e-10 A/cm |
-| S3-4 | 키르히호프 | 비교·추출한 점마다 \|Σ_c I_c\|/\|I_d\| | ≤ 1e-3 |
-| S3-5 | 메쉬 수렴 | 모든 간격을 반으로 줄인 메쉬와 | SS·μ_ext < 1%, V_th < 2 mV |
-| S3-6 | V_th(보조, 경고) | V_th,ref와의 차 | ≤ 20 mV |
+| S3-3 | 열평형 전류 | §0.5, I_min = 1e-10 A / L(기준 소자 5e-7 A/cm), gate 전류는 정의상 0 | 전극 4개 각각 ≤ 1e-3 I_min(5e-10 A/cm) |
+| S3-4 | 키르히호프 | extract.json의 모든 스윕에서 추출에 쓴 점마다 \|Σ_c I_c\|/\|I_d\|(I_d = 0이면 실패) | ≤ 1e-3 |
+| S3-5 | 메쉬 수렴 | 기준 메쉬의 모든 간격을 이분한 메쉬로 같은 스윕(`sim run --mesh-check`) | SS·μ_ext < 1%, V_th < 2 mV |
+| S3-6 | V_th(보조, 경고) | 그 실행의 V_th,ref와의 차. 넘어도 종료 코드에 들지 않는다 | ≤ 20 mV |
 | S3-7 | SS_ref 재현 | 저장소 코드가 basis "SS_ref 재현"의 식·입력·스윕으로 계산 | SS 79.77 ± 0.05 mV/dec, V_th 0.946 ± 0.001 V, μ_ext/μ 0.954 ± 0.002 |
+
+시험: S3-7과 배관 시험은 기본 묶음, 기준 소자 카드는 `-m slow`(기준 실행 한 번, S3-5 해당 없음), S3-5는 `-m meshcheck`(기준·반분 동시). `-m "slow or meshcheck"`는 `--mesh-check` 실행 하나를 함께 쓴다.
 
 ## 4단계: 2D 단채널과 모델 확장
 
