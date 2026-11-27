@@ -378,16 +378,20 @@ CONTACTS_2D = {"gate": {"ox": np.array([2, 3])}, "source": {"si": np.array([0])}
 TYPES_2D = {"gate": "oxide", "source": "ohmic", "drain": "ohmic", "body": "ohmic"}
 
 
-def _fields_2d(seed: int, *, ox_len: int = 4) -> dict[str, dict[str, np.ndarray]]:
+def _fields_2d(seed: int, *, ox_len: int = 4, ox_edge: bool = False) -> dict[str, dict[str, np.ndarray]]:
+    """산화막은 기본으로 Potential만(체크박스 7), ox_edge면 ElectricField도 쓴다."""
     rng = np.random.default_rng(seed)
-    return {
+    fields = {
         "si": {"Potential": rng.normal(size=4), "Electrons": rng.uniform(1, 2, 4), "Holes": rng.uniform(1, 2, 4),
                "ElectricField": rng.normal(size=5)},
-        "ox": {"Potential": rng.normal(size=ox_len), "ElectricField": rng.normal(size=5)},
+        "ox": {"Potential": rng.normal(size=ox_len)},
     }
+    if ox_edge:
+        fields["ox"]["ElectricField"] = rng.normal(size=5)
+    return fields
 
 
-def _make_run_2d(path: Path, *, ox_len: int = 4, **meta_over) -> RunWriter:
+def _make_run_2d(path: Path, *, ox_len: int = 4, ox_edge: bool = False, **meta_over) -> RunWriter:
     sweep = {"name": "idvg", "contact": "gate", "from": 0.0, "to": 0.4, "step": None, "n_requested": 5,
              "bias": BIAS_2D, "segments": SEGMENTS_2D}
     meta = _meta(dimension=2, device=DEVICE_2D, sweeps=[sweep], **meta_over)
@@ -398,7 +402,7 @@ def _make_run_2d(path: Path, *, ox_len: int = 4, **meta_over) -> RunWriter:
     zero = (0.0, 0.0, 0.0)
     for k in (0, 1, 3, 4):  # 점 2는 빠진다. 점 1은 필드가 없다(field_points에 오르지 않는다)
         w.add_point("idvg", k, {c: 0.1 * k for c in CONTACTS_2D}, {c: zero for c in CONTACTS_2D},
-                    {} if k == 1 else _fields_2d(k, ox_len=ox_len))
+                    {} if k == 1 else _fields_2d(k, ox_len=ox_len, ox_edge=ox_edge))
     w.finish_sweep("idvg", "ok")
     w.close("ok")
     return w
@@ -416,13 +420,20 @@ def test_2d_round_trip_bit_identical(tmp_path):
     assert not ox.static["NetDoping"].any() and not ox.static["Donors"].any() and not ox.static["Acceptors"].any()
     assert np.array_equal(si.static["NetDoping"], np.full(4, 1e17))
     f, want = run.fields("idvg", 3), _fields_2d(3)
-    assert set(f.node["ox"]) == {"Potential"} and set(f.edge["ox"]) == {"ElectricField"}
-    assert set(f.node["si"]) == {"Potential", "Electrons", "Holes"}
+    assert set(f.node["ox"]) == {"Potential"} and "ox" not in f.edge
+    assert set(f.node["si"]) == {"Potential", "Electrons", "Holes"} and set(f.edge["si"]) == {"ElectricField"}
     for rname in ("si", "ox"):
         for q, arr in want[rname].items():
             got = (f.node if q != "ElectricField" else f.edge)[rname][q]
             assert np.array_equal(got, arr)
     assert run.meta["units"]["terminal_current"] == "A/cm"
+
+
+def test_2d_oxide_edge_quantity_round_trip(tmp_path):
+    _make_run_2d(tmp_path / "run", ox_edge=True)
+    f, want = load_run(tmp_path / "run").fields("idvg", 3), _fields_2d(3, ox_edge=True)
+    assert set(f.edge["ox"]) == {"ElectricField"}
+    assert np.array_equal(f.edge["ox"]["ElectricField"], want["ox"]["ElectricField"])
 
 
 def test_2d_device_bias_segments_field_points_n_nodes(tmp_path):

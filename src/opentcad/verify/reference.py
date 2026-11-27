@@ -213,4 +213,5 @@ def run_reference(primary_dir: Path) -> None:
         _write_run(out, name=f"{primary.meta['name']}-{label}", role=role, primary=primary, region=region,
                    material=material, device=device, donors=donors, acceptors=acceptors,
                    params=params, overridden=overridden)
+    for (label, role), *_ in cases:  # 두 자식이 모두 써진 뒤에만 부모 run.json을 고친다(실패 시 부모 그대로)
         register_child(primary_dir, label, label, role)

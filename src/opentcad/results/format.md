@@ -109,7 +109,7 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 
 2D 실행도 같은 파일·키를 쓴다. 영역마다 `coords`는 (N, 2)(x, y, cm), `elements`는 (M, 3) 삼각형의 노드 번호(영역 안 번호)다.
 `edges`는 삼각형 변에서 모은 (E, 2)다. 절연체 영역(산화막)의 `NetDoping`·`Donors`·`Acceptors`는 0 배열로 쓴다(키 규칙 그대로).
-공기 영역은 만들지도 쓰지도 않는다. 필드 npz는 영역에 있는 양만 가진다(산화막은 보통 `Potential`과 `ElectricField`이고
+run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰고 결과 파일(mesh.npz·필드 npz·`mesh.regions`)에는 쓰지 않는다. 필드 npz는 영역에 있는 양만 가진다(산화막은 보통 `Potential`과 `ElectricField`이고
 `Electrons`·`Holes`·`USRH`·전류 edge 양은 없다). 읽는 쪽은 영역마다 있는 양만 `Fields.node`·`Fields.edge`에 담고, 각 배열 길이를
 그 영역의 노드·edge 수와 대조한다(어긋나면 `ResultsError` "배열 길이 불일치").
 
