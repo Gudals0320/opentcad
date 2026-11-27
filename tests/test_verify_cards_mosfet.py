@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from opentcad.results import load_run, register_child
-from opentcad.results.extraction import write_extraction
+from opentcad.results.extraction import load_extraction, write_extraction
 from opentcad.verify import run_cards, write_verify
 from opentcad.verify.cards_mosfet import CARDS_S3, premises, run_cards_mosfet
 
@@ -132,7 +132,7 @@ def test_s3_1_s3_2_s3_6_values_are_finite(smoke):
 
 
 def test_premises_hold_for_smoke_device(smoke):
-    assert premises(load_run(smoke["path"])) == {p: None for p in ("P1", "P2", "P3", "P4", "P5")}
+    assert premises(load_run(smoke["path"]), smoke["extract"]) == {p: None for p in ("P1", "P2", "P3", "P4", "P5")}
 
 
 def test_verify_json_has_severity_noise_floor_and_diagnostics(smoke):
@@ -189,7 +189,7 @@ def test_premise_gate_electrode_must_be_oxide(tmp_path, stage3_smoke_run):
         next(c for c in meta["structure"]["contacts"] if c["name"] == "gate")["type"] = "ohmic"
 
     _edit_run_json(path, edit)
-    reasons = premises(load_run(path))
+    reasons = premises(load_run(path), load_extraction(path))
     assert reasons["P4"] is not None and "oxide" in reasons["P4"]
     assert _by_id(run_cards(path))["S3-7"].passed is None
 
@@ -302,6 +302,52 @@ def test_s3_5_extraction_error_in_mesh_half_is_not_a_pass(tmp_path, smoke):
     (half / "extract.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     card = _by_id(run_cards(path))["S3-5"]
     assert card.passed is False and "스윕을 촘촘히" in card.details["reason"]
+
+
+def _registered_half(tmp_path, smoke) -> tuple[Path, Path]:
+    path = _copy(smoke["path"], tmp_path / "run")
+    half = _copy(smoke["path"], path / "mesh-half")
+    register_child(path, "mesh-half", "mesh-half", "mesh-half")
+    return path, half
+
+
+def _drop_last_row(run_dir: Path, *, status: str, failure: dict | None) -> None:
+    """하위 실행이 스윙을 끝까지 못 돈 것처럼: 마지막 행을 빼고 n_converged를 하나 줄이고 상태를 바꾼다(이전 extract.json은 그대로)."""
+
+    def edit(meta):
+        if status != "ok":
+            meta["status"] = status
+        meta["sweeps"][0].update(status=status, failure=failure, n_converged=meta["sweeps"][0]["n_converged"] - 1)
+
+    _edit_run_json(run_dir, edit)
+    _edit_iv(run_dir, lambda rows: rows.pop())
+
+
+def test_s3_5_failed_mesh_half_run_is_not_judged_from_stale_extract_json(tmp_path, smoke):
+    path, half = _registered_half(tmp_path, smoke)
+    assert (half / "extract.json").is_file()
+    _drop_last_row(half, status="failed", failure={"reason": "수렴 실패: dt 바닥"})
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and card.value is None
+    assert card.details["reason"].startswith("판정 못 함(하위 실행 실패: ")
+    assert "failed" in card.details["reason"] and "수렴 실패: dt 바닥" in card.details["reason"]
+    doc = json.loads(write_verify(path, run_cards(path)).read_text(encoding="utf-8"))
+    assert doc["cards"][4]["passed"] is False
+
+
+def test_s3_5_short_n_converged_in_mesh_half_is_not_a_pass(tmp_path, smoke):
+    path, half = _registered_half(tmp_path, smoke)
+    _drop_last_row(half, status="ok", failure=None)
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and "수렴" in card.details["reason"]
+
+
+@pytest.mark.parametrize("text", ["null", "[]", "{}", '{"sweeps": {"idvg": 5}}', '{"sweeps": {"idvg": {"ss": null}}}'])
+def test_s3_5_malformed_mesh_half_extract_json_is_a_failed_card(tmp_path, smoke, text):
+    path, half = _registered_half(tmp_path, smoke)
+    (half / "extract.json").write_text(text, encoding="utf-8")
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and card.value is None and "형식" in card.details["reason"]
 
 
 # 변이: Pao–Sah 입력이 실제 소자에서 오는지 --------------------------------------------------------

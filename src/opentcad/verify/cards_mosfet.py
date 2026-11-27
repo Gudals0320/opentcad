@@ -140,8 +140,11 @@ def _p5(run: Run) -> str | None:
     return "선형 게이트 스윕이 없다(V_d = 0.05 V, source·body 0 V, gate 오름차순)"
 
 
-def premises(run: Run) -> dict[str, str | None]:
-    """해석식 카드의 전제 P1…P5(D-20). 만족이면 None, 아니면 까닭. run.json의 structure·device·sweeps만 읽는다(D-26)."""
+def premises(run: Run, extraction: dict) -> dict[str, str | None]:
+    """해석식 카드의 전제 P1…P5(D-20). 만족이면 None, 아니면 까닭.
+
+    run.json의 structure·device·sweeps만 읽는다(D-26, P5는 run.json 스윕 선언으로 판정). extraction은 호출 계약일 뿐 쓰지 않는다.
+    """
     checks: tuple[Callable[[Run], str | None], ...] = (_p1, _p2, _p3, _p4, _p5)
     return {name: check(run) for name, check in zip(PREMISE_IDS, checks, strict=True)}
 
@@ -264,6 +267,29 @@ def _mesh_half_error(d: Run) -> str | None:
     return path.read_text(encoding="utf-8").strip() if path.is_file() else None
 
 
+def _child_failure(child: Run) -> str | None:
+    """하위 실행이 끝까지 못 돌았으면 까닭(run.json status, 스윕 status·failure.reason, n_converged < n_requested), 아니면 None."""
+    reasons = []
+    if child.meta["status"] != "ok":
+        reasons.append(f"실행 status {child.meta['status']}")
+    for sweep in child.meta["sweeps"]:
+        if sweep["status"] != "ok":
+            failure = sweep["failure"] or {}
+            detail = f"{sweep['name']} status {sweep['status']}"
+            reasons.append(f"{detail}: {failure['reason']}" if "reason" in failure else detail)
+        elif sweep["n_converged"] < sweep["n_requested"]:
+            reasons.append(f"{sweep['name']} 수렴 {sweep['n_converged']}/{sweep['n_requested']}점")
+    return "; ".join(reasons) or None
+
+
+def _half_values(half: dict, sweep: str) -> dict[str, float]:
+    """mesh-half extract.json에서 SS·μ_ext·V_th. JSON 형식이 틀리거나 값이 오류면 ExtractionError."""
+    try:
+        return {key: _extracted(half, sweep, key)["value"] for key in ("ss", "mu_ext", "vth")}
+    except (TypeError, KeyError) as exc:
+        raise ExtractionError(f"mesh-half extract.json 형식이 틀렸다({type(exc).__name__}: {exc})") from None
+
+
 @_card("S3-5")
 def card_s3_5(d: Run, extraction: dict):
     """d_ss = |SS_H/SS − 1|/0.01, d_mu = |μ_H/μ − 1|/0.01, d_vth = |V_th,H − V_th|/0.002. value = 최댓값, 세 값 모두 < 1이면 통과."""
@@ -272,10 +298,13 @@ def card_s3_5(d: Run, extraction: dict):
         return False, None, {"reason": f"판정 못 함(하위 실행 실패: {error})"}
     if not any(entry["label"] == MESH_HALF for entry in d.meta["children"]):
         return None, None, {"reason": "`--mesh-check`로 돌리지 않음"}
-    half = load_extraction(d.child(MESH_HALF).path)
+    child = d.child(MESH_HALF)
+    failure = _child_failure(child)
+    if failure is not None:
+        return False, None, {"reason": f"판정 못 함(하위 실행 실패: {failure})"}
     name = linear_gate_sweep(d.meta)
     base = {key: _extracted(extraction, name, key)["value"] for key in ("ss", "mu_ext", "vth")}
-    other = {key: _extracted(half, name, key)["value"] for key in ("ss", "mu_ext", "vth")}
+    other = _half_values(load_extraction(child.path), name)
     d_ss = abs(other["ss"] / base["ss"] - 1.0) / MESH_TOL["d_ss"]
     d_mu = abs(other["mu_ext"] / base["mu_ext"] - 1.0) / MESH_TOL["d_mu"]
     d_vth = abs(other["vth"] - base["vth"]) / MESH_TOL["d_vth"]
@@ -315,7 +344,7 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
     """
     d = load_run(primary_dir)
     extraction = load_extraction(primary_dir)
-    held = premises(d)
+    held = premises(d, extraction)
 
     def gated(card_id: str, needed: tuple[str, ...], judge: Callable[[], Card]) -> Card:
         broken = [f"{p}: {held[p]}" for p in needed if held[p] is not None]
@@ -348,7 +377,7 @@ def write_verify_mosfet(primary_dir: Path, cards: list[Card]) -> Path:
         "schema_version": SCHEMA_VERSION,
         "cards": [vars(c) for c in cards],
         "noise_floor": {"devsim": noise_floor(d), "mesh_half": noise_floor(half) if half else None},
-        "diagnostics": {"premises": premises(d), "extraction": "extract.json"},
+        "diagnostics": {"premises": premises(d, load_extraction(primary_dir)), "extraction": "extract.json"},
     }
     path = primary_dir / "verify.json"
     path.write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8")
