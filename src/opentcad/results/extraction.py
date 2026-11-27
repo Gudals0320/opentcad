@@ -17,6 +17,7 @@ devsim·verify·run을 가져오지 않고 파일도 읽고 쓰지 않는다. �
   1000 I_floor로 두고 Ion/Ioff는 하한으로 적는다.
 
 값마다 쓴 점 번호(배열 안 번호)를 함께 돌려준다. 호출한 쪽이 실제 point 번호로 바꿔 저장한다.
+I_d ≤ 0인 점은 log10 전에 빠지는데, 빠진 수는 `nonpositive_count`로 얻는다. extract_run(할 일 9)이 SS·V_th 값과 함께 기록한다(D-16).
 """
 
 from __future__ import annotations
@@ -67,8 +68,11 @@ def threshold_voltage(vg, i_d, i_crit: float) -> tuple[float, tuple[int, int]]:
         raise ExtractionError("교차 전 I_d가 단조 증가가 아니다")
     if i[k - 1] <= 0.0:
         raise ExtractionError("교차 바로 앞 점의 I_d가 0 이하라 log10 보간을 할 수 없다")
-    lo, hi = np.log10(i[k - 1]), np.log10(i[k])
-    vth = v[k - 1] + (v[k] - v[k - 1]) * (np.log10(i_crit) - lo) / (hi - lo)
+    # log10 보간 비 ln(I_crit/I[k−1]) / ln(I[k]/I[k−1])를 log1p로 쓴다. 인접한 두 전류의 log10이 같게 반올림돼도
+    # 0/0이 되지 않는다. I[k−1] < I_crit ≤ I[k]라 분모는 항상 양수다.
+    lo = i[k - 1]
+    frac = np.log1p((i_crit - lo) / lo) / np.log1p((i[k] - lo) / lo)
+    vth = v[k - 1] + (v[k] - v[k - 1]) * frac
     return float(vth), (k - 1, k)
 
 

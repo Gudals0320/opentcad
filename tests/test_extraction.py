@@ -60,6 +60,25 @@ def test_threshold_voltage_skips_nonpositive_before_crossing(vg):
     assert pair == (120, 121)
 
 
+def test_threshold_voltage_adjacent_floats_do_not_give_nan():
+    # np.log10이 인접한 두 전류를 같은 값으로 반올림해도 보간이 0/0(NaN)이 되지 않는다.
+    c = 5e-4
+    v = np.array([0.0, 0.9, 0.905])
+    vth, pair = threshold_voltage(v, np.array([c / 10, np.nextafter(c, 0.0), c]), c)
+    assert vth == pytest.approx(0.905, abs=1e-12)
+    assert pair == (1, 2)
+    # I_crit이 두 전류 사이에 엄격히 있을 때: ln 비로 구한 해석 보간과 같다.
+    hi = np.nextafter(c, np.inf)
+    vth, pair = threshold_voltage(v, np.array([c / 10, np.nextafter(c, 0.0), hi]), c)
+    assert np.isfinite(vth)
+    assert 0.9 <= vth <= 0.905
+    assert pair == (1, 2)
+    # 일반 교차에서는 기존 log10 보간과 같다.
+    i = np.array([1e-5, 1e-3])
+    vth, _ = threshold_voltage(np.array([0.0, 1.0]), i, 1e-4)
+    assert vth == pytest.approx(0.5, abs=1e-12)
+
+
 def test_threshold_voltage_no_crossing(vg):
     v = vg[vg < 0.5]
     with pytest.raises(ExtractionError, match="교차"):
