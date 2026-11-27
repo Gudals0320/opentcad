@@ -92,8 +92,7 @@ def test_threshold_voltage_tied_log_matches_log_space_value():
             (1.5, 1.501, 0.001), (1.501, 2.501, 0.01)]
     g = [0.0]
     for a, b, s in segs:
-        n = round((b - a) / s)
-        g += [a + (b - a) * m / n for m in range(1, n + 1)]
+        g += [a + s * m for m in range(1, round((b - a) / s) + 1)]
     g = np.array(g)
     j = int(np.argmin(np.abs(g - 0.503)))
     v = g[: j + 1]
