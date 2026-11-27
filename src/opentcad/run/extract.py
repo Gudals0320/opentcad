@@ -2,7 +2,7 @@
 
 DEVSIM 내장 값을 읽을 뿐이다. 노드·edge 모델과 방정식은 만들지 않는다. 단, edge 연결을 얻으려고
 ``edge_from_node_model``로 내장 ``node_index``를 edge 쪽으로 펼친다(``tests/libs/test_devsim_extract.py``와 같은
-방법이며 물리 모델이 아니다).
+방법이며 물리 모델이 아니다). 값은 모두 영역별이다(공기 영역은 ``DeviceInfo.regions``에 없어 꺼내지 않는다).
 """
 
 from __future__ import annotations
@@ -16,67 +16,108 @@ from opentcad.results.writer import EDGE_FIELDS, NODE_FIELDS
 from opentcad.run.device import DeviceInfo
 from opentcad.run.sweep import SolveOutcome
 
-# 열평형 해(전위·전자·정공). 되돌릴 때 이 노드 해를 다시 넣는다.
+# 열평형 해(전위·전자·정공). 되돌릴 때 이 노드 해를 다시 넣는다. 절연체 영역은 전위만 있다.
 SOLUTIONS = ("Potential", "Electrons", "Holes")
+_STATIC = ("NetDoping", "Donors", "Acceptors")
 
 
-def _node(ds: types.ModuleType, info: DeviceInfo, name: str) -> np.ndarray:
-    return np.asarray(ds.get_node_model_values(device=info.device, region=info.region, name=name), dtype=np.float64)
+def _node(ds: types.ModuleType, info: DeviceInfo, region: str, name: str) -> np.ndarray:
+    return np.asarray(ds.get_node_model_values(device=info.device, region=region, name=name), dtype=np.float64)
 
 
-def _edge(ds: types.ModuleType, info: DeviceInfo, name: str) -> np.ndarray:
-    return np.asarray(ds.get_edge_model_values(device=info.device, region=info.region, name=name), dtype=np.float64)
+def _edge(ds: types.ModuleType, info: DeviceInfo, region: str, name: str) -> np.ndarray:
+    return np.asarray(ds.get_edge_model_values(device=info.device, region=region, name=name), dtype=np.float64)
+
+
+def _dimension(ds: types.ModuleType, info: DeviceInfo) -> int:
+    return int(ds.get_dimension(device=info.device))
 
 
 def mesh_arrays(
     ds: types.ModuleType, info: DeviceInfo
 ) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, dict[str, np.ndarray]]]:
-    """``RunWriter.write_mesh``에 줄 (영역별 배열, 전극별 노드 번호). 1D 요소는 edge와 같다."""
-    ds.edge_from_node_model(device=info.device, region=info.region, node_model="node_index")
-    edges = np.column_stack([_edge(ds, info, "node_index@n0"), _edge(ds, info, "node_index@n1")]).astype(np.int64)
-    region = {
-        "coords": _node(ds, info, "x")[:, None],
-        "edges": edges,
-        "elements": edges,
-        "NodeVolume": _node(ds, info, "NodeVolume"),
-        "EdgeCouple": _edge(ds, info, "EdgeCouple"),
-        "EdgeLength": _edge(ds, info, "EdgeLength"),
-        "NetDoping": _node(ds, info, "NetDoping"),
-        "Donors": _node(ds, info, "Donors"),
-        "Acceptors": _node(ds, info, "Acceptors"),
-    }
-    contacts = {}
+    """``RunWriter.write_mesh``에 줄 (영역별 배열, 전극별 노드 번호). 1D 요소는 edge, 2D 요소는 삼각형 (M, 3)이다.
+
+    절연체 영역의 NetDoping·Donors·Acceptors는 0 배열이다(D-12).
+    """
+    dimension = _dimension(ds, info)
+    regions = {}
+    for name in info.regions:
+        ds.edge_from_node_model(device=info.device, region=name, node_model="node_index")
+        edges = np.column_stack(
+            [_edge(ds, info, name, "node_index@n0"), _edge(ds, info, name, "node_index@n1")]
+        ).astype(np.int64)
+        if dimension == 1:
+            coords = _node(ds, info, name, "x")[:, None]
+            elements = edges
+        else:
+            coords = np.column_stack([_node(ds, info, name, "x"), _node(ds, info, name, "y")])
+            elements = np.asarray(ds.get_element_node_list(device=info.device, region=name), dtype=np.int64)
+        data = {
+            "coords": coords,
+            "edges": edges,
+            "elements": elements,
+            "NodeVolume": _node(ds, info, name, "NodeVolume"),
+            "EdgeCouple": _edge(ds, info, name, "EdgeCouple"),
+            "EdgeLength": _edge(ds, info, name, "EdgeLength"),
+        }
+        semiconductor = name in info.semiconductors
+        for key in _STATIC:
+            data[key] = _node(ds, info, name, key) if semiconductor else np.zeros(len(coords))
+        regions[name] = data
+    nodes = {}
     for contact in info.contacts:
-        elements = ds.get_element_node_list(device=info.device, region=info.region, contact=contact)
-        contacts[contact] = {info.region: np.array([n for element in elements for n in element], dtype=np.int64)}
-    return {info.region: region}, contacts
+        region = info.contact_regions[contact]
+        elements = ds.get_element_node_list(device=info.device, region=region, contact=contact)
+        # 2D 전극 요소는 선분이라 노드가 이웃 선분과 겹친다: 처음 나온 순서로 한 번씩만 센다.
+        unique = dict.fromkeys(n for element in elements for n in element)
+        nodes[contact] = {region: np.array(list(unique), dtype=np.int64)}
+    return regions, nodes
 
 
 def fields(ds: types.ModuleType, info: DeviceInfo) -> dict[str, dict[str, np.ndarray]]:
-    """지금 풀린 점의 필드: {영역: {양 이름: 배열}}(노드 양 4개, edge 양 3개)."""
-    values = {name: _node(ds, info, name) for name in NODE_FIELDS}
-    values.update({name: _edge(ds, info, name) for name in EDGE_FIELDS})
-    return {info.region: values}
+    """지금 풀린 점의 필드: {영역: {양 이름: 배열}}. 그 영역에 있는 양만(절연체는 보통 Potential·ElectricField)."""
+    out = {}
+    for region in info.regions:
+        node_models = set(ds.get_node_model_list(device=info.device, region=region))
+        edge_models = set(ds.get_edge_model_list(device=info.device, region=region))
+        values = {name: _node(ds, info, region, name) for name in NODE_FIELDS if name in node_models}
+        values.update({name: _edge(ds, info, region, name) for name in EDGE_FIELDS if name in edge_models})
+        out[region] = values
+    return out
 
 
 def currents(ds: types.ModuleType, info: DeviceInfo) -> dict[str, tuple[float, float, float]]:
-    """전극별 (In, Ip, I) = (전자, 정공, 합). ``get_contact_current``, 전극 → 소자 방향이 +, A/cm^2."""
+    """전극별 (In, Ip, I) = (전자, 정공, 합). ``get_contact_current``, 전극 → 소자 방향이 +, 1D A/cm^2, 2D A/cm.
+
+    type oxide 전극은 DC에서 캐리어 방정식이 없어 전류가 정의상 0이다(D-8).
+    """
     out = {}
     for contact in info.contacts:
+        if info.contact_types[contact] == "oxide":
+            out[contact] = (0.0, 0.0, 0.0)
+            continue
         i_n, i_p = contacts.contact_current(ds, info.device, contact)
         out[contact] = (i_n, i_p, i_n + i_p)
     return out
 
 
-def solution_values(ds: types.ModuleType, info: DeviceInfo) -> dict[str, np.ndarray]:
-    """열평형 해를 배열로 보관한다."""
-    return {name: _node(ds, info, name) for name in SOLUTIONS}
+def solution_values(ds: types.ModuleType, info: DeviceInfo) -> dict[str, dict[str, np.ndarray]]:
+    """열평형 해를 {영역: {이름: 배열}}로 보관한다(절연체는 Potential만)."""
+    return {
+        region: {
+            name: _node(ds, info, region, name)
+            for name in (SOLUTIONS if region in info.semiconductors else SOLUTIONS[:1])
+        }
+        for region in info.regions
+    }
 
 
-def restore_solution(ds: types.ModuleType, info: DeviceInfo, values: dict[str, np.ndarray]) -> None:
+def restore_solution(ds: types.ModuleType, info: DeviceInfo, values: dict[str, dict[str, np.ndarray]]) -> None:
     """보관한 해를 노드 해로 되돌린다."""
-    for name, array in values.items():
-        ds.set_node_values(device=info.device, region=info.region, name=name, values=array.tolist())
+    for region, arrays in values.items():
+        for name, array in arrays.items():
+            ds.set_node_values(device=info.device, region=region, name=name, values=array.tolist())
 
 
 def dc_solve(

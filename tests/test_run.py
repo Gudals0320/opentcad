@@ -204,8 +204,11 @@ def test_extended_jump_fails_to_converge_and_keeps_solution(ds):
     outcome = extract.dc_solve(ds, maximum_iterations=1, **dd)
     assert outcome.converged is False
     after = extract.solution_values(ds, info)
-    for name in before:
-        assert np.array_equal(after[name], before[name]), name
+    assert set(after) == set(before) == {"si"}
+    for region, arrays in before.items():
+        assert set(after[region]) == set(arrays) == {"Potential", "Electrons", "Holes"}
+        for name, array in arrays.items():
+            assert np.array_equal(after[region][name], array), (region, name)
 
 
 @pytest.fixture(scope="module")
