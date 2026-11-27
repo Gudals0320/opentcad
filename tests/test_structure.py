@@ -584,3 +584,10 @@ def test_2D_메쉬_spacing이_조각_하한_밑이면_메쉬를_만들기_전에
     edits = {"mesh.x.1.spacing": "1e-25 cm", "mesh.x.2.spacing": "1e-25 cm"}
     issues = issues_of(apply_edits(B2, edits))
     assert any(i.loc in ("mesh.x.1.spacing", "mesh.x.2.spacing") and "spacing" in i.message for i in issues), issues
+
+
+def test_2D_메쉬_노드_수가_상한을_넘으면_좌표_배열을_만들기_전에_거부한다():
+    # 간격 0.02 nm(조각 하한 위)로 3 um를 채우면 노드가 15만 개를 넘는다. 검사는 수만 센다.
+    lines = [{**line, "spacing": "0.02 nm"} for line in B2["mesh"]["x"]]
+    issues = issues_of(apply_edits(B2, {"mesh.x": lines}))
+    assert any(i.loc == "mesh.x" and "메쉬 노드가 너무 많다(" in i.message for i in issues), issues

@@ -45,6 +45,8 @@ from opentcad.units import format_length
 # 점 수 검사(상대)와 구간 비교(소자 길이에 대한 상대) 허용치.
 _POINTS_REL_TOL = 1e-9
 _LENGTH_REL_TOL = LENGTH_REL_TOL
+# 한 축의 복제 노드 수 상한(메모리 폭주 방지, 검사 쪽 보호).
+_MAX_AXIS_NODES = 100_000
 # 2D 소자 역할(device)과 예약된 영역 이름(실행이 소자를 두르는 공기 영역).
 _ROLES = ("gate", "source", "drain", "body")
 _RESERVED_REGIONS = ("air",)
@@ -259,6 +261,11 @@ def _mesh_axis(
             issues.append(Issue(loc, f"마지막 메쉬 선은 소자 끝({format_length(hi)})과 같은 위치여야 한다"))
         elif at < lo - eps or at > hi + eps:
             issues.append(Issue(loc, f"소자 범위 {_span(extent)} 밖이다: {format_length(at)}"))
+    if dimension == 2 and not issues and len(pairs) == len(lines):
+        # 좌표 배열을 만들기 전에 노드 수를 셌다: 선 쌍마다 안전한 상한 ceil(길이 / 작은 spacing) + 2의 합.
+        bound = sum(math.ceil((xh - xl) / min(sl, sh)) + 2 for (xl, sl), (xh, sh) in zip(pairs, pairs[1:]))
+        if bound > _MAX_AXIS_NODES:
+            return [Issue(f"mesh.{axis}", f"메쉬 노드가 너무 많다({bound})")], None
     return issues, (pairs if not issues and len(pairs) == len(lines) else None)
 
 
