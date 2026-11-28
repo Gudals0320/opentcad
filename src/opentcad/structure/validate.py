@@ -26,7 +26,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from opentcad.physics.models import check
+from opentcad.physics.models import BANDGAP_NARROWING, check
 from opentcad.physics.params import MATERIAL_CLASS, MATERIALS, parse_overrides
 from opentcad.structure.geometry import (
     LENGTH_REL_TOL,
@@ -767,6 +767,8 @@ def _model_issues(raw: dict, dimension: object) -> list[Issue]:
         if "mobility.klaassen" in models:
             klaassen = _klaassen_doping if dimension == 1 else _klaassen_doping_2d
             issues.extend(klaassen(raw, models.index("mobility.klaassen")))
+        if BANDGAP_NARROWING in models:
+            issues.extend(_undoped(raw, dimension))
     if isinstance(physics.get("params"), dict):
         for material, table in parse_overrides(physics["params"])[0].items():
             for name in table:
@@ -815,6 +817,49 @@ def _klaassen_doping(raw: dict, index: int) -> list[Issue]:
                     )
                 )
     return issues
+
+
+def _undoped(raw: dict, dimension: int) -> list[Issue]:
+    """R10: ``bandgap_narrowing.slotboom``은 모든 반도체 노드에 도핑(donor 또는 acceptor)이 있어야 한다(ln N).
+
+    donor 구간과 acceptor 구간의 합집합이 반도체 영역을 덮지 못하면 거부한다(덮개 판단은 Klaassen 검사와 같은 도우미).
+    """
+    issues: list[Issue] = []
+    species = ("donor", "acceptor")
+    if dimension == 1:
+        materials = {i: d.get("material") for i, d in _items(raw, "regions")}
+        for i, name, (lo, hi) in _region_intervals(raw):
+            if _material_class(materials[i]) != "semiconductor":
+                continue
+            intervals = [
+                iv
+                for _, d in _items(raw, "doping")
+                if d.get("region") == name and d.get("species") in species
+                for iv in [_lenient(_interval, d.get("x"))]
+                if iv is not None
+            ]
+            gap = _uncovered((lo, hi), intervals, _LENGTH_REL_TOL * (hi - lo))
+            if gap is not None:
+                issues.append(Issue("doping", _undoped_message(name, _span(gap))))
+    else:
+        for _, name, material, region in _region_boxes(raw):
+            if _material_class(material) != "semiconductor":
+                continue
+            eps = _LENGTH_REL_TOL * max(region[a][1] - region[a][0] for a in (0, 1))
+            boxes = []
+            for _, d in _items(raw, "doping"):
+                if d.get("region") == name and d.get("species") in species:
+                    x, y = _lenient(_interval, d.get("x")), _lenient(_interval, d.get("y"))
+                    if x is not None and y is not None:
+                        boxes.append((x, y))
+            gap = _uncovered_box(region, boxes, eps)
+            if gap is not None:
+                issues.append(Issue("doping", _undoped_message(name, _box_text(gap))))
+    return issues
+
+
+def _undoped_message(region: str, where: str) -> str:
+    return f"{BANDGAP_NARROWING}은 모든 반도체 노드에 도핑이 있어야 한다(ln N): 영역 '{region}'에 도핑이 없는 구간 {where}"
 
 
 def _uncovered_box(region: Box, boxes: list[Box], eps: float) -> Box | None:

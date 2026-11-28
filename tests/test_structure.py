@@ -236,6 +236,22 @@ def test_klaassen_도핑_빈틈은_빈_구간을_위치와_함께_말한다():
     assert [(i.loc, "donor 도핑이 없는 구간 [0.3 um, 0.4 um]" in i.message) for i in issues] == [("physics.models.3", True)]
 
 
+def test_R10_BGN은_도핑이_없는_반도체_구간을_거부한다(monkeypatch):
+    from opentcad.physics.models import BANDGAP_NARROWING, MODELS, ModelSpec
+
+    # 가짜 행: 규칙 논리만 본다(실제 모델 행은 밴드갭 축소 할 일이 더한다).
+    monkeypatch.setitem(MODELS, BANDGAP_NARROWING, ModelSpec(BANDGAP_NARROWING, "가짜 BGN", "x.md", None, requires=("continuity",)))
+    models = ["poisson", "continuity", "mobility.constant", BANDGAP_NARROWING]
+    # 기준 도핑(반쪽씩)은 영역 전체를 덮는다.
+    assert validate_structure(apply_edits(base(), {"physics.models": models}), "t.yaml").physics.models == models
+    half = {"physics.models": models, "doping": [doped("donor", ["0 um", "0.5 um"])]}
+    issues = issues_of(apply_edits(base(), half))
+    assert [(i.loc, BANDGAP_NARROWING in i.message and "ln N" in i.message and "[0.5 um, 1 um]" in i.message) for i in issues] == [("doping", True)]
+    # 끄면 같은 구조가 통과한다
+    off = {**half, "physics.models": models[:3]}
+    validate_structure(apply_edits(base(), off), "t.yaml")
+
+
 def test_srh를_끈_조합은_통과한다():
     edits = {"physics.models": ["poisson", "continuity", "mobility.constant"]}
     assert validate_structure(apply_edits(base(), edits), "t.yaml").physics.models == ["poisson", "continuity", "mobility.constant"]

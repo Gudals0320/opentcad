@@ -1,4 +1,4 @@
-"""모델 카탈로그(physics/models.py) 시험: 표, 진입 함수, 파라미터 이름, 조합 규칙 R1–R7(devsim 없이)."""
+"""모델 카탈로그(physics/models.py) 시험: 표, 진입 함수, 파라미터 이름, 조합 규칙 R1–R9(devsim 없이)."""
 
 from __future__ import annotations
 
@@ -175,3 +175,50 @@ def test_카탈로그를_import해도_devsim은_불려오지_않는다():
         "assert 'devsim' not in sys.modules, 'devsim을 import했다'\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
+
+def _fake_rows(monkeypatch):
+    """규칙 논리만 보는 가짜 모델 행(카탈로그 표는 실제 행을 건드리지 않는다)."""
+    rows = {
+        "fake.edge_only": ModelSpec("fake.edge_only", "가짜 edge 전용", "x.md", None, requires=("continuity",)),
+        "fake.boltzmann_only": ModelSpec("fake.boltzmann_only", "가짜 Boltzmann 전용", "x.md", None, requires=("continuity",)),
+        models.DENSITY_GRADIENT: ModelSpec(models.DENSITY_GRADIENT, "가짜 DG", "x.md", None, requires=("continuity",)),
+    }
+    for name, spec in rows.items():
+        monkeypatch.setitem(MODELS, name, spec)
+    monkeypatch.setattr(models, "EDGE_ONLY", frozenset({"fake.edge_only"}))
+    monkeypatch.setattr(models, "BOLTZMANN_ONLY", frozenset({"fake.boltzmann_only"}))
+
+
+BASE_2D = ["poisson", "continuity", "mobility.constant"]
+
+
+def test_R8_edge_전용_모델은_요소_전류와_함께_거부된다(monkeypatch):
+    _fake_rows(monkeypatch)
+    issues = check([*BASE_2D, "continuity.electron_element", "fake.edge_only"], 2)
+    assert issues == [
+        ("4", "'fake.edge_only'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    # 위치는 뒤에 나온 모델의 번호다
+    assert [loc for loc, _ in check([*BASE_2D, "fake.edge_only", "continuity.electron_element"], 2)] == ["4"]
+
+
+def test_R8_요소_전류가_없거나_1D면_통과하고_R7만_말한다(monkeypatch):
+    _fake_rows(monkeypatch)
+    assert check([*BASE_2D, "fake.edge_only"], 2) == []
+    assert check([*BASE_2D, "fake.edge_only"], 1) == []
+    issues = check([*BASE_2D, "continuity.electron_element", "fake.edge_only"], 1)
+    assert [m for _, m in issues] == ["'continuity.electron_element'는 2D에서만 쓴다"]
+
+
+def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(monkeypatch):
+    _fake_rows(monkeypatch)
+    issues = check([*BASE_2D, models.DENSITY_GRADIENT, "fake.boltzmann_only"], 1)
+    assert issues == [("4", "'density_gradient.electron'는 'fake.boltzmann_only'과 함께 쓸 수 없다(Λ 식이 Boltzmann·n_i 기준이다)")]
+    assert check([*BASE_2D, "fake.boltzmann_only"], 1) == []  # DG가 없으면 통과
+    assert check([*BASE_2D, models.DENSITY_GRADIENT, "fake.edge_only"], 2) == []  # 허용 조합
+
+
+def test_R8_R9는_빈_표에서_아무것도_막지_않는다():
+    assert models.EDGE_ONLY == frozenset() and models.BOLTZMANN_ONLY == frozenset()
+    assert models.EXTENDED == ("velocity_saturation.philips",)
+

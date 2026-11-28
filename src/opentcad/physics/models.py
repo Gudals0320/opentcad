@@ -93,6 +93,17 @@ MODELS: dict[str, ModelSpec] = {
     )
 }
 
+# 확장 모델(S4-4의 "모두 끔" = 이 이름이 하나도 켜지지 않음). 각 모델 할 일이 제 이름을 뒤에 더한다.
+EXTENDED: tuple[str, ...] = ("velocity_saturation.philips",)
+
+# 켜기 규칙의 이름 표. 각 모델 할 일이 제 이름을 더한다.
+EDGE_ONLY: frozenset[str] = frozenset()  # R8: continuity.electron_element와 함께 쓸 수 없는 모델(edge 전류만 고친다)
+BOLTZMANN_ONLY: frozenset[str] = frozenset()  # R9: density_gradient.electron과 함께 쓸 수 없는 모델
+
+ELEMENT_CURRENT = "continuity.electron_element"
+DENSITY_GRADIENT = "density_gradient.electron"
+BANDGAP_NARROWING = "bandgap_narrowing.slotboom"  # R10은 구조 검사(validate.py)가 본다
+
 # 접촉·계면 종류(DeviceSpec이 고른다) → 조립 함수("모듈:함수").
 CONTACT_TYPES: dict[str, str] = {
     "ohmic": f"{_P}.contacts:create_ohmic_dd",
@@ -119,7 +130,7 @@ def entry(name: str) -> Callable | None:
 
 
 def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
-    """모델 조합을 규칙 R1–R7로 검사한다. 돌려주는 값: [(위치 접미사, 까닭)].
+    """모델 조합을 규칙 R1–R9로 검사한다. 돌려주는 값: [(위치 접미사, 까닭)].
 
     접미사는 ``physics.models`` 뒤에 붙는 목록 번호이고, 목록 전체의 문제는 빈 문자열이다.
     같은 문제를 두 번 말하지 않는다: 모르는 이름과 중복은 다른 규칙에서 빼고, 이 차원에서 쓸 수 없는
@@ -158,4 +169,22 @@ def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
         if dimension not in spec.dimensions:
             only = "·".join(f"{d}D" for d in sorted(spec.dimensions))
             issues.append((f"{i}", f"'{spec.name}'는 {only}에서만 쓴다"))
+    position = {spec.name: i for i, spec in known}
+    usable = {name for name in position if dimension in MODELS[name].dimensions}  # 못 쓰는 모델은 R7이 이미 말했다
+    if ELEMENT_CURRENT in usable:  # R8
+        for name in usable & EDGE_ONLY:
+            issues.append(
+                (
+                    f"{max(position[name], position[ELEMENT_CURRENT])}",
+                    f"'{name}'는 '{ELEMENT_CURRENT}'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)",
+                )
+            )
+    if DENSITY_GRADIENT in usable:  # R9
+        for name in usable & BOLTZMANN_ONLY:
+            issues.append(
+                (
+                    f"{max(position[name], position[DENSITY_GRADIENT])}",
+                    f"'{DENSITY_GRADIENT}'는 '{name}'과 함께 쓸 수 없다(Λ 식이 Boltzmann·n_i 기준이다)",
+                )
+            )
     return issues

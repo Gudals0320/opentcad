@@ -1,7 +1,9 @@
 """물리 모듈·유도 노트·파라미터 출처의 기계 검사(내용의 맞고 틀림은 사람이 노트를 읽어 본다).
 
 검사하는 것: 노트 파일이 있는가, 코드 주석의 ``(식 N)``이 짝 노트의 식 번호 ``(N)``을 가리키는가,
-파라미터 출처가 원본 파일 줄이나 입력을 가리키는가, 옮긴 파일 머리에 출처 문구가 있는가.
+파라미터 출처가 원본 파일 줄·입력·문헌을 가리키는가, 옮긴 파일 머리에 출처 문구가 있는가.
+
+식 번호 규칙: 같은 이름 노트의 식은 괄호 안 정수 ``(식 N)``이고, 다른 노트는 괄호 밖에 '<노트>.md 식 N'으로 쓴다.
 """
 
 from __future__ import annotations
@@ -45,8 +47,8 @@ def test_주석의_식_번호는_짝_노트에_있다(path):
         assert f"({n})" in note or re.search(rf"\*\*식 {n}\b", note), f"{path.name}: (식 {n})이 {path.with_suffix('.md').name}에 없다"
 
 
-# 원본 파일 뒤에 줄 번호 또는 원본의 대입 식("simple_physics.py: eps_si = 11.1"), 또는 입력("input:...").
-SOURCE_POINTER = re.compile(r"\.py:\s*\S|input:")
+# 원본 파일 뒤에 줄 번호 또는 원본의 대입 식("simple_physics.py: eps_si = 11.1"), 또는 입력("input:..."), 문헌("문헌: 저자, ...").
+SOURCE_POINTER = re.compile(r"\.py:\s*\S|input:|문헌:\s*\S")
 
 
 def test_모든_ParamSpec_출처가_원본_줄이나_입력을_가리킨다():
@@ -60,4 +62,8 @@ def test_모든_ParamSpec_출처가_원본_줄이나_입력을_가리킨다():
 @pytest.mark.parametrize("path", MODULES, ids=lambda p: p.stem)
 def test_옮긴_py_머리에_출처가_있다(path):
     head = path.read_text(encoding="utf-8").split('"""')[1]
-    assert "출처: DEVSIM 2.12.0" in head and "Apache-2.0" in head, path.name
+    assert "출처:" in head, path.name
+    if "출처: 문헌" not in head:
+        assert "DEVSIM 2.12.0" in head or "devsim_density_gradient 58bc1bb" in head, path.name
+    if "DEVSIM 2.12.0" in head or "devsim_density_gradient 58bc1bb" in head:
+        assert "Apache-2.0" in head, path.name
