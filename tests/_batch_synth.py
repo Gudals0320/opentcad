@@ -170,12 +170,14 @@ def _pick(mapping: Mapping | Iterable, index: int, label: str):
     return index in mapping or label in mapping
 
 
-def make_batch(tmp: str | Path, rows: list[Mapping], *, failed: Iterable = (), mesh_half: Mapping | None = None) -> Path:
+def make_batch(tmp: str | Path, rows: list[Mapping], *, failed: Iterable = (), mesh_half: Mapping | None = None,
+               child_reports: bool = True) -> Path:
     """tmp/synth-batch/ 배치 폴더를 만들어 돌려준다(batch.json, 자식 폴더, batch-extract.json은 아직 없다).
 
     failed: 실패 자식(행 번호 또는 레이블). run.json은 status failed이고 extract.json이 없으며 `<label>.error.txt`가 있다.
     mesh_half: {행 번호 또는 레이블: {"vth": 반분 V_th(기본 기준과 같음), "failed": True}}. 있으면 mesh_check true이고
     그 자식 아래 mesh-half/ 실행(role mesh-half, extract.json 포함)을 쓴다. failed면 `<label>/mesh-half.error.txt`만 쓴다.
+    child_reports: True면 모든 자식 폴더에 빈 report.html을 만든다(배치 리포트의 자식 링크가 걸리는 조건).
     """
     batch_dir = Path(tmp) / BATCH_NAME
     batch_dir.mkdir(parents=True)
@@ -185,6 +187,8 @@ def make_batch(tmp: str | Path, rows: list[Mapping], *, failed: Iterable = (), m
         label = row.get("label") or default_label(row["L"], row["v_d"])
         is_failed = bool(_pick(list(failed), index, label))
         run_dir = write_child_run(batch_dir / label, label, "primary", row, failed=is_failed)
+        if child_reports:
+            (run_dir / "report.html").write_text("", encoding="utf-8")
         entry = {"label": label, "path": label, "structure": f"{label}.yaml", "solve": "idvg",
                  "status": "failed" if is_failed else "ok", "exit_code": 1 if is_failed else 0,
                  "reason": "수렴 실패(합성)" if is_failed else None, "mesh_half": None}

@@ -279,7 +279,10 @@ def _figure_note(name: str, points: list[LengthPoint], extract: dict, liu_note: 
     return "; ".join(note for note in notes if note)
 
 
-def _child_row(child: dict, extract_rows: dict[str, dict]) -> str:
+REPORT_ERROR_CHARS = 80  # 상태 칸에 보이는 리포트 실패 까닭의 앞부분 글자 수
+
+
+def _child_row(batch_dir: Path, child: dict, extract_rows: dict[str, dict]) -> str:
     kind, label = SWEEP_STATUS.get(child["status"], ("na", child["status"]))
     error = (extract_rows.get(child["label"], {}).get("vth") or {}).get("error")
     reason = child.get("reason") if child["status"] != "ok" else error
@@ -289,10 +292,15 @@ def _child_row(child: dict, extract_rows: dict[str, dict]) -> str:
         half_kind, half_label = SWEEP_STATUS.get(half["status"], ("na", half["status"]))
         detail = f": {half['reason']}" if half.get("reason") else ""
         half_note = f"<small>mesh-half {_esc(half_label)}{_esc(detail)}</small>"
+    report_note = ""
+    if child.get("report_error"):
+        report_note = f"<small>리포트 실패: {_esc((child.get('reason') or '')[:REPORT_ERROR_CHARS])}</small>"
     href = quote(child["path"], safe="/") + "/report.html"
+    link = (f'<a href="{_esc(href)}">{_esc(child["label"])}</a>'
+            if (batch_dir / child["path"] / "report.html").is_file() else "(리포트 없음)")
     return (f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(child["label"])}</th>'
-            f'<td>{_badge(kind, label)}{half_note}</td><td>{_esc(reason or "-")}</td>'
-            f'<td><a href="{_esc(href)}">{_esc(child["label"])}</a></td></tr>')
+            f'<td>{_badge(kind, label)}{half_note}{report_note}</td><td>{_esc(reason or "-")}</td>'
+            f'<td>{link}</td></tr>')
 
 
 def _summary(meta: dict, cards: list[dict]) -> tuple[str, str]:
@@ -341,7 +349,7 @@ def build_batch_report(batch_dir: Path) -> Path:
         problems=problems, figures="\n".join(figures),
         idvg="\n".join(_idvg_figure(batch_dir, children, extract, r, v_dd) for r in extract["table"])
         or '<p class="note">그림 없음: L 표가 비었다</p>',
-        children="\n".join(_child_row(c, extract_rows) for c in meta["children"]),
+        children="\n".join(_child_row(batch_dir, c, extract_rows) for c in meta["children"]),
     )
     path = batch_dir / "report.html"
     with path.open("w", encoding="utf-8", newline="\n") as fh:

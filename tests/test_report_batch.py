@@ -15,7 +15,7 @@ import pytest
 from _batch_synth import V_DD, default_label, edit_run_json, make_batch, write_batch_verify
 
 from opentcad.report import build_batch_report
-from opentcad.results import write_batch_extraction
+from opentcad.results import load_batch_meta, write_batch_extraction, write_batch_meta
 
 pytestmark = pytest.mark.filterwarnings("error::UserWarning")
 
@@ -87,6 +87,39 @@ def test_failed_children_get_a_missing_figure_note(tmp_path):
     assert "값이 없어 빠진 L(µm): 0.5" in _section(text, "figures")
     assert text.count(f'<a href="{_label(0.5, V_DD)}/report.html">') == 1
     assert "실패" in re.search(rf"<tr[^>]*><th scope=\"row\">{re.escape(_label(0.5, V_DD))}</th>.*?</tr>", text, re.S).group(0)
+
+
+def _child_row_html(text: str, label: str) -> str:
+    return re.search(rf'<tr[^>]*><th scope="row">{re.escape(label)}</th>.*?</tr>', text, re.S).group(0)
+
+
+def test_ok_child_with_report_error_shows_the_reason_in_the_status_cell(tmp_path):
+    batch = _build(tmp_path, lengths=FEW)
+    label = _label(0.5, V_DD)
+    meta = load_batch_meta(batch)
+    child = next(c for c in meta["children"] if c["label"] == label)
+    child.update(report_error=True, exit_code=5, reason="리포트 생성 실패(합성): KeyError 'vth'")
+    write_batch_meta(batch, meta)
+    text = build_batch_report(batch).read_text(encoding="utf-8")
+    status = re.findall(r"<td>(.*?)</td>", _child_row_html(text, label), re.S)[0]
+    assert "리포트 생성 실패(합성)" in status
+    healthy = _child_row_html(text, _label(0.5, V_LIN))
+    assert "<small>" not in healthy
+
+
+def test_child_without_report_html_has_no_link_and_others_keep_theirs(tmp_path):
+    batch = _build(tmp_path, lengths=FEW)
+    label = _label(0.5, V_DD)
+    (batch / label / "report.html").unlink()
+    text = build_batch_report(batch).read_text(encoding="utf-8")
+    row = _child_row_html(text, label)
+    assert "<a" not in row and "(리포트 없음)" in row
+    assert text.count("(리포트 없음)") == 1
+    for length in FEW:
+        for v_d in (V_LIN, V_DD):
+            other = _label(length, v_d)
+            if other != label:
+                assert f'<a href="{other}/report.html">' in text
 
 
 def test_batch_without_any_usable_child_still_reports(tmp_path):
