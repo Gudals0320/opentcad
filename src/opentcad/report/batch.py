@@ -46,6 +46,8 @@ SERIES_CAPTIONS = {
                   "DIBL(L)(mV/V). 시뮬레이션 실선, Liu 참고값 점선(판정에 쓰지 않는다)."),
 }
 
+LIU_FIGURES = ("dvth_vs_l", "dibl_vs_l")
+
 PAGE = Template("""<!doctype html>
 <html lang="ko">
 <head>
@@ -133,20 +135,32 @@ def _finite(value: object) -> float | None:
 # Liu 참고값 ----------------------------------------------------------------------------------
 
 
-def _liu(batch_dir: Path, paths: dict[str, str], row: dict, l_ref: float | None) -> tuple[float | None, float | None, str | None]:
-    """L 행의 (Liu ΔV_th mV, Liu DIBL mV/V, 못 구한 까닭). 입력은 그 L의 V_d = 0.05 V 자식 run.json이고 ΔV_th는 기준 L 대비다."""
-    label = (row.get("labels") or {}).get("lin")
-    if label is None or label not in paths:
+def _liu(batch_dir: Path, children: dict[str, dict], row: dict, l_ref: float | None) -> tuple[float | None, float | None, str | None]:
+    """L 행의 (Liu ΔV_th mV, Liu DIBL mV/V, 못 구한 까닭). 값은 V_d = 0.05 V 자식 run.json 입력으로 계산하고 ΔV_th는 기준 L 대비다.
+
+    Liu 값은 그 L의 두 V_d 자식을 함께 쓰므로 V_DD 자식의 입력이 계산 불가여도 그 L의 Liu 칸은 해당 없음이다(E-11).
+    실패한 V_DD 자식은 입력이 없고 그 실패는 자식 표와 I_d–V_g 주석이 말하므로 여기서 까닭으로 삼지 않는다.
+    """
+    labels = row.get("labels") or {}
+    if labels.get("lin") not in children:
         return None, None, "V_d = 0.05 V 자식이 없다"
     if l_ref is None:
         return None, None, "기준 L이 없다"
-    try:
-        meta = _read_json(batch_dir / paths[label] / "run.json")
-    except ResultsError as exc:
-        return None, None, f"{label}: {exc.reason}"
-    inputs = liu_inputs(meta)
-    if "error" in inputs:
-        return None, None, f"{label}: {inputs['error']}"
+    inputs: dict = {}
+    for kind in ("lin", "sat"):
+        child = children.get(labels.get(kind))
+        if child is None or (kind == "sat" and child["status"] != "ok"):
+            continue
+        label = child["label"]
+        try:
+            meta = _read_json(batch_dir / child["path"] / "run.json")
+        except ResultsError as exc:
+            return None, None, f"{label}: {exc.reason}"
+        child_inputs = liu_inputs(meta)
+        if "error" in child_inputs:
+            return None, None, f"{label}: {child_inputs['error']}"
+        inputs = inputs or child_inputs  # 값은 V_d = 0.05 V 자식 입력으로 계산한다
+    label = labels["lin"]
     try:
         value = liu_reference(row["L"], LINEAR_DRAIN_VOLTAGE, **inputs)
         ref = liu_reference(l_ref, LINEAR_DRAIN_VOLTAGE, **inputs)
@@ -158,11 +172,11 @@ def _liu(batch_dir: Path, paths: dict[str, str], row: dict, l_ref: float | None)
     return dvth, dibl, None
 
 
-def _points(batch_dir: Path, paths: dict[str, str], extract: dict) -> tuple[list[LengthPoint], dict[float, str | None]]:
+def _points(batch_dir: Path, children: dict[str, dict], extract: dict) -> tuple[list[LengthPoint], dict[float, str | None]]:
     """L 표 행마다 그림 값과 Liu를 못 구한 까닭(L cm -> 까닭)."""
     points, why = [], {}
     for row in extract["table"]:
-        dvth_liu, dibl_liu, reason = _liu(batch_dir, paths, row, _finite(extract.get("l_ref")))
+        dvth_liu, dibl_liu, reason = _liu(batch_dir, children, row, _finite(extract.get("l_ref")))
         why[row["L"]] = reason
         dvth = _finite(row.get("dvth_lin"))
         points.append(LengthPoint(
@@ -251,6 +265,20 @@ def _missing_lengths(name: str, points: list[LengthPoint]) -> str:
     return "값이 없어 빠진 L(µm): " + ", ".join(lost) if lost else ""
 
 
+def _liu_dropped(points: list[LengthPoint], liu_why: dict[float, str | None], rows: list[dict]) -> str:
+    """Liu 참고선에서 점을 뺀 L과 까닭 주석. 뺀 L이 없으면 빈 글이다."""
+    dropped = [f"L = {_num(p.l_um)} µm({liu_why[r['L']]})" for r, p in zip(rows, points, strict=True) if liu_why[r["L"]]]
+    return "Liu 참고값 해당 없음, 점을 뺐다: " + "; ".join(dropped) if dropped else ""
+
+
+def _figure_note(name: str, points: list[LengthPoint], extract: dict, liu_note: str) -> str:
+    """그림 `name` 아래 "그림 없음" 주석: 시뮬레이션 값이 없어 빠진 L과, Liu 곡선이 있는 그림이면 Liu 점을 뺀 L."""
+    if blank(name, points):
+        return _blank_reason(extract)
+    notes = [_missing_lengths(name, points), liu_note if name in LIU_FIGURES else ""]
+    return "; ".join(note for note in notes if note)
+
+
 def _child_row(child: dict, extract_rows: dict[str, dict]) -> str:
     kind, label = SWEEP_STATUS.get(child["status"], ("na", child["status"]))
     error = (extract_rows.get(child["label"], {}).get("vth") or {}).get("error")
@@ -295,13 +323,13 @@ def build_batch_report(batch_dir: Path) -> Path:
                          f"(지원: {VERIFY_SCHEMA_VERSION})")
     cards = verify["cards"]
     children = {c["label"]: c for c in meta["children"]}
-    points, liu_why = _points(batch_dir, {label: c["path"] for label, c in children.items()}, extract)
+    points, liu_why = _points(batch_dir, children, extract)
     v_dd = _finite(extract.get("v_dd"))
+    liu_note = _liu_dropped(points, liu_why, extract["table"])
 
     series = {"vth_vs_l": figures_batch.vth_vs_l(points, v_dd), "dvth_vs_l": figures_batch.dvth_vs_l(points),
               "dibl_vs_l": figures_batch.dibl_vs_l(points)}
-    figures = [_figure(series[name], captions, _blank_reason(extract) if blank(name, points) else _missing_lengths(name, points))
-               for name, captions in SERIES_CAPTIONS.items()]
+    figures = [_figure(series[name], captions, _figure_note(name, points, extract, liu_note)) for name, captions in SERIES_CAPTIONS.items()]
     extract_rows = {r["label"]: r for r in extract["children"]}
     problems = "".join(f'\n<p class="note">{_esc(e)}</p>' for e in extract["errors"])
     stats, subtitle = _summary(meta, cards)

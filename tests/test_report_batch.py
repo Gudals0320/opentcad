@@ -96,14 +96,30 @@ def test_batch_without_any_usable_child_still_reports(tmp_path):
     assert "그림 없음: L 표가 비었다" in _section(text, "idvg")
 
 
-def test_zero_acceptor_doping_gives_not_applicable_liu_cell_with_reason(tmp_path):
+def _figure_uris(text: str) -> list[str]:
+    return re.findall(rf'<img src="({re.escape(DATA_URI)}[^"]+)"', _section(text, "figures"))
+
+
+@pytest.mark.parametrize("v_d", (V_LIN, V_DD), ids=("vd0.05", "vdd"))
+def test_zero_acceptor_doping_in_either_child_gives_not_applicable_liu_cells_and_figure_notes(tmp_path, html, v_d):
     batch = _build(tmp_path, lengths=FEW)
-    edit_run_json(batch / _label(0.5, V_LIN), lambda doc: doc["device"].update(n_a=0.0))
+    edit_run_json(batch / _label(0.5, v_d), lambda doc: doc["device"].update(n_a=0.0))
     text = build_batch_report(batch).read_text(encoding="utf-8")
     rows = {m[0]: m[1] for m in re.findall(r'<tr><th scope="row">([^<]+)</th>(.*?)</tr>', _section(text, "lengths"), re.S)}
-    assert rows["0.5"].count("해당 없음") == 2 and f"{_label(0.5, V_LIN)}: n_a &lt;= 0" in rows["0.5"]
+    assert rows["0.5"].count("해당 없음") == 2 and f"{_label(0.5, v_d)}: n_a &lt;= 0" in rows["0.5"]
     assert "해당 없음" not in rows["2"] and "해당 없음" not in rows["0.25"]
     assert text.count(f'<img src="{DATA_URI}') == 3 + len(FEW)
+    # Liu 점이 빠진 ΔV_th·DIBL 그림은 그 L과 까닭을 주석으로 말하고, V_th 그림과 L별 Id–Vg는 그대로다
+    figures = _section(text, "figures")
+    notes = re.findall(r'<p class="note">([^<]*)</p>', figures)
+    assert len(notes) == 2 and all("Liu 참고값 해당 없음" in n and "L = 0.5 µm" in n and f"{_label(0.5, v_d)}: n_a &lt;= 0" in n for n in notes)
+    assert "해당 없음" not in _section(text, "idvg")
+    base_uris, new_uris = _figure_uris(html), _figure_uris(text)
+    assert new_uris[1] != base_uris[1] and new_uris[2] != base_uris[2]  # 곡선에서 그 L의 Liu 점이 빠졌다
+
+
+def test_healthy_batch_has_no_liu_note(html):
+    assert "Liu 참고값 해당 없음" not in html
 
 
 def test_same_input_gives_same_bytes(html, _base, tmp_path):
