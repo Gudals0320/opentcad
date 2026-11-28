@@ -257,6 +257,51 @@ L 행: L(상대 1e-9로 같은 값을 묶음) 내림차순으로 `{L, labels: {l
 batch.json의 `parallel`은 배치 전체의 동시 실행 설정이고, 자식 `run.json`의 `parallel`(`{threads, mkl_num_threads, jobs}`)은 그 자식이 돌 때의
 설정이다. 둘 다 기록용이며 시험·카드는 판정에 쓰지 않는다. 단일 실행 형식 키의 뜻은 바뀌지 않는다.
 
+### 모델 비교
+
+모델 비교 배치는 `batch.json`의 `compare: [{model, off, on, invariant}, …]`를 따른다. `off`·`on`은
+끄고 켠 자식의 레이블이고 `invariant`는 바뀌지 않을 곳을 따로 비교하는 쌍인지 나타내는 불리언(기본 false)이다.
+`extract_comparisons`가 각 쌍의 자식 결과를 읽고 `write_comparison_extraction`이 같은 이름의
+`batch-extract.json`에 아래 형식을 원자적으로 쓴다. L별 4a 추출 형식은 그대로다.
+
+```json
+{"kind": "model_compare", "comparisons": [{"model": "bandgap_narrowing.slotboom",
+  "off": "diode-off.forward", "on": "diode-bgn.forward", "quantity": "i_fwd_rel",
+  "off_value": 32.0, "on_value": 48.0, "delta": 0.5, "unit": "1", "invariant": false,
+  "points": {"off": [10], "on": [10]}, "reason": null}]}
+```
+
+`comparisons`는 `compare`의 선언 순서이며, 한 쌍의 판정량이 여럿이면 아래 표 순서대로 나란히 쓴다.
+`off_value`·`on_value`는 계산에 사용한 양쪽 값, `delta`는 표의 비교 값, `unit`은 **delta의** 단위(`1`은 무차원)다.
+`points`는 양쪽에서 실제로 쓴 요청 점 번호의 목록이다(`vth_shift`는 각 보간의 두 점, `diode_max_rel`은
+제외되지 않은 모든 점). 값을 구할 수 없으면 `off_value`·`on_value`·`delta`·`points`는 null이며 `reason`에
+까닭을 쓴다. 다른 쌍이나 같은 쌍의 다른 판정량은 계산 가능한 대로 남는다. 시각·호스트·절대 경로는 쓰지 않는다.
+
+| `model` | `invariant` | `quantity` | 양쪽 값(단위)과 `delta` |
+| --- | --- | --- | --- |
+| `velocity_saturation.philips` | false | `ion_rel` | V_g = V_d = 1.5 V의 I_d(A/cm), on/off − 1 |
+| `velocity_saturation.philips` | true | `id_lin_rel` | V_g = 1.5 V, V_d = 0.05 V의 I_d(A/cm), on/off − 1 |
+| `bandgap_narrowing.slotboom` | false | `i_fwd_rel` | V_anode = 0.5 V의 I_anode(A/cm²), on/off − 1 |
+| `statistics.fermi_dirac` | false | `vbi_shift` | 열평형 점 0에서 ψ(cathode) − ψ(anode)(V), on − off |
+| `statistics.fermi_dirac` | false | `psi_p_neutral` | 열평형 점 0에서 B-7 p쪽 중성 노드 중 \|Δψ\|가 가장 큰 노드의 ψ(V), \|on − off\| |
+| `impact_ionization.vanoverstraeten` | false | `ib_rel` | V_g = V_d = 1.5 V의 \|I_body\|(A/cm), (on − off)/I_d,off |
+| `impact_ionization.vanoverstraeten` | false | `id_rel` | V_g = V_d = 1.5 V의 I_d(A/cm), on/off − 1 |
+| `impact_ionization.vanoverstraeten` | true | `diode_max_rel` | 범위 안 최대 오차 점의 I_anode(A/cm²), §0.4의 max \|on − off\|/\|off\| |
+| `density_gradient.electron` | false | `vth_shift` | 정전류법(§0.8)의 V_th(V), on − off |
+| `density_gradient.electron` | false | `n_interface_ratio` | 마지막 요청 점(V_g = 2.5 V, V_d = 0.05 V)의 계면 채널 가운데 n(cm⁻³), on/off |
+| `density_gradient.electron` | true | `diode_max_rel` | 범위 안 최대 오차 점의 I_anode(A/cm²), §0.4의 max \|on − off\|/\|off\| |
+
+I–V 바이어스 조회는 `V_<전극>`이 목표에서 1e-9 V 이내인 행 중 가장 작은 점 번호를 쓴다.
+`vbi_shift`는 `mesh.npz`의 접촉 노드에서 ψ를 읽고, `psi_p_neutral`은 구조·재료 값으로 정한
+`x ≤ x_j − W_p − 3 L_D`인 p쪽 노드를 쓴다. `n_interface_ratio`는 반도체의 `|y| ≤ 1e-12 cm`
+노드 중 게이트 영역 x 범위의 가운데에 가장 가까운 노드(동률이면 작은 노드 번호)를 쓴다.
+마지막 점 필드의 `meta.bias`가 각 I–V 행 및 상대 자식의 필드 바이어스와 같은지도 확인한다.
+
+`diode_max_rel`의 전압 범위는 카드 쪽에서 `ii_diode_range=II_DIODE_RANGE`(0–0.6 V),
+`dg_diode_range=DG_DIODE_RANGE`(0.3–0.6 V)로 넘긴다. 범위 안의 열평형 점은 빼고, §0.4의 잡음 바닥
+제외 뒤 80% 이상이 비교되어야 한다. 필드나 범위의 요청 점이 빠졌거나 분모가 0이어서 계산할 수 없으면
+정상적인 0으로 대체하지 않는다.
+
 ## 확장 방침
 
 2D·3D는 같은 형식을 쓴다. `coords`가 (N, dim)이고 영역마다 키가 따로 있으며 edge 연결이 들어 있으므로, 새 키를 더하되

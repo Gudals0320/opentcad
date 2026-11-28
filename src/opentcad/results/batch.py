@@ -1,7 +1,7 @@
-"""배치 결과 형식: 배치 메타 `batch.json`과 L별 배치 추출 `batch-extract.json`(형식은 format.md "배치" 절, 계획 E-7·E-10).
+"""배치 결과 형식: `batch.json`과 L별 또는 모델 비교 `batch-extract.json`(format.md "배치"·"모델 비교").
 
-배치 폴더의 batch.json과 자식 run.json·extract.json만 읽는다. numpy·json·표준 라이브러리와 결과 레이어만 쓰고
-devsim·verify·report는 가져오지 않는다. 자식 extract.json은 `load_extraction`으로, Ion·Ioff 행은 `sweep_curve`로 읽는다.
+L별 추출은 자식 `extract.json`과 I–V를 읽는다. 모델 비교는 `load_run`으로 읽은 자식 결과와 호출자가 넘긴
+다이오드 범위를 쓴다. devsim·verify·report는 가져오지 않는다.
 
 batch-extract.json에는 시각·호스트·절대 경로를 넣지 않는다(같은 입력이면 폴더 위치와 병렬 설정이 달라도 바이트가 같다, E-4).
 전압 V, 길이 cm, DIBL mV/V, 전류 A/cm(내부 단위)다.
@@ -16,20 +16,26 @@ from pathlib import Path
 
 import numpy as np
 
+from opentcad.physics.params import CONSTANTS
 from opentcad.results.extraction import (
     BIAS_TOLERANCE,
     LINEAR_DRAIN_VOLTAGE,
     ExtractionError,
+    critical_current,
     dibl,
+    fixed_bias_rows,
     load_extraction,
+    noise_floor,
     on_off,
     sweep_curve,
+    threshold_voltage,
 )
-from opentcad.results.reader import ResultsError, load_run
+from opentcad.results.reader import Fields, ResultsError, Run, Sweep, load_run
 
 BATCH_SCHEMA_VERSION = 1
 BATCH_KIND = "opentcad.batch"
 BATCH_EXTRACT_KIND = "opentcad.batch-extraction"
+MODEL_COMPARE_KIND = "model_compare"
 
 # 기준 길이 2 µm(testing 4단계 ΔV_th(L) = V_th(L) − V_th(2 µm))와 L을 같은 값으로 묶는 상대 허용치
 REFERENCE_LENGTH = 2.0e-4
@@ -283,3 +289,302 @@ def extract_batch(batch_dir: str | Path) -> dict:
 def write_batch_extraction(batch_dir: str | Path) -> Path:
     """batch_dir/batch-extract.json을 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
     return _write_json(Path(batch_dir) / "batch-extract.json", extract_batch(batch_dir))
+
+
+# 모델 비교(B-12·B-13) ---------------------------------------------------------------------
+
+_II = "impact_ionization.vanoverstraeten"
+_DG = "density_gradient.electron"
+_COMPARISON_QUANTITIES = {
+    ("velocity_saturation.philips", False): ("ion_rel",),
+    ("velocity_saturation.philips", True): ("id_lin_rel",),
+    ("bandgap_narrowing.slotboom", False): ("i_fwd_rel",),
+    ("statistics.fermi_dirac", False): ("vbi_shift", "psi_p_neutral"),
+    (_II, False): ("ib_rel", "id_rel"),
+    (_II, True): ("diode_max_rel",),
+    (_DG, False): ("vth_shift", "n_interface_ratio"),
+    (_DG, True): ("diode_max_rel",),
+}
+_VOLTAGE_QUANTITIES = {"vbi_shift", "psi_p_neutral", "vth_shift"}
+_ComparisonRun = tuple[Run, Sweep, dict]
+_ComparisonValues = tuple[float, float, float, tuple[list[int], list[int]]]
+
+
+def _comparison_child(batch_dir: Path, children: dict, label: str) -> _ComparisonRun:
+    if label not in children:
+        raise ExtractionError(f"{label}: 자식 실행이 없다")
+    child = children[label]
+    if child["status"] != "ok":
+        raise ExtractionError(f"{label}: 자식 실행 실패(status {child['status']})")
+    try:
+        run = load_run(batch_dir / child["path"])
+    except ResultsError as exc:
+        raise ExtractionError(f"{label}: {exc.reason}") from None
+    sweep = run.sweeps.get(child["solve"])
+    if sweep is None:
+        raise ExtractionError(f"{label}: 스윕 {child['solve']}이 없다")
+    if run.meta["status"] != "ok" or sweep.status != "ok":
+        raise ExtractionError(f"{label}: 자식 실행 또는 스윕 실패(run {run.meta['status']}, sweep {sweep.status})")
+    decl = next(d for d in run.meta["sweeps"] if d["name"] == sweep.name)
+    return run, sweep, decl
+
+
+def _bias_row(sweep: Sweep, bias: dict[str, float], *, point: int | None = None) -> int:
+    matched = fixed_bias_rows(sweep.columns, bias)
+    if point is not None:
+        matched &= sweep.columns["point"] == point
+    rows = np.flatnonzero(matched)
+    if rows.size == 0:
+        target = ", ".join(f"V_{name} = {value:g} V" for name, value in bias.items())
+        if point is not None:
+            raise ExtractionError(f"{sweep.name}: 마지막 요청 점 {point}에 {target} 행이 없다")
+        raise ExtractionError(f"{sweep.name}: {target} 점이 없다")
+    return int(rows[np.argmin(sweep.columns["point"][rows])])
+
+
+def _finite_value(value: float) -> float:
+    value = float(value)
+    if not math.isfinite(value):
+        raise ExtractionError("비교 값이 유한하지 않다")
+    return value
+
+
+def _divide(numerator: float, denominator: float) -> float:
+    if denominator == 0.0:
+        raise ExtractionError("비교의 끔 쪽 분모가 0이다")
+    return numerator / denominator
+
+
+def _current_at(sweep: Sweep, row: int, contact: str) -> float:
+    return _finite_value(sweep.columns[f"I_{contact}"][row])
+
+
+def _field_at(run: Run, sweep: Sweep, row: int) -> Fields:
+    point = int(sweep.columns["point"][row])
+    fields = run.fields(sweep.name, point)
+    bias = fields.meta.get("bias")
+    vcols = {name[2:]: column for name, column in sweep.columns.items() if name.startswith("V_")}
+    if (fields.meta.get("sweep") != sweep.name or fields.meta.get("point") != point
+            or not isinstance(bias, dict) or bias.keys() != vcols.keys()
+            or not all(abs(_finite_value(bias[c]) - volts[row]) <= BIAS_TOLERANCE for c, volts in vcols.items())):
+        raise ExtractionError(f"{run.path.name}: 점 {point} 필드 바이어스 또는 점 번호가 I–V와 다르다")
+    return fields
+
+
+def _contact_potential(run: Run, fields: Fields, contact: str) -> float:
+    nodes = [(region, number) for region, indices in run.mesh.contacts[contact].items() for number in indices]
+    if len(nodes) != 1:
+        raise ExtractionError(f"{contact} 접촉 노드가 하나가 아니다")
+    region, node = nodes[0]
+    return _finite_value(fields.node[region]["Potential"][node])
+
+
+def _neutral_potentials(pair: list[_ComparisonRun], fields: list[Fields]) -> tuple[float, float]:
+    """B-7의 x_j − W_p − 3 L_D 왼쪽에서 |Δψ|가 가장 큰 한 노드의 양쪽 ψ."""
+    off, on = pair[0][0], pair[1][0]
+    doping = off.meta["structure"]["doping"]
+    (acceptor,) = (d for d in doping if d["species"] == "acceptor")
+    (donor,) = (d for d in doping if d["species"] == "donor")
+    region = acceptor["region"]
+    base, target = off.mesh.regions[region], on.mesh.regions[region]
+    if not np.array_equal(base.coords, target.coords):
+        raise ExtractionError("중성 영역 비교에 쓸 두 메쉬의 노드가 다르다")
+    params = off.meta["parameters"][base.material]
+    na, nd, ni = acceptor["conc"], donor["conc"], params["n_i"]["value"]
+    q = CONSTANTS["q"].value
+    eps = params["eps_r"]["value"] * CONSTANTS["eps_0"].value
+    vt = CONSTANTS["k"].value * off.meta["temperature"] / q
+    vbi = vt * math.log(na * nd / ni**2)
+    wp = math.sqrt(2 * eps * vbi / (q * na))
+    ld = math.sqrt(eps * vt / (q * na))
+    x = base.coords[:, 0]
+    nodes = np.flatnonzero((acceptor["x"][0] <= x) & (x <= acceptor["x"][1] - wp - 3 * ld))
+    if nodes.size == 0:
+        raise ExtractionError("B-7 p쪽 중성 노드가 없다")
+    a, b = (f.node[region]["Potential"][nodes] for f in fields)
+    if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        raise ExtractionError("중성 노드 전위가 유한하지 않다")
+    k = int(np.argmax(np.abs(b - a)))
+    return float(a[k]), float(b[k])
+
+
+def _interface_electrons(run: Run, fields: Fields) -> float:
+    device = run.device
+    region = device["semiconductor_region"]
+    gate_x = run.mesh.regions[device["gate_region"]].coords[:, 0]
+    middle = (float(np.min(gate_x)) + float(np.max(gate_x))) / 2
+    coords = run.mesh.regions[region].coords
+    nodes = np.flatnonzero(np.abs(coords[:, 1]) <= 1e-12)
+    if nodes.size == 0:
+        raise ExtractionError("y = 0인 계면 채널 노드가 없다")
+    k = nodes[np.argmin(np.abs(coords[nodes, 0] - middle))]
+    return _finite_value(fields.node[region]["Electrons"][k])
+
+
+def _diode_max(pair: list[_ComparisonRun], voltage_range: tuple[float, float] | None) -> _ComparisonValues:
+    if voltage_range is None:
+        raise ExtractionError("호출자가 다이오드 비교 범위를 넘기지 않았다")
+    lo, hi = voltage_range
+    for _, sweep, decl in pair:
+        if sweep.contact != "anode" or decl["from"] > lo + BIAS_TOLERANCE or decl["to"] < hi - BIAS_TOLERANCE:
+            raise ExtractionError("다이오드 anode 순방향 스윕이 비교 범위를 덮지 않는다")
+    _, _, decl = pair[0]
+    start, stop, step = decl["from"], decl["to"], decl["step"]
+    last = round((stop - start) / step)
+    first_k = max(0, math.ceil((lo - BIAS_TOLERANCE - start) / step))
+    last_k = min(last, math.floor((hi + BIAS_TOLERANCE - start) / step))
+    # §0.4: 정해진 격자에서 열평형과 잡음 바닥 아래 점을 제외한다.
+    threshold = 1000.0 * max(noise_floor(run) for run, _, _ in pair)
+    expected = 0
+    points: tuple[list[int], list[int]] = ([], [])
+    worst = None
+    for k in range(first_k, last_k + 1):
+        voltage = stop if k == last else round(start + k * step, 12)
+        if abs(voltage) <= BIAS_TOLERANCE:
+            continue
+        expected += 1
+        rows = [_bias_row(s, {"anode": voltage, "cathode": 0.0}) for _, s, _ in pair]
+        off, on = (_current_at(s, row, "anode") for (_, s, _), row in zip(pair, rows, strict=True))
+        if off == 0.0 or abs(off) < threshold:
+            continue
+        error = abs(on - off) / abs(off)
+        if worst is None or error > worst[2]:
+            worst = off, on, error
+        for (_, s, _), row, used in zip(pair, rows, points, strict=True):
+            used.append(int(s.columns["point"][row]))
+    if worst is None or len(points[0]) < 0.8 * expected:
+        raise ExtractionError(f"다이오드 비교 불가(잡음): 비교한 점 {len(points[0])}/{expected}, 덮개 80% 미만")
+    off, on, delta = worst
+    return off, on, delta, points
+
+
+def _comparison_values(
+    quantity: str, pair: list[_ComparisonRun], voltage_range: tuple[float, float] | None,
+) -> _ComparisonValues:
+    """(off, on, delta, (off 점 목록, on 점 목록))."""
+    if quantity == "diode_max_rel":
+        return _diode_max(pair, voltage_range)
+    if quantity == "vth_shift":
+        values, points = [], []
+        for run, _, decl in pair:
+            if not decl.get("extract_vth_ss", True):
+                raise ExtractionError("extract_vth_ss가 false인 스윕이다")
+            grid, vg, drain = sweep_curve(run, decl)
+            value, used = threshold_voltage(vg, drain, critical_current(run.device["L"], run.device["W"]))
+            values.append(value)
+            points.append([int(grid[k]) for k in used])
+        off, on = values
+        return off, on, on - off, (points[0], points[1])
+
+    rows = []
+    for run, sweep, decl in pair:
+        if quantity in {"vbi_shift", "psi_p_neutral"}:
+            found = np.flatnonzero(sweep.columns["point"] == 0)
+            if found.size == 0:
+                raise ExtractionError("열평형 점 0이 없다")
+            row = int(found[0])
+        elif quantity == "i_fwd_rel":
+            row = _bias_row(sweep, {"anode": 0.5})
+        else:
+            roles = run.device["roles"]
+            interface = quantity == "n_interface_ratio"
+            vg = 2.5 if interface else 1.5
+            vd = 0.05 if interface or quantity == "id_lin_rel" else 1.5
+            point = decl["n_requested"] - 1 if interface else None
+            row = _bias_row(sweep, {roles["gate"]: vg, roles["drain"]: vd}, point=point)
+        rows.append(row)
+
+    off_points, on_points = ([int(s.columns["point"][row])] for (_, s, _), row in zip(pair, rows, strict=True))
+    fields = []
+    if quantity in {"vbi_shift", "psi_p_neutral", "n_interface_ratio"}:
+        fields = [_field_at(run, sweep, row) for (run, sweep, _), row in zip(pair, rows, strict=True)]
+    if quantity == "psi_p_neutral":
+        off, on = _neutral_potentials(pair, fields)
+        return off, on, abs(on - off), (off_points, on_points)
+
+    values = []
+    for i, ((run, sweep, _), row) in enumerate(zip(pair, rows, strict=True)):
+        if quantity == "vbi_shift":
+            value = _contact_potential(run, fields[i], "cathode") - _contact_potential(run, fields[i], "anode")
+        elif quantity == "n_interface_ratio":
+            value = _interface_electrons(run, fields[i])
+        elif quantity == "i_fwd_rel":
+            value = _current_at(sweep, row, "anode")
+        else:
+            role = "body" if quantity == "ib_rel" else "drain"
+            value = _current_at(sweep, row, run.device["roles"][role])
+            if role == "body":
+                value = abs(value)
+        values.append(value)
+    off, on = values
+    if quantity == "n_interface_ratio":
+        a, b = (f.meta["bias"] for f in fields)
+        if a.keys() != b.keys() or any(abs(a[c] - b[c]) > BIAS_TOLERANCE for c in a):
+            raise ExtractionError("마지막 점의 두 필드 바이어스가 다르다")
+        delta = _divide(on, off)
+    elif quantity == "vbi_shift":
+        delta = on - off
+    elif quantity == "ib_rel":
+        run, sweep, _ = pair[0]
+        delta = _divide(on - off, _current_at(sweep, rows[0], run.device["roles"]["drain"]))
+    else:
+        delta = _divide(on, off) - 1.0
+    return off, on, delta, (off_points, on_points)
+
+
+def extract_comparisons(
+    batch_dir: str | Path, *,
+    ii_diode_range: tuple[float, float] | None = None,
+    dg_diode_range: tuple[float, float] | None = None,
+) -> dict:
+    """batch.json의 compare 순서로 B-13 결과를 만든다. 다이오드 범위는 카드 호출자가 넘긴다."""
+    batch_dir = Path(batch_dir)
+    meta = load_batch_meta(batch_dir)
+    compare = meta.get("compare", [])
+    if not isinstance(compare, list):
+        raise ResultsError(batch_dir / "batch.json", "compare가 목록이 아니다")
+    children = {child["label"]: child for child in meta["children"]}
+    ranges = {_II: ii_diode_range, _DG: dg_diode_range}
+    comparisons = []
+    for k, entry in enumerate(compare):
+        if (not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) for key in ("model", "off", "on"))
+                or not isinstance(entry.get("invariant", False), bool)):
+            raise ResultsError(batch_dir / "batch.json", f"compare.{k}의 모델·레이블·invariant 형식이 틀렸다")
+        if entry["off"] == entry["on"]:
+            raise ResultsError(batch_dir / "batch.json", f"compare.{k}의 off·on 레이블이 같다")
+        model, invariant = entry["model"], entry.get("invariant", False)
+        quantities = _COMPARISON_QUANTITIES.get((model, invariant))
+        if quantities is None:
+            raise ResultsError(batch_dir / "batch.json", f"compare.{k}에 모르는 (model, invariant) 조합이 있다")
+        child_error = None
+        try:
+            pair = [_comparison_child(batch_dir, children, entry[side]) for side in ("off", "on")]
+        except (ExtractionError, KeyError, TypeError, OSError) as exc:
+            pair, child_error = [], exc
+        for quantity in quantities:
+            row = {"model": model, "off": entry["off"], "on": entry["on"], "quantity": quantity,
+                   "off_value": None, "on_value": None, "delta": None, "unit": "V" if quantity in _VOLTAGE_QUANTITIES else "1",
+                   "invariant": invariant, "points": None, "reason": None}
+            try:
+                if child_error is not None:
+                    raise child_error
+                off, on, delta, (off_points, on_points) = _comparison_values(quantity, pair, ranges.get(model))
+                off, on, delta = map(_finite_value, (off, on, delta))
+                row.update(off_value=off, on_value=on, delta=delta, points={"off": off_points, "on": on_points})
+            except (ResultsError, KeyError, TypeError, ValueError, IndexError, OSError, ArithmeticError) as exc:
+                reason = exc.reason if isinstance(exc, ResultsError) else str(exc)
+                for root in {str(batch_dir.absolute()), batch_dir.absolute().as_posix()}:
+                    reason = reason.replace(root, ".")
+                row["reason"] = f"결과에 필요한 키가 없다: {reason}" if isinstance(exc, KeyError) else reason
+            comparisons.append(row)
+    return {"kind": MODEL_COMPARE_KIND, "comparisons": comparisons}
+
+
+def write_comparison_extraction(
+    batch_dir: str | Path, *,
+    ii_diode_range: tuple[float, float] | None = None,
+    dg_diode_range: tuple[float, float] | None = None,
+) -> Path:
+    """모델 비교 batch-extract.json을 원자적으로 쓴다."""
+    doc = extract_comparisons(batch_dir, ii_diode_range=ii_diode_range, dg_diode_range=dg_diode_range)
+    return _write_json(Path(batch_dir) / "batch-extract.json", doc)
