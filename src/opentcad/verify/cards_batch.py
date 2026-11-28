@@ -19,7 +19,7 @@ from pathlib import Path
 
 from opentcad.results import ResultsError, load_run
 from opentcad.results.batch import BATCH_EXTRACT_KIND, LENGTH_RTOL, REFERENCE_LENGTH, load_batch_meta
-from opentcad.results.extraction import LINEAR_DRAIN_VOLTAGE, ExtractionError, dibl, load_extraction
+from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, ExtractionError, dibl, load_extraction
 from opentcad.verify.analytic import liu_inputs, liu_reference
 from opentcad.verify.card import SCHEMA_VERSION, Card, card_factory
 from opentcad.verify.cards_mosfet import MESH_HALF, _child_failure, _number
@@ -111,6 +111,11 @@ def _lengths(extraction: dict) -> list[float]:
     """자식 행과 표에 나온 서로 다른 L(cm), 내림차순. 실패한 자식의 L도 센다."""
     found = [length for length in (_finite(r.get("L")) for r in extraction["children"] + extraction["table"])
              if length is not None]
+    return _distinct_lengths(found)
+
+
+def _distinct_lengths(found: list[float]) -> list[float]:
+    """상대 허용치(LENGTH_RTOL) 안의 L을 첫 값으로 묶어 내림차순으로 돌려준다."""
     out: list[float] = []
     for length in sorted(found, reverse=True):
         if not out or not _same_length(length, out[-1]):
@@ -285,26 +290,56 @@ def _q2(batch: _Batch) -> str | None:
 # 전제 Q1·Q3·Q4 -----------------------------------------------------------------------------
 
 
-def _q3(batch: _Batch) -> str | None:
-    extraction = batch.extraction
-    rows = extraction["children"]
-    failed = [r for r in rows if r.get("v_d") is None]  # 실패·읽을 수 없는 자식: 판정 못 함으로 이어진다
-    if extraction.get("v_dd") is None:
-        reasons = [e for e in extraction["errors"] if "V_DD" in e]
-        if failed and not any("둘 이상" in e for e in reasons):
+def _child_point(run: dict) -> tuple[float, float] | None:
+    """자식 run.json이 선언한 (L, V_d). 상태와 상관없이 읽는다. 읽을 수 없으면 None이다(생략한 drain 바이어스는 0 V)."""
+    try:
+        sweeps, device = run["sweeps"], run["device"]
+        if len(sweeps) != 1:
             return None
-        return "V_d = V_DD 자식이 하나로 정해지지 않는다" + (": " + "; ".join(reasons) if reasons else "")
+        length = _finite(device["L"])
+        v_d = _finite((sweeps[0].get("bias") or {}).get(device["roles"]["drain"], 0.0))
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return None if length is None or v_d is None else (length, v_d)
+
+
+def _by_voltage(points: list[tuple[float, str]]) -> list[tuple[float, list[str]]]:
+    """(V_d, 레이블) 목록을 V_d 순으로 훑어 허용치(BIAS_TOLERANCE) 안의 값은 첫 값으로 묶는다."""
+    groups: list[tuple[float, list[str]]] = []
+    for v_d, label in sorted(points):
+        if groups and v_d - groups[-1][0] <= BIAS_TOLERANCE:
+            groups[-1][1].append(label)
+        else:
+            groups.append((v_d, [label]))
+    return groups
+
+
+def _q3(batch: _Batch) -> str | None:
+    """(L, V_d)마다 자식 수를 센다. 상태와 상관없이 모든 자식을 세므로 실패한 자식이 중복을 지우지 못한다(E-12 Q3).
+
+    V_d = V_DD는 L과 상관없이 하나여야 한다. run.json을 읽을 수 없는 자식은 (L, V_d)를 알 수 없어 세지 못한다.
+    """
+    points = {label: _child_point(run) for label, run in batch.runs.items()}
+    placed = [(*point, label) for label, point in points.items() if point is not None]
+    lengths = _distinct_lengths([*_lengths(batch.extraction), *(length for length, _, _ in placed)])
     problems = []
-    for length in _lengths(extraction):
-        entry = _entry(extraction, length)
-        labels = {} if entry is None else (entry.get("labels") or {})
-        missing = [name for key, name in (("lin", f"V_d = {LINEAR_DRAIN_VOLTAGE:g} V"), ("sat", "V_DD"))
-                   if labels.get(key) is None]
-        absent = [r for r in failed if _finite(r.get("L")) is not None and _same_length(r["L"], length)]
-        if len(missing) > len(absent):
-            problems.append(f"L = {_um(length):g} µm: {', '.join(missing)} 자식이 하나가 아니다")
+    v_dds: list[float] = []
+    for length in lengths:
+        groups = _by_voltage([(v_d, label) for child_l, v_d, label in placed if _same_length(child_l, length)])
+        lin = [g for g in groups if abs(g[0] - LINEAR_DRAIN_VOLTAGE) <= BIAS_TOLERANCE]
+        sat = [g for g in groups if g not in lin]
+        v_dds += [v_d for v_d, _ in sat]
+        for name, found in ((f"V_d = {LINEAR_DRAIN_VOLTAGE:g} V", lin), ("V_DD", sat)):
+            if not found:
+                problems.append(f"L = {_um(length):g} µm: {name} 자식이 없다")
+        for v_d, labels in groups:
+            if len(labels) > 1:
+                problems.append(f"L = {_um(length):g} µm: V_d = {v_d:g} V 자식이 {len(labels)}개다({', '.join(sorted(labels))})")
+    distinct = [v for v, _ in _by_voltage([(v, "") for v in v_dds])]
+    if len(distinct) > 1:
+        problems.append("V_DD가 둘 이상이다: " + ", ".join(f"{v:g} V" for v in distinct))
     if problems:
-        return "L마다 V_d 0.05 V와 V_DD 자식이 하나씩이어야 한다(" + "; ".join(problems) + ")"
+        return "L마다 V_d 0.05 V와 V_DD 자식이 하나씩이고 V_DD는 하나여야 한다(" + "; ".join(problems) + ")"
     return None
 
 

@@ -253,6 +253,54 @@ def test_missing_vdd_child_is_na_q3(batch):
     _assert_na(_cards(batch), "Q3", "0.35")
 
 
+def _add_child(path: Path, source: str, label: str, *, failed: bool = False) -> None:
+    """source 자식의 복사본을 같은 (L, V_d) 자식으로 batch.json에 더한다. failed면 실패 기록(extract.json 없음)이다."""
+    shutil.copytree(path / source, path / label)
+    meta = load_batch_meta(path)
+    entry = {**next(c for c in meta["children"] if c["label"] == source), "label": label, "path": label,
+             "mesh_half": None}
+    if failed:
+        (path / label / "extract.json").unlink()
+        entry.update(status="failed", exit_code=1, reason="수렴 실패(합성)")
+    meta["children"].append(entry)
+    write_batch_meta(path, meta)
+    write_batch_extraction(path)
+
+
+def test_duplicate_vdd_child_is_na_q3(batch):
+    _add_child(batch, _label(0.5, V_DD), "dup")
+    _assert_na(_cards(batch), "Q3", "L = 0.5 µm", "V_d = 1.5 V", "dup")
+
+
+def test_duplicate_plus_failed_child_at_same_l_and_vd_is_na_q3(batch):
+    """성공한 중복과 같은 (L, V_d)의 실패 자식이 함께 있어도 중복이 상쇄되지 않는다(검증 보고서의 재현)."""
+    _add_child(batch, _label(0.5, V_DD), "dup")
+    _add_child(batch, _label(0.5, V_DD), "fail", failed=True)
+    _assert_na(_cards(batch), "Q3", "L = 0.5 µm", "V_d = 1.5 V", "fail")
+
+
+def test_duplicate_linear_child_is_na_q3(batch):
+    _add_child(batch, _label(1.0, V_LIN), "dup")
+    _assert_na(_cards(batch), "Q3", "L = 1 µm", "V_d = 0.05 V")
+
+
+def test_second_vdd_value_is_na_q3(batch):
+    edit_run_json(batch / _label(0.5, V_DD), lambda doc: doc["sweeps"][0]["bias"].update(drain=1.2))
+    _assert_na(_cards(batch), "Q3", "V_DD")
+
+
+def test_failed_vdd_child_without_duplicate_is_unjudged_not_q3(batch):
+    label = _label(0.5, V_DD)
+    _edit_batch_child(batch, label, status="failed", exit_code=1)
+    (batch / label / "extract.json").unlink()
+    write_batch_extraction(batch)
+    cards = _cards(batch)
+    assert cards["S4-1"].passed is True  # S4-1은 V_th(선형)만 쓰고 실패한 자식은 V_DD 쪽이다
+    for card_id in ("S4-2", "S4-3"):
+        _assert_unjudged(cards[card_id], label)
+        assert "Q3" not in cards[card_id].details["reason"]
+
+
 def test_different_t_ox_child_is_na_q2(batch):
     edit_run_json(batch / _label(0.5, V_LIN), lambda doc: doc["device"].update(t_ox=2.0e-6))
     _assert_na(_cards(batch), "Q2", "t_ox")
