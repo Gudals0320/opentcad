@@ -181,7 +181,7 @@ def test_kstar_one_point_before_crossing_is_stored(tmp_path):
         "from": "0 V",
         "segments": [{"to": "0.9 V", "step": "0.9 V"}, {"to": "4.5 V", "step": "3.6 V"}],
     }
-    out = run_structure(validate_structure(data, "late-kstar"), tmp_path / "late", source_text="")
+    out = run_structure(validate_structure(data, "late-kstar"), tmp_path / "late", source_text="", threads=1)
     run = load_run(out)
     cols = run.sweeps["idvg"].columns
     rows = cols["point"] >= 1
@@ -211,7 +211,7 @@ def test_gate_solve_exception_keeps_converged_fixed_bias_point(tmp_path, monkeyp
     monkeypatch.setattr(runner, "ramp", gate_error)
     out = tmp_path / "gate-error"
     with pytest.raises(RuntimeError, match="QA: gate solve after converged drain"):
-        run_structure(load_structure(TINY), out, source_text=TINY.read_text(encoding="utf-8"))
+        run_structure(load_structure(TINY), out, source_text=TINY.read_text(encoding="utf-8"), threads=1)
     run = load_run(out)
     assert run.meta["status"] == "failed"
     assert run.meta["sweeps"][0]["status"] == "failed"

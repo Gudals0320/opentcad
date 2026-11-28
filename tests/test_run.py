@@ -229,7 +229,7 @@ def test_extended_jump_fails_to_converge_and_keeps_solution(ds):
 @pytest.fixture(scope="module")
 def example_run(tmp_path_factory):
     out = tmp_path_factory.mktemp("example") / "pn-diode-1d"
-    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"))
+    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"), threads=1)
     return out
 
 
@@ -313,7 +313,7 @@ def test_rerun_into_same_directory_replaces_stale_results(example_run, tmp_path)
 def test_run_sends_all_devsim_output_to_engine_log(tmp_path, capsys):
     """초기화(reset_devsim)와 반복 출력까지 stdout에는 나오지 않고 engine.log에만 남는다."""
     out = tmp_path / "quiet"
-    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"))
+    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"), threads=1)
     captured = capsys.readouterr().out
     assert "Resetting DEVSIM" not in captured and "Iteration" not in captured
     log = (out / "engine.log").read_text(encoding="utf-8")
@@ -332,7 +332,7 @@ def test_run_refuses_directory_with_foreign_files(tmp_path):
 def test_run_leaves_global_precision_at_double(tmp_path, ds):
     """실행이 끝난 뒤 extended가 남지 않는다(reset_devsim이 파라미터를 지우는 것을 관찰했다: get_parameter가 오류)."""
     structure = structure_with_solver({"max_iterations": 1, "min_step": "0.05 V"})
-    run_structure(structure, tmp_path / "precision", source_text="")
+    run_structure(structure, tmp_path / "precision", source_text="", threads=1)
     with pytest.raises(ds.error, match="Cannot find parameter"):
         ds.get_parameter(name="extended_solver")
 
@@ -349,7 +349,7 @@ def structure_with_solver(solver: dict):
 def test_run_fail_records_failed_sweeps_and_status(tmp_path):
     """수렴할 수 없는 설정(반복 1회, 최소 스텝 0.05 V): 스윕은 min_step으로 실패하고 run.json도 failed."""
     structure = structure_with_solver({"max_iterations": 1, "min_step": "0.05 V"})
-    out = run_structure(structure, tmp_path / "fail", source_text="")
+    out = run_structure(structure, tmp_path / "fail", source_text="", threads=1)
     run = load_run(out)
     assert run.meta["status"] == "failed"
     for name in ("forward", "reverse"):
@@ -372,7 +372,7 @@ def test_run_fail_exception_marks_run_failed_and_reraises(tmp_path, monkeypatch)
     monkeypatch.setattr(extract, "dc_solve", boom)
     out = tmp_path / "exc"
     with pytest.raises(RuntimeError, match="boom"):
-        run_structure(example_structure(), out, source_text="")
+        run_structure(example_structure(), out, source_text="", threads=1)
     doc = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert doc["status"] == "failed"
     assert doc["diagnostics"]["failure"]["reason"] == "exception: boom"

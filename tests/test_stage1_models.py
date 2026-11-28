@@ -57,7 +57,7 @@ def make_structure(*, models: list[str], params: dict | None = None, background:
 
 
 def solve(structure, out: Path) -> Path:
-    run_structure(structure, out, source_text="")
+    run_structure(structure, out, source_text="", threads=1)
     return out
 
 

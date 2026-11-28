@@ -218,7 +218,7 @@ def test_no_arguments_is_usage_error(tmp_path):
 
 def test_run_sweep_failure_exits_3_and_still_reports(tmp_path):
     path = write_variant(tmp_path, "solve:\n", "solver: {max_iterations: 1, min_step: 0.05 V}\n\nsolve:\n")
-    result = sim(["run", str(path)], tmp_path)  # 기본 --out은 현재 작업 폴더의 runs
+    result = sim(["run", str(path), "--threads", "1"], tmp_path)  # 기본 --out은 현재 작업 폴더의 runs
     assert result.returncode == 3, result.stderr
     run_dir = tmp_path / "runs" / "pn-diode-1d"
     meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
@@ -378,7 +378,7 @@ def test_run_mesh_check_on_diode_is_usage_error(tmp_path):
 
 def test_run_mesh_check_runs_bisected_child_and_judges_s3_5(tmp_path):
     """tiny 구조: 반분 하위 프로세스가 같은 구조를 이분 메쉬로 풀어 children에 오르고, S3-5는 까닭을 달고 판정한다."""
-    code = cli.main(["run", str(TINY), "--out", str(tmp_path), "--mesh-check"])
+    code = cli.main(["run", str(TINY), "--out", str(tmp_path), "--mesh-check", "--threads", "1"])
     run_dir = tmp_path / "mosfet-2d-tiny"
     assert code == 4  # tiny는 V_th 교차가 없어 추출이 오류이므로 S3-5가 판정 못 함(passed False)
     primary, half = load_run(run_dir), load_run(run_dir / "mesh-half")
@@ -404,7 +404,7 @@ def test_run_non_uniform_substrate_tiny_writes_verify_json_with_p2_reasons(tmp_p
     variant = tmp_path / "non_uniform.yaml"
     variant.write_text(text.replace(old, old.replace("[0 um, 3 um]", "[0.5 um, 3 um]"), 1), encoding="utf-8")
     assert cli.main(["check", str(variant)]) == 0
-    assert cli.main(["run", str(variant), "--out", str(tmp_path / "out")]) == 0
+    assert cli.main(["run", str(variant), "--out", str(tmp_path / "out"), "--threads", "1"]) == 0
     doc = json.loads((tmp_path / "out" / "mosfet-2d-tiny" / "verify.json").read_text(encoding="utf-8"))
     cards = {c["id"]: c for c in doc["cards"]}
     for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):

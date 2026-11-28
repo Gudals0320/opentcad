@@ -1,4 +1,4 @@
-# 4단계 배치 스모크 목록(할 일 14, tests 기본 묶음의 batch_smoke): 구조 둘 × solve 둘 = 자식 넷.
+# 4단계 배치 스모크 목록(할 일 14, slow 시험의 batch_smoke fixture): 구조 둘 × solve 둘 = 자식 넷.
 # 두 L 모두 단채널(P1 위반)이고 L = 2 µm 기준 자식이 없어 배치 카드 S4-1…S4-3은 해당 없음이다.
 batch_version: 1
 name: smoke-L
