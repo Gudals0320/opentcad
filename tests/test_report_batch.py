@@ -1,0 +1,119 @@
+"""배치 리포트 시험(합성 배치 폴더, devsim 없음). 계획 E-13.
+
+기본 합성 배치는 L ∈ {2, 1, 0.5, 0.35, 0.25} µm, V_d = 0.05·1.5 V 자식 10개다. 리포트는 batch-extract.json·verify.json과
+자식 run을 읽기만 하므로 카드 값은 시험용 숫자(`write_batch_verify` 기본)이고 판정 계산은 이 시험의 대상이 아니다.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+from _batch_synth import V_DD, default_label, edit_run_json, make_batch, write_batch_verify
+
+from opentcad.report import build_batch_report
+from opentcad.results import write_batch_extraction
+
+pytestmark = pytest.mark.filterwarnings("error::UserWarning")
+
+UM = 1e-4
+V_LIN = 0.05
+LIN = {2.0: 0.900, 1.0: 0.895, 0.5: 0.880, 0.35: 0.840, 0.25: 0.780}
+SAT = {2.0: 0.890, 1.0: 0.870, 0.5: 0.800, 0.35: 0.700, 0.25: 0.580}
+LENGTHS = tuple(LIN)
+FEW = (2.0, 0.5, 0.25)  # 경계 사례 시험은 L 셋만 쓴다(그림 수에 비례하는 시간을 줄인다)
+DATA_URI = "data:image/svg+xml;base64,"
+
+
+def _label(length_um: float, v_d: float) -> str:
+    return default_label(length_um * UM, v_d)
+
+
+def _build(tmp: Path, *, failed=(), lengths=LENGTHS) -> Path:
+    rows = [{"L": length * UM, "v_d": v_d, "vth": (LIN if v_d == V_LIN else SAT)[length]}
+            for length in lengths for v_d in (V_LIN, V_DD)]
+    batch = make_batch(tmp, rows, failed=failed)
+    write_batch_extraction(batch)
+    write_batch_verify(batch)
+    return batch
+
+
+@pytest.fixture(scope="module")
+def _base(tmp_path_factory) -> Path:
+    return _build(tmp_path_factory.mktemp("base"))
+
+
+@pytest.fixture(scope="module")
+def html(_base) -> str:
+    return build_batch_report(_base).read_text(encoding="utf-8")
+
+
+def _section(text: str, name: str) -> str:
+    return re.search(rf'<section id="{name}">(.*?)</section>', text, re.S).group(1)
+
+
+def test_report_has_cards_length_table_figures_and_child_links(html, _base):
+    assert (_base / "report.html").is_file()
+    assert len(re.findall(r'<tr id="card-S4-[123]"', html)) == 3
+    lengths = _section(html, "lengths")
+    assert len(re.findall(r'<tr><th scope="row">', lengths)) == len(LENGTHS)
+    assert "Liu ΔV_th" in lengths and "Liu DIBL" in lengths and "해당 없음" not in lengths
+    assert html.count(f'<img src="{DATA_URI}') == 3 + len(LENGTHS)
+    assert len(re.findall(r"<img ", _section(html, "figures"))) == 3
+    assert len(re.findall(r"<img ", _section(html, "idvg"))) == len(LENGTHS)
+    for length in LENGTHS:
+        for v_d in (V_LIN, V_DD):
+            label = _label(length, v_d)
+            assert f'<a href="{label}/report.html">' in html
+    assert "그림 없음" not in html
+
+
+def test_length_table_lists_extracted_values_in_descending_length_order(html):
+    rows = re.findall(r'<tr><th scope="row">([^<]+)</th>(.*?)</tr>', _section(html, "lengths"), re.S)
+    assert [r[0] for r in rows] == ["2", "1", "0.5", "0.35", "0.25"]
+    first = re.findall(r'<td class="num">([^<]*)</td>', rows[0][1])
+    assert first[0] == "0.9" and first[1] == "0.89"  # V_th(0.05 V), V_th(V_DD)
+    assert first[2] == "0"  # 기준 L의 ΔV_th
+
+
+def test_failed_children_get_a_missing_figure_note(tmp_path):
+    batch = _build(tmp_path, failed=[_label(0.5, V_DD)], lengths=FEW)
+    text = build_batch_report(batch).read_text(encoding="utf-8")
+    idvg = _section(text, "idvg")
+    assert "그림 없음: V_d = 1.5 V 곡선" in idvg and f"{_label(0.5, V_DD)}: 자식 실행 실패" in idvg
+    assert "값이 없어 빠진 L(µm): 0.5" in _section(text, "figures")
+    assert text.count(f'<a href="{_label(0.5, V_DD)}/report.html">') == 1
+    assert "실패" in re.search(rf"<tr[^>]*><th scope=\"row\">{re.escape(_label(0.5, V_DD))}</th>.*?</tr>", text, re.S).group(0)
+
+
+def test_batch_without_any_usable_child_still_reports(tmp_path):
+    every = [_label(length, v_d) for length in FEW for v_d in (V_LIN, V_DD)]
+    text = build_batch_report(_build(tmp_path, failed=every, lengths=FEW)).read_text(encoding="utf-8")
+    assert len(re.findall(r"<img ", text)) == 3
+    assert _section(text, "figures").count("그림 없음: L 표가 비었다") == 3
+    assert "그림 없음: L 표가 비었다" in _section(text, "idvg")
+
+
+def test_zero_acceptor_doping_gives_not_applicable_liu_cell_with_reason(tmp_path):
+    batch = _build(tmp_path, lengths=FEW)
+    edit_run_json(batch / _label(0.5, V_LIN), lambda doc: doc["device"].update(n_a=0.0))
+    text = build_batch_report(batch).read_text(encoding="utf-8")
+    rows = {m[0]: m[1] for m in re.findall(r'<tr><th scope="row">([^<]+)</th>(.*?)</tr>', _section(text, "lengths"), re.S)}
+    assert rows["0.5"].count("해당 없음") == 2 and f"{_label(0.5, V_LIN)}: n_a &lt;= 0" in rows["0.5"]
+    assert "해당 없음" not in rows["2"] and "해당 없음" not in rows["0.25"]
+    assert text.count(f'<img src="{DATA_URI}') == 3 + len(FEW)
+
+
+def test_same_input_gives_same_bytes(html, _base, tmp_path):
+    first = (_base / "report.html").read_bytes()
+    copy = Path(shutil.copytree(_base, tmp_path / "again"))
+    (copy / "report.html").unlink()
+    assert build_batch_report(copy).read_bytes() == first
+
+
+def test_report_is_offline(html):
+    assert "<script" not in html and "http://" not in html and "https://" not in html
+    assert 'src="http' not in html and "<link" not in html and "@import" not in html
+    assert not re.search(r'href="(?!\S+/report\.html")', html)  # 링크는 자식 리포트의 상대 경로뿐이다
