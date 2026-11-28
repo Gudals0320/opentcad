@@ -98,11 +98,13 @@ def test_ok_child_with_report_error_shows_the_reason_in_the_status_cell(tmp_path
     label = _label(0.5, V_DD)
     meta = load_batch_meta(batch)
     child = next(c for c in meta["children"] if c["label"] == label)
-    child.update(report_error=True, exit_code=5, reason="리포트 생성 실패(합성): KeyError 'vth'")
+    reason = "리포트 생성 실패(합성): " + "".join(chr(0x4E00 + i) for i in range(150))
+    child.update(report_error=True, exit_code=5, reason=reason)
     write_batch_meta(batch, meta)
     text = build_batch_report(batch).read_text(encoding="utf-8")
     status = re.findall(r"<td>(.*?)</td>", _child_row_html(text, label), re.S)[0]
     assert "리포트 생성 실패(합성)" in status
+    assert reason[:120] in status and reason[:121] not in status
     healthy = _child_row_html(text, _label(0.5, V_LIN))
     assert "<small>" not in healthy
 

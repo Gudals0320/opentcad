@@ -279,7 +279,7 @@ def _figure_note(name: str, points: list[LengthPoint], extract: dict, liu_note: 
     return "; ".join(note for note in notes if note)
 
 
-REPORT_ERROR_CHARS = 80  # 상태 칸에 보이는 리포트 실패 까닭의 앞부분 글자 수
+REPORT_ERROR_CHARS = 120  # 상태 칸에 보이는 리포트 실패 까닭의 앞부분 글자 수
 
 
 def _child_row(batch_dir: Path, child: dict, extract_rows: dict[str, dict]) -> str:
