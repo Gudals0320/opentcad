@@ -436,6 +436,26 @@ def test_s3_5_short_channel_with_failed_mesh_half_is_not_applicable(tmp_path, sm
     assert "장채널이 아니다" in card.details["reason"]
 
 
+def test_s3_5_without_mesh_half_saturation_child_is_not_applicable_p5(tmp_path, smoke):
+    path = _copy(smoke["path"], tmp_path / "run")
+    _edit_run_json(path, lambda meta: meta["sweeps"][0]["bias"].update(drain=1.5))
+    assert load_run(path).meta["children"] == []
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "해당 없음(선형 게이트 스윕이 없다" in card.details["reason"]
+    assert "--mesh-check" not in card.details["reason"]
+
+
+def test_s3_5_without_mesh_half_short_channel_is_not_applicable_p1(tmp_path, smoke):
+    path = _copy(smoke["path"], tmp_path / "run")
+    _edit_run_json(path, lambda meta: meta["device"].update(L=0.25e-4))
+    assert load_run(path).meta["children"] == []
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "해당 없음(단채널: 메쉬 수렴은 S4-3이 판정)" in card.details["reason"]
+    assert "장채널이 아니다" in card.details["reason"]
+
+
 def test_s3_5_long_channel_with_failed_mesh_half_stays_not_judged(tmp_path, smoke):
     path = _failed_half_without_registration(tmp_path, smoke)
     card = _by_id(run_cards(path))["S3-5"]

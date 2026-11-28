@@ -392,16 +392,15 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
         return judge()
 
     def s3_5() -> Card:
-        # 하위 실행(mesh-half)이 있어도 선형 게이트 스윕이 없거나(P5) 단채널이면(P1) 메쉬 수렴은 S3-5가 아니라 S4-3이 판정한다.
+        # 반분(mesh-half) 등록·오류 여부와 상관없이, 선형 게이트 스윕이 없거나(P5) 단채널이면(P1) 메쉬 수렴은 S3-5가 아니라 S4-3이 판정한다(E-12).
         # premises()의 모음은 P2 위반 때 P1에 P2 까닭을 넣으므로 쓰지 않고, L_min을 실제로 계산해 확인한 P1만 본다.
-        # 반분이 실패해 등록되지 않았어도(오류 파일만 있어도) `--mesh-check`였으므로 같은 규칙을 먼저 적용한다. 종료 코드 4는 pipeline.exit_code가 따로 낸다.
-        if _mesh_half_error(d) is not None or any(entry["label"] == MESH_HALF for entry in d.meta["children"]):
-            p5 = _p5(d)
-            if p5 is not None:
-                return not_applicable(CARDS_S3, "S3-5", f"해당 없음({p5})")
-            p1 = _p1(d) if _p2(d) is None else None
-            if p1 is not None and p1.startswith("장채널이 아니다"):
-                return not_applicable(CARDS_S3, "S3-5", f"해당 없음(단채널: 메쉬 수렴은 S4-3이 판정): {p1}")
+        # 그 밖(장채널 선형 자식)만 card_s3_5가 반분 유무로 가린다. 종료 코드 4는 pipeline.exit_code가 따로 낸다.
+        p5 = _p5(d)
+        if p5 is not None:
+            return not_applicable(CARDS_S3, "S3-5", f"해당 없음({p5})")
+        p1 = _p1(d) if _p2(d) is None else None
+        if p1 is not None and p1.startswith("장채널이 아니다"):
+            return not_applicable(CARDS_S3, "S3-5", f"해당 없음(단채널: 메쉬 수렴은 S4-3이 판정): {p1}")
         return card_s3_5(d, extraction)
 
     return [
