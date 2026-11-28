@@ -56,6 +56,7 @@ solver: {max_iterations: 100, relative_error: 1e-10}
 solve:
   - name: lin
     bias: {drain: 0.05 V}
+    extract_vth_ss: false
     sweep:
       contact: gate
       from: 0 V
@@ -63,6 +64,7 @@ solve:
         - {to: 1.5 V, step: 100 mV}
   - name: sat
     bias: {drain: 1.5 V}
+    extract_vth_ss: false
     sweep:
       contact: gate
       from: 0 V

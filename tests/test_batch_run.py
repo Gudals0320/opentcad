@@ -516,6 +516,34 @@ def test_batch_exit_code_diagnostics_is_internal_error():
     assert batch.exit_code({"children": [child()], "diagnostics": ["리포트 실패"]}, []) == 5
 
 
+def test_batch_exit_code_and_status_ignore_diagnostic_children():
+    """진단 자식(B-12 diagnostic)은 실패해도 종료 코드·batch.json status에 넣지 않는다. 진단이 아닌 자식 실패는 그대로 3이다."""
+    diagnostic_failed = [child(), child("failed", 3, diagnostic=True)]
+    assert batch.exit_code({"children": diagnostic_failed}, [card(True)]) == 0
+    assert batch._status(diagnostic_failed) == "ok"
+    assert batch.exit_code({"children": [child(), child(exit_code=4, diagnostic=True)]}, [card(True)]) == 0
+    assert batch.exit_code({"children": [child(), child("failed", 3)]}, [card(True)]) == 3
+    assert batch._status([child(), child("failed", 3)]) == "failed"
+    assert batch.exit_code({"children": diagnostic_failed}, [card(False)]) == 4  # 카드 실패는 진단 자식과 상관없이 4
+    assert batch._status([child(), child(half="failed")]) == "failed"  # 4a 상태 규칙은 그대로다
+
+
+def test_diagnostics_children_records_status_last_converged_point_and_reason(tmp_path):
+    ok = write_child_run(tmp_path / "ok", "ok", "primary", {"L": 0.5e-4, "v_d": 1.5, "vth": 0.9})
+    failed = write_child_run(tmp_path / "failed", "failed", "primary", {"L": 0.5e-4, "v_d": 1.5, "vth": 0.9}, failed=True)
+    children = [
+        {"label": "plain", "path": "ok", "status": "ok", "reason": None},
+        {"label": "d-ok", "path": ok.name, "status": "ok", "reason": None, "diagnostic": True},
+        {"label": "d-failed", "path": failed.name, "status": "failed", "reason": "수렴 실패(합성)", "diagnostic": True},
+    ]
+    rows = batch.diagnostics_children(tmp_path, children)
+    assert [row["label"] for row in rows] == ["d-ok", "d-failed"]
+    assert rows[0]["status"] == "ok" and rows[0]["reason"] is None
+    assert rows[1]["status"] == "failed" and rows[1]["reason"] == "수렴 실패(합성)"
+    assert rows[1]["last_converged_bias"] == 0.0 and rows[1]["n_converged"] == 1 and rows[1]["n_requested"] > 1
+    assert batch.diagnostics_children(tmp_path, children[:1]) == []
+
+
 # (g) --mesh-check 스모크 ----------------------------------------------------------------------
 
 
@@ -539,3 +567,65 @@ def test_mesh_check_smoke_registers_halves_for_shortest_l(tmp_path):
             assert entry["mesh_half"] is None and registered == [] and not (run_dir / "mesh-half").exists()
     s43 = cards_of(result.dir)["S4-3"]
     assert s43["passed"] is None and "L = 2 µm" in s43["details"]["reason"]
+
+
+# 모델 비교 배치(B-12·B-14) -------------------------------------------------------------------------
+
+EXAMPLES = TESTS.parent / "examples" / "models"
+BASELINE = TESTS / "data" / "stage4b_baseline"
+BGN = "bandgap_narrowing.slotboom"
+
+
+def compare_list(root: Path) -> Path:
+    """tmp 목록 폴더에 diode-n20 끔·밴드갭 축소 켬 구조, 고정본 사본, 비교 목록(reference 상대 경로)을 만든다."""
+    root.mkdir()
+    off = (EXAMPLES / "diode-n20-off.yaml").read_text(encoding="utf-8")
+    assert SRH in off
+    (root / "diode-n20-off.yaml").write_text(off, encoding="utf-8")
+    on = off.replace(SRH, SRH[:-1] + f", {BGN}]").replace("name: diode-n20-off\n", "name: diode-n20-bgn\n")
+    (root / "diode-n20-bgn.yaml").write_text(on, encoding="utf-8")
+    shutil.copytree(BASELINE / "diode-n20-off.forward", root / "ref" / "diode-n20-off.forward")
+    listing = root / "compare.yaml"
+    listing.write_text(
+        "batch_version: 1\nname: models-compare\nchildren:\n  - diode-n20-off.yaml\n  - diode-n20-bgn.yaml\n"
+        f"compare:\n  - {{model: {BGN}, \"off\": diode-n20-off.forward, \"on\": diode-n20-bgn.forward}}\n"  # off·on은 YAML 1.1 불리언이라 따옴표
+        "reference:\n  diode-n20-off.forward: ref/diode-n20-off.forward\n", encoding="utf-8")
+    return listing
+
+
+@pytest.mark.slow  # 배치 DEVSIM 시험(위 모듈 머리 설명의 시험 예산): 1D 다이오드 자식 둘
+def test_compare_batch_judges_s4_4_against_baseline_from_any_working_directory(tmp_path, monkeypatch):
+    listing = compare_list(tmp_path / "lists")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)  # 목록 폴더 밖에서 읽고 돌린다(검토 r10 B2)
+    spec = load_batch(listing)
+    result = run_batch(spec.children, tmp_path / "out", name=spec.name, jobs=2, threads=1, source_text=spec.source_text,
+                       compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic)
+    meta = load_batch_meta(result.dir)
+    assert meta["status"] == "ok" and [c["label"] for c in meta["children"]] == ["diode-n20-off.forward", "diode-n20-bgn.forward"]
+    assert meta["compare"] == [{"model": BGN, "off": "diode-n20-off.forward", "on": "diode-n20-bgn.forward", "invariant": False}]
+    ref = meta["reference"]["diode-n20-off.forward"]
+    assert ref["path"] == "ref/diode-n20-off.forward" and Path(ref["path_abs"]) == (tmp_path / "lists" / "ref" / "diode-n20-off.forward").resolve()
+    assert meta["diagnostic"] == []
+    cards = cards_of(result.dir)
+    assert list(cards) == ["S4-4", f"S4-5:{BGN}"]
+    assert cards["S4-4"]["passed"] is True and cards["S4-4"]["value"] == 0.0  # 끈 자식이 고정본과 같다
+    extract = json.loads((result.dir / "batch-extract.json").read_text(encoding="utf-8"))
+    assert extract["kind"] == "model_compare" and [r["quantity"] for r in extract["comparisons"]] == ["i_fwd_rel"]
+    assert "Q1" not in (result.dir / "verify.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.slow
+def test_compare_batch_diagnostic_child_failure_keeps_batch_status_ok(tmp_path):
+    ok = next(child for child in load_batch(TINY_BATCH).children if child.label == "tiny-L0p50.idvg")
+    bad = failing_tiny_child()
+    result = run_batch([ok, bad], tmp_path, name="diag", jobs=2, threads=1, diagnostic=(bad.label,))
+    meta = load_batch_meta(result.dir)
+    flags = {c["label"]: c.get("diagnostic", False) for c in meta["children"]}
+    assert flags == {ok.label: False, bad.label: True}
+    assert meta["children"][1]["status"] == "failed" and meta["status"] == "ok"
+    (row,) = meta["diagnostics_children"]
+    assert row["label"] == bad.label and row["status"] == "failed" and row["reason"]
+    assert meta["diagnostic"] == [bad.label] and meta["compare"] == [] and meta["reference"] == {}
+

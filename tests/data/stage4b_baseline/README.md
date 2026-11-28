@@ -37,3 +37,5 @@
 | `examples/models/mos-L0p50-vsoff.yaml` | `c9bdd4749e15b7921c585e231e751fa9e5d642beb0d10d9476f81ba8e6d7b328` |
 | `examples/models/mos-L2p00-off.yaml` | `672f05089c4f967b0f54c18516603459bac891b18f9e38ddc505dabb37937823` |
 | `examples/models/off.yaml` | `ff838362f0667af8d46cc196f82c5da3fd902367f46113500848053bb4060f40` |
+
+위 sha256은 고정본을 만들 때의 파일 값이다. 그 뒤 `mos-L0p50-vsoff.yaml`·`mos-L0p50-off.yaml`의 solve 항목마다 `extract_vth_ss: false`를 더했다(f536236은 이 키를 읽지 못해 키 없이 돌렸다). 키는 `<sweep>.iv.csv`와 점 0·마지막 점 필드를 바꾸지 않아 고정본은 그대로다(0.1 V 격자 자식의 V_th·SS 생략, head 결정 Q-cost).

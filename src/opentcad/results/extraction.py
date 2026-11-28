@@ -41,6 +41,8 @@ BIAS_TOLERANCE = 1e-9
 TIE_TOLERANCE = BIAS_TOLERANCE
 # 선형 영역 드레인 전압 [V] (testing 3단계·§0.8)
 LINEAR_DRAIN_VOLTAGE = 0.05
+# 0.1 V 격자 자식(extract_vth_ss false)의 V_th·SS 칸에 적는 까닭(B-12)
+VTH_SS_OFF_REASON = "extract_vth_ss false: 0.1 V 격자, §0.8 간격 밖(head 결정 Q-cost)"
 # SS 구간과 V_th 이후 이동도 측정 위치
 SS_WINDOW = (1e-3, 1e-1)  # I_crit 배수
 SS_MIN_POINTS = 5
@@ -298,6 +300,10 @@ def _extract_sweep(run: Run, decl: Mapping, i_crit: float, i_floor: float) -> di
     points, vg, i_d = sweep_curve(run, decl)
     v_d = float((decl.get("bias") or {}).get(device["roles"]["drain"], 0.0))
     out: dict = {"v_d": v_d, "points": [int(p) for p in points]}
+    if not decl.get("extract_vth_ss", True):
+        for name in ("vth", "ss", "mu_ext", "vth_max_gm"):
+            out[name] = {"error": VTH_SS_OFF_REASON}
+        return out
     if points.size == 0:
         for name in ("vth", "ss", "mu_ext", "vth_max_gm"):
             out[name] = {"error": "고정 바이어스 행이 없다"}

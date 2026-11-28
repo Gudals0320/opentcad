@@ -472,8 +472,8 @@ def _mosfet_pairs(tmp_path, model, *, end=None, flags=(None, None), bias=None, c
     (II, "1.6 V", (False, False), "마지막 요청 V_g = 1.5 V"),
     (DG, None, (False, None), "extract_vth_ss: true"),
     (DG, None, (None, False), "extract_vth_ss: true"),
-    (II, None, (None, False), "extract_vth_ss: false"),
-    (II, None, (False, None), "extract_vth_ss: false"),
+    (II, None, (True, False), "extract_vth_ss: false"),  # 예제 mos-L0p50-off는 이미 false라 기본값(true) 쪽은 True로 적는다
+    (II, None, (False, True), "extract_vth_ss: false"),
     (VS, None, (True, False), "extract_vth_ss: false"),
     (VS, None, (False, True), "extract_vth_ss: false"),
 ])
@@ -508,7 +508,10 @@ def test_compare_rejects_wrong_mosfet_sweep(tmp_path, ii_dg_catalog, model, chan
 
 def test_compare_rejects_wrong_mosfet_length(tmp_path, ii_dg_catalog):
     batch = _compare_batch()
-    _pair(batch, tmp_path, "mos-L0p50-off", DG, "m")
+    off, on = _pair(batch, tmp_path, "mos-L0p50-off", DG, "m")
+    for side, data in (("off", off), ("on", on)):
+        del data["solve"][0]["extract_vth_ss"]  # 예제 mos-L0p50-off는 false다. DG는 true(기본값)여야 L 검사까지 닿는다
+        _put_yaml(tmp_path / f"m-{side}.yaml", data)
     _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", "L = 2")
 
 

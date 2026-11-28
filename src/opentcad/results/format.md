@@ -48,7 +48,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `structure` | 검증된 구조의 내부 단위 dump |
 | `mesh` | `{file: "mesh.npz", regions: [{name, material, n_nodes, n_edges}], contacts: [{name, type, regions, n_nodes}]}`. `contacts` 순서가 iv.csv 전극 열 순서. `n_nodes`는 전극이 영역마다 차지하는 노드 수의 합 |
 | `fields` | `{node: [...], edge: [...]}`. 실제로 저장한 양만 |
-| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
+| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
 | `children` | `[{label, path, role}]` |
 | `diagnostics` | 자유 dict(선택, 예: 참조 솔버 edge_spread) |
 | `provenance` | `{created, wall_time_s, host, versions: {opentcad, devsim\|null, python, numpy, scipy, matplotlib}, engine: {...}\|null}`. `created`·`wall_time_s`는 writer가 채운다 |
@@ -135,6 +135,7 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 - `bias`: `{전극: V}` 고정 바이어스(스윕 전극 제외) 또는 null. 선언 순서대로 하나씩 올린다.
 - `segments`: `[{from, to, step}]` 구간 스윕 또는 null. 있으면 `to`는 마지막 목표이고 `step`은 null이다.
 - `field_points`: 필드 npz를 쓴 점 번호 목록(오름차순). writer가 필드를 쓴 점으로 채운다. 1D는 필드를 저장한 수렴 점 전부다.
+- `extract_vth_ss`: 구조 파일 solve의 `extract_vth_ss: false`일 때만 `false`로 있고 true(기본값)면 키가 없다(기본값 실행의 run.json은 키 추가 전과 같다). false면 2D 필드는 점 0·마지막 점만 남고, `extract.json`의 그 스윕 `vth`·`ss`·`mu_ext`·`vth_max_gm`은 `{"error": "extract_vth_ss false: 0.1 V 격자, §0.8 간격 밖(head 결정 Q-cost)"}`이다.
 
 1D는 `bias`·`segments`가 null이다. writer는 선언에 두 키가 없으면 null로 쓴다.
 

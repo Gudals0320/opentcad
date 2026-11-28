@@ -527,3 +527,21 @@ def test_write_and_load_extraction_roundtrip(tmp_path, stage3_smoke_run):
     marker = {"schema_version": 1, "kind": "opentcad.extraction", "marker": True}
     out.write_text(json.dumps(marker), encoding="utf-8")
     assert load_extraction(path) == marker
+
+
+def test_extract_run_extract_vth_ss_false_leaves_vth_ss_cells_as_errors(tmp_path, stage3_smoke_run):
+    """run.json 스윕 선언에 extract_vth_ss false가 있으면 V_th·SS와 그것에 기대는 칸은 {"error"}이고 나머지는 그대로다(B-12)."""
+    path = tmp_path / "run"
+    shutil.copytree(stage3_smoke_run, path)
+    default = extract_run(load_run(path))
+    meta = json.loads((path / "run.json").read_text(encoding="utf-8"))
+    meta["sweeps"][0]["extract_vth_ss"] = False
+    (path / "run.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    doc = extract_run(load_run(path))
+    sweep = doc["sweeps"]["idvg"]
+    for name in ("vth", "ss", "mu_ext", "vth_max_gm"):
+        assert set(sweep[name]) == {"error"} and "extract_vth_ss" in sweep[name]["error"], name
+    json.dumps(doc, allow_nan=False)
+    for key in ("v_d", "points"):
+        assert sweep[key] == default["sweeps"]["idvg"][key]
+    assert {k: v for k, v in doc.items() if k != "sweeps"} == {k: v for k, v in default.items() if k != "sweeps"}

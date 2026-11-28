@@ -7,6 +7,9 @@
 -> batch.json 마감(자식 status·까닭, 배치 status) -> batch-extract.json -> 배치 verify.json -> 배치 report.html
 -> batch.json ``provenance.wall_time_s`` 갱신.
 
+모델 비교 배치(``compare``·``reference``·``diagnostic``이 있는 목록, B-12)는 같은 순서에서 배치 추출을 ``extract_comparisons``(batch-extract.json
+``model_compare``), 배치 카드를 S4-4·S4-5(``run_cards_compare``)로 바꾼다. 4a L 추출과 S4-1…S4-3은 만들지 않는다.
+
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 DEVSIM은 자식 프로세스에서만 부르고 부모는 결과 파일만 읽는다(스레드 금지). 자식 폴더는 보통 실행 그대로이고 배치 정보를
 넣지 않는다. 출력 파일은 끝난 순서와 상관없이 목록 순서로 쓴다. 종료 코드는 ``exit_code``(E-14)가 정한다.
@@ -15,13 +18,14 @@ DEVSIM은 자식 프로세스에서만 부르고 부모는 결과 파일만 읽�
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import multiprocessing
 import os
 import platform
 import shutil
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -37,14 +41,22 @@ from opentcad.engine import THREADS_RANGE, core_budget, default_threads
 from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.pipeline import EXIT_CARD, EXIT_INTERNAL, EXIT_SWEEP, MESH_HALF
 from opentcad.report import build_batch_report
-from opentcad.results import BATCH_KIND, ResultsError, load_run, write_batch_extraction, write_batch_meta
+from opentcad.results import (
+    BATCH_KIND,
+    ResultsError,
+    load_run,
+    write_batch_extraction,
+    write_batch_meta,
+    write_comparison_extraction,
+)
 from opentcad.results.batch import LENGTH_RTOL, load_batch_meta
 from opentcad.run.runner import OutputDirExistsError
-from opentcad.structure import BatchChild, Structure, mosfet_geometry
+from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
 from opentcad.structure.batch import _RESERVED_LABELS
 from opentcad.structure.mesh import TOLERANCE
 from opentcad.structure.schema import MeshLine, RunName
-from opentcad.verify import Card, run_cards_batch, write_verify_batch
+from opentcad.verify import Card, run_cards_batch, run_cards_compare, write_verify_batch, write_verify_compare
+from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
 
 NOT_REGISTERED = "기준 실패로 등록 안 함"
 
@@ -134,7 +146,7 @@ def _semiconductor_nodes(structure: Structure, mesh: str) -> int:
 
 @dataclass(frozen=True)
 class BatchResult:
-    """끝난 배치: 배치 폴더, batch.json 내용, 배치 카드 S4-1…S4-3, 배치 리포트 경로(못 만들었으면 None), 종료 코드."""
+    """끝난 배치: 배치 폴더, batch.json 내용, 배치 카드(S4-1…S4-3, 모델 비교 배치는 S4-4·S4-5), 배치 리포트 경로(못 만들었으면 None), 종료 코드."""
 
     dir: Path
     meta: dict
@@ -182,8 +194,9 @@ def exit_code(batch_meta: dict, cards: Sequence[Card]) -> int:
 
     5 내부 오류(자식 수거·리포트 예외, 배치 단계 예외) > 3 기준 메쉬 자식 실패 > 4 카드 실패(배치 S4 카드 또는 자식
     exit_code 4) 또는 기준 자식이 모두 ok인데 mesh-half 실패 > 0. 경고 등급 카드는 실패해도 넣지 않는다.
+    진단 자식(``diagnostic``, B-12)은 모든 단계에서 뺀다. 그 실패는 batch.json ``diagnostics_children``과 리포트에만 남는다.
     """
-    children = batch_meta["children"]
+    children = [child for child in batch_meta["children"] if not child.get("diagnostic")]
     if batch_meta.get("diagnostics") or any(child.get("report_error") for child in children):
         return EXIT_INTERNAL
     if any(child["status"] != "ok" for child in children):
@@ -254,7 +267,7 @@ def _provenance() -> dict:
     }
 
 
-def _entry(child: BatchChild, mesh_half: bool) -> dict:
+def _entry(child: BatchChild, mesh_half: bool, diagnostic: bool = False) -> dict:
     solve = child.structure.solve[0].name
     return {
         "label": child.label,
@@ -266,6 +279,7 @@ def _entry(child: BatchChild, mesh_half: bool) -> dict:
         "exit_code": None,
         "reason": None,
         "mesh_half": {"path": f"{child.label}/{MESH_HALF}", "status": "pending", "reason": None} if mesh_half else None,
+        **({"diagnostic": True} if diagnostic else {}),  # 진단 자식 표시(B-12)는 있을 때만 쓴다
     }
 
 
@@ -355,8 +369,30 @@ def collect_child(batch_dir: Path, entry: dict, exitcode: int | None, half_exitc
 
 
 def _status(children: list[dict]) -> str:
-    ok = all(c["status"] == "ok" and (c["mesh_half"] is None or c["mesh_half"]["status"] == "ok") for c in children)
+    required = [c for c in children if not c.get("diagnostic")]  # 진단 자식(B-12)의 실패는 배치 status에 넣지 않는다
+    ok = all(c["status"] == "ok" and (c["mesh_half"] is None or c["mesh_half"]["status"] == "ok") for c in required)
     return "ok" if ok else "failed"
+
+
+def diagnostics_children(batch_dir: Path, children: Sequence[dict]) -> list[dict]:
+    """진단 자식의 결과 요약(B-12, batch.json ``diagnostics_children``): 레이블, status, 수렴 점 수, 마지막 수렴 바이어스, 까닭.
+
+    스윕 수렴 정보는 자식 run.json에서 읽고 읽을 수 없으면 null이다. 마지막 수렴 바이어스는 스윕이 실패했을 때의 ``failure``에서 온다.
+    """
+    rows = []
+    for child in children:
+        if not child.get("diagnostic"):
+            continue
+        row = {"label": child["label"], "status": child["status"], "n_converged": None, "n_requested": None,
+               "last_converged_bias": None, "reason": child["reason"]}
+        try:
+            sweep = json.loads((batch_dir / child["path"] / "run.json").read_text(encoding="utf-8"))["sweeps"][0]
+            row.update(n_converged=sweep["n_converged"], n_requested=sweep["n_requested"],
+                       last_converged_bias=(sweep["failure"] or {}).get("last_converged_bias"))
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            pass
+        rows.append(row)
+    return rows
 
 
 def run_batch(
@@ -368,6 +404,9 @@ def run_batch(
     threads: int | None = None,
     mesh_check: bool = False,
     source_text: str | None = None,
+    compare: Sequence[CompareEntry] = (),
+    reference: Mapping[str, ReferenceDir] | None = None,
+    diagnostic: Sequence[str] = (),
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
@@ -375,9 +414,14 @@ def run_batch(
     ``default_threads(jobs)``다(E-1, B-16). 명시한 ``jobs``는 유지하고 메모리 예산을 넘으면 경고만 낸다.
     ``mesh_check``이면 L이 가장 짧은 MOSFET 자식마다 mesh-half를 먼저 돌린다. ``source_text``는 목록 파일 원문이고
     있으면 ``input.yaml``로 남긴다. 자식 실패는 다른 자식을 멈추지 않고 batch.json과 종료 코드에 남는다.
+    ``compare``·``reference``·``diagnostic``(``BatchSpec``의 같은 이름 필드, 기본은 4a 호출)가 하나라도 있으면 모델 비교 배치다:
+    batch.json에 세 값을 남기고(``reference``는 목록에 쓴 경로 ``path``와 풀어 쓴 절대 경로 ``path_abs``, 검토 r10 B2) 배치 추출·카드는
+    비교 쪽(``extract_comparisons``, S4-4·S4-5)이다. 진단 자식은 종료 코드와 batch.json ``status``에서 빠진다.
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
+    reference = dict(reference or {})
+    comparing = bool(compare or reference or diagnostic)
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
         raise ValueError("mesh_check는 MOSFET 자식이 있어야 한다")
@@ -426,9 +470,13 @@ def run_batch(
         "status": "running",
         "mesh_check": mesh_check,
         "parallel": {"jobs": jobs, "threads": threads, "core_budget": cores, "memory_jobs": memory},
-        "children": [_entry(child, child.label in targets) for child in children],
+        "children": [_entry(child, child.label in targets, child.label in diagnostic) for child in children],
         "provenance": _provenance(),
     }
+    if comparing:
+        meta["compare"] = [{"model": e.model, "off": e.off, "on": e.on, "invariant": e.invariant} for e in compare]
+        meta["reference"] = {label: {"path": ref.path, "path_abs": str(ref.resolved)} for label, ref in reference.items()}
+        meta["diagnostic"] = list(diagnostic)
     write_batch_meta(batch_dir, meta)
     try:
         _run_pool(tasks, jobs, threads)
@@ -443,14 +491,21 @@ def run_batch(
         for entry in meta["children"]
     ]
     meta["status"] = _status(meta["children"])
+    if comparing:
+        meta["diagnostics_children"] = diagnostics_children(batch_dir, meta["children"])
     write_batch_meta(batch_dir, meta)  # 추출·카드·리포트는 이 디스크 상태만 읽는다
 
     cards: list[Card] = []
     report = None
     try:
-        write_batch_extraction(batch_dir)
-        cards = run_cards_batch(batch_dir)
-        write_verify_batch(batch_dir, cards)
+        if comparing:
+            write_comparison_extraction(batch_dir, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
+            cards = run_cards_compare(batch_dir)
+            write_verify_compare(batch_dir, cards)
+        else:
+            write_batch_extraction(batch_dir)
+            cards = run_cards_batch(batch_dir)
+            write_verify_batch(batch_dir, cards)
         report = build_batch_report(batch_dir)
     except Exception as exc:
         meta["diagnostics"] = [f"배치 추출·카드·리포트 실패: {type(exc).__name__}: {' '.join(str(exc).split())}"]

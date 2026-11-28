@@ -214,6 +214,7 @@ class _Run:
                     "n_requested": len(points) + (1 if bias else 0),
                     "bias": bias,
                     "segments": _segments(entry),
+                    **({} if entry.extract_vth_ss else {"extract_vth_ss": False}),  # 기본값(true)은 키를 쓰지 않는다
                 }
             )
         solver_settings = {
@@ -314,7 +315,7 @@ class _Run:
         points = self.grids[entry.name]
         bias = dict(entry.bias) if entry.bias else {}
         offset = 1 if bias else 0  # D-9: 고정 바이어스가 있으면 점 1이 "고정 바이어스 + 스윕 전극 = from"이다.
-        fields = _FieldPoints(self, entry.name, points, offset)
+        fields = _FieldPoints(self, entry.name, points, offset, entry.extract_vth_ss)
 
         def store(point: int, value: float, fixed: bool) -> None:
             biases = {c: 0.0 for c in self.info.contacts}
@@ -445,7 +446,8 @@ class _FieldPoints:
 
     k*는 스윕 도중 지금까지의 (V_g, I_drain)으로 ``extraction.mobility_point``를 불러 처음 None이 아닌 격자 번호로 고정한다.
     고정 바이어스 행(점 ``offset``부터)만 쓴다. 정하지 못하거나 스윕이 k*에 닿기 전에 멈추면 run.json
-    ``diagnostics.field_point``에 까닭을 남긴다.
+    ``diagnostics.field_point``에 까닭을 남긴다. ``mobility``가 거짓(구조 파일 solve의 ``extract_vth_ss: false``, B-12)이면
+    ``mobility_point``를 부르지 않아 k*를 정하지 않고 필드는 점 0·마지막 점만 남으며 ``field_point`` 까닭도 남기지 않는다.
 
     첫 I_crit 교차 점 c에서 k*가 정해질 때 k*는 c이거나 직전 점 c-1이다(V_th가 [V_(c-1), V_c]에 있어 V_th + 1 V에서
     더 가까운 점은 c-1 이상이다). 그래서 k*가 정해지기 전의 점은 I-V 행과 solver_log를 곧바로 쓰되(필드 없이)
@@ -453,14 +455,14 @@ class _FieldPoints:
     덧붙이고 아니면 버린다(2D 필드 한 벌만 쥔다). 어떤 끝(정상·실패·예외)이든 쥔 배열은 ``drop``으로 놓는다.
     """
 
-    def __init__(self, run: _Run, sweep: str, points: list[float], offset: int) -> None:
+    def __init__(self, run: _Run, sweep: str, points: list[float], offset: int, mobility: bool = True) -> None:
         self.run = run
         self.sweep = sweep
         self.points = points
         self.offset = offset
         self.every = run.structure.dimension == 1
         self.last = len(points) - 1 + offset
-        self.watch = run.linear_sweep == sweep
+        self.watch = run.linear_sweep == sweep and mobility
         self.drain = run.structure.device.drain if self.watch else None
         self.i_crit = extraction.critical_current(run.geometry.L) if self.watch else None
         self.vg: list[float] = []

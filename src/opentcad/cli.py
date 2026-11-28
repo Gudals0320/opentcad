@@ -281,6 +281,7 @@ def _batch(args: argparse.Namespace) -> int:
             result = batch.run_batch(
                 spec.children, Path(args.out), name=spec.name, jobs=args.jobs, threads=args.threads,
                 mesh_check=args.mesh_check, source_text=spec.source_text,
+                compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)
