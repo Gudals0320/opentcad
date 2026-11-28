@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from opentcad.physics import models
 from opentcad.physics.models import (
@@ -20,6 +21,7 @@ from opentcad.physics.models import (
 )
 
 PHYSICS_DIR = Path(models.__file__).parent
+N20_SMALL = Path(__file__).resolve().parent / "data" / "stage4b" / "n20-small.yaml"
 
 # (이름, requires, group, dimensions, note)
 TABLE = [
@@ -37,6 +39,7 @@ TABLE = [
         "philips_surface.md",
     ),
     ("velocity_saturation.philips", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
+    ("bandgap_narrowing.slotboom", ("continuity",), None, {1, 2}, "bandgap_narrowing.md"),
 ]
 
 KLA_2D = [
@@ -50,7 +53,7 @@ KLA_2D = [
 ]
 
 
-def test_모델_8개의_이름_순서_의존_배타_차원이_표와_같다():
+def test_모델_표의_이름_순서_의존_배타_차원이_같다():
     assert list(MODELS) == [row[0] for row in TABLE]
     for name, requires, group, dimensions, note in TABLE:
         spec = MODELS[name]
@@ -93,6 +96,7 @@ def test_모델별_파라미터_이름_개수():
     assert len(parameters("mobility.klaassen")) == 31
     assert len(parameters("mobility.philips_surface")) == 16
     assert len(parameters("velocity_saturation.philips")) == 2
+    assert parameters("bandgap_narrowing.slotboom") == ("bgn_V0", "bgn_N0", "bgn_C")
     assert "r5" in parameters("mobility.klaassen") and "vsat_e" in parameters("velocity_saturation.philips")
     assert parameters("poisson") == parameters("mobility.constant") == ()
     assert parameters("mobility.klaassen", "SiO2") == ()
@@ -218,7 +222,26 @@ def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(m
     assert check([*BASE_2D, models.DENSITY_GRADIENT, "fake.edge_only"], 2) == []  # 허용 조합
 
 
-def test_R8_R9는_빈_표에서_아무것도_막지_않는다():
-    assert models.EDGE_ONLY == frozenset() and models.BOLTZMANN_ONLY == frozenset()
-    assert models.EXTENDED == ("velocity_saturation.philips",)
+def test_R8_R9_이름_표와_확장_모델():
+    assert models.EDGE_ONLY == frozenset({"bandgap_narrowing.slotboom"}) and models.BOLTZMANN_ONLY == frozenset()
+    assert models.EXTENDED == ("velocity_saturation.philips", "bandgap_narrowing.slotboom")
+
+
+def test_R8_실제_이름_BGN은_요소_전류와_함께_거부되고_1D_edge_전류와는_통과한다():
+    bgn = models.BANDGAP_NARROWING
+    assert check([*BASE_2D, "continuity.electron_element", bgn], 2) == [
+        ("4", f"'{bgn}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    assert check([*BASE_2D, bgn], 2) == [] and check([*BASE_2D[:2], "srh", "mobility.constant", bgn], 1) == []
+
+
+def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():
+    from opentcad.structure import StructureError, validate_structure
+
+    data = yaml.safe_load(N20_SMALL.read_text(encoding="utf-8"))
+    assert validate_structure(data, "t.yaml").physics.models[-1] == models.BANDGAP_NARROWING
+    data["doping"] = data["doping"][:1]  # acceptor만 남기면 [0.5 um, 1 um]에 도핑이 없다
+    with pytest.raises(StructureError) as exc:
+        validate_structure(data, "t.yaml")
+    assert [(i.loc, "ln N" in i.message and "[0.5 um, 1 um]" in i.message) for i in exc.value.issues] == [("doping", True)]
 

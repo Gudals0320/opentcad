@@ -1,0 +1,32 @@
+# 밴드갭 축소 스모크용 작은 1D pn 다이오드(노드 257개): n 쪽 donor 1e20, p 쪽 acceptor 1e17.
+# examples/models/diode-n20-off.yaml과 같은 소자·메쉬에 bandgap_narrowing.slotboom을 켜고 스윕을 0.5 V까지 0.1 V 간격으로 줄였다.
+
+name: diode-n20-small
+dimension: 1
+temperature: 300 K
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 10 nm}
+    - {at: 0.5 um, spacing: 1 nm}
+    - {at: 1 um,   spacing: 10 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 um, 1 um]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 0.5 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0.5 um, 1 um]}
+
+contacts:
+  - {name: anode,   type: ohmic, x: 0 um}
+  - {name: cathode, type: ohmic, x: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant, bandgap_narrowing.slotboom]
+  params:
+    Si: {taun: 1e-7 s, taup: 1e-7 s}
+
+solve:
+  - name: forward
+    sweep: {contact: anode, from: 0 V, to: 0.5 V, step: 0.1 V}
