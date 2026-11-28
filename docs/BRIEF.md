@@ -42,11 +42,11 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 수학 라이브러리 | Windows에서는 pip `mkl`을 함께 설치한다 | DEVSIM은 BLAS/LAPACK을 실행 중에 불러오며, 없으면 `import devsim`이 실패한다 |
 | 파이썬·환경 | Python 3.12(`.python-version`), uv(pyproject + uv.lock) | 고정·재현 가능한 환경 |
 | 3D 메쉬 | Gmsh 4.15.2 Python API, msh 2.2(`Mesh.MshFileVersion = 2.2`)로 써서 DEVSIM `create_gmsh_mesh`로 읽는다 | DEVSIM 내장 메셔는 1D·2D만 있고, DEVSIM은 msh 2.1·2.2만 읽는다 |
-| 결과 형식 | `run.json`(schema_version), 스윕마다 `.17g` CSV, `mesh.npz` 한 번, 필드 npz(키 `region/<r>/<양>`, 2D는 열평형·스윕 끝·V_th + 1 V 점만), `extract.json`. 명세 `src/opentcad/results/format.md` | 새 의존성 없이 1D·2D·3D를 같은 키로 담고, `.17g`는 double을 잃지 않는다 |
+| 결과 형식 | `run.json`(schema_version), 스윕마다 `.17g` CSV, `mesh.npz` 한 번, 필드 npz(키 `region/<r>/<양>`, 2D는 열평형·스윕 끝·V_th + 1 V 점만), `extract.json`. 배치는 자식 실행 폴더와 `batch.json`·`batch-extract.json`·`verify.json`·`report.html`. 명세 `src/opentcad/results/format.md` | 새 의존성 없이 1D·2D·3D를 같은 키로 담고, `.17g`는 double을 잃지 않는다 |
 | 리포트 그림 | matplotlib SVG를 data URI `<img>`로 report.html에 넣는다. 그림 글자는 ASCII, 2D·3D 필드는 래스터 | JS 없는 단일 파일이 오프라인·휴대폰에서 열리고, 같은 입력이면 바이트가 같다 |
 | 2D 메쉬·전극 | 축별 노드는 DEVSIM 메셔 간격 규칙을 옮긴 `structure/mesh.py`가 구해 모두 명시해 넘기고, 소자를 1 nm 공기로 둘러 전극을 그 경계 선에 둔다. 조각 간격·전극 노드 공유 등은 실행 전에 거부하고, 만든 뒤 전극 노드 수를 확인한다 | DEVSIM은 바깥 경계나 간격 조각에 걸린 전극을 오류 없이 노드 0개로 만든다 |
 | 점별 수렴 기록 | `solve(info=True)`의 dict를 쓴다(값은 Newton 갱신량 노름) | 실패해도 예외 없이 `converged = False`와 기록이 남는다 |
-| 병렬 실행 | DEVSIM은 프로세스마다 한 스레드에서만 부르고, 서로 독립인 실행(스윕, L 값, 메쉬 반분, 패턴)은 프로세스로 동시에 돌린다. DEVSIM 모델 평가 스레드(`threads_available`)는 켜 두고 동시 프로세스 수에 맞춰 코어를 나눈다. `MKL_NUM_THREADS=1`. 시험 묶음은 pytest-xdist로 병렬 실행하고, 기본 묶음은 깨끗한 상태에서 60 s 안이다 | 다른 스레드의 DEVSIM 동시 호출은 RuntimeError. 스레드 옵션과 프로세스 병렬은 결과를 바이트까지 바꾸지 않고, MKL 다중 스레드는 extended에서 빨라지지 않는다(`docs/experiments/devsim-parallel.md`) |
+| 병렬 실행 | DEVSIM은 프로세스마다 한 스레드에서만 부르고, 서로 독립인 실행(스윕, L 값, 메쉬 반분, 패턴)은 프로세스로 동시에 돌린다. 모델 평가 스레드는 코어 예산(논리 코어의 절반)을 동시 수로 나눈 값(최대 6)이고, MKL은 실행이 1로 고정한다. 둘 다 run.json `parallel`에 남는다. 시험 묶음은 pytest-xdist로 돌고, 기본 묶음은 깨끗한 상태에서 60 s 안이다(75 s를 넘으면 다시 정한다) | 다른 스레드의 DEVSIM 동시 호출은 RuntimeError. 스레드와 프로세스 병렬은 결과를 바이트까지 바꾸지 않고, MKL 다중 스레드는 extended에서 빨라지지 않는다(`docs/experiments/devsim-parallel.md`) |
 | 멀티셀 대비 | 결과 형식은 셀 여러 개의 지표를 담을 수 있게, 실행 레이어는 서로 독립인 실행 여러 개를 병렬로 돌릴 수 있게 둔다(가능한 범위에서) | 멀티셀 트랙을 나중에 붙이기 쉽게 |
 | 물리 코드 출처 | DEVSIM `python_packages`(Apache-2.0)를 가져와 재구성하고, NOTICE와 파일 머리에 출처를 적는다 | 라이선스 의무와 추적성 |
 | 단위 | 내부는 DEVSIM 관례(cm, s, V, K). YAML 길이는 단위를 붙여 쓴다(예: `20 nm`), 농도는 cm^-3 | 엔진과 같은 단위로 변환 실수를 줄이고, 입력은 사람이 읽기 쉽게 |
@@ -58,7 +58,7 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 문서 언어 | 한국어(식별자·기술 용어는 원문) | 사용자가 정함 |
 | 1D 참조 솔버 | 기존 프로토타입 없이 새로 작성한다. box 방법 + Scharfetter–Gummel + 완전 결합 Newton, 물리식과 상수는 DEVSIM `simple_physics`와 같게 | 같은 식을 독립 구현해야 교차 확인이 된다 |
 | 판정 기준 | `docs/testing.md`의 정의(S1-1…S6-4)를 따른다. 상수·재료값은 DEVSIM `simple_physics` 기본값을 쓴다. 비교·검증용 DEVSIM 실행은 extended(float128) 정밀도로 돌린다 | 완료 기준을 시험으로 재고 비교하는 쪽이 모두 같은 값을 쓰게. double 단자 전류는 역방향에서 1% 넘게 흔들린다 |
-| 검증 카드 | run.json `device.kind`로 묶음을 고른다(diode → S1, mosfet → S3). S3-6은 경고라 종료 코드에 들지 않고, 해석식 전제를 어긴 카드는 해당 없음과 까닭을 적는다 | 전제 밖 소자에 해석식 판정을 내리지 않는다 |
-| 구조 파일 형식 | `examples/diode1d.yaml`(공통)·`examples/mosfet2d.yaml`(2D) 머리의 규칙: 축별 구간, 반열린 구간 [시작, 끝), 단위 표기, 구조·물리·스윕을 한 파일에. 2D는 x·y 상자, 선분 전극(게이트 `oxide`), `device:` MOSFET 역할, 고정 바이어스 `bias:`, 구간 간격 `segments:` | 1D·2D·3D가 같은 형식을 쓰고 `sim run <파일>` 하나로 돈다 |
+| 검증 카드 | run.json `device.kind`로 묶음을 고른다(diode → S1, mosfet → S3). S3-6은 경고라 종료 코드에 들지 않고, 해석식 전제를 어긴 카드는 해당 없음과 까닭을 적는다. 배치는 S4-1…S4-3(같은 소자 계열 전제), 단채널 자식의 S3-5는 해당 없음(S4-3이 판정) | 전제 밖 소자에 해석식 판정을 내리지 않는다 |
+| 구조 파일 형식 | `examples/diode1d.yaml`(공통)·`examples/mosfet2d.yaml`(2D) 머리의 규칙: 축별 구간, 반열린 구간 [시작, 끝), 단위 표기, 구조·물리·스윕을 한 파일에. 2D는 x·y 상자, 선분 전극(게이트 `oxide`), `device:` MOSFET 역할, 고정 바이어스 `bias:`, 구간 간격 `segments:`. 배치 목록은 `batch_version`과 구조 파일 목록이고 solve마다 자식 하나다 | 1D·2D·3D가 같은 형식을 쓰고 `sim run <파일>` 하나로 돈다 |
 | 작업 방식 | head 세션이 구조, 판정 기준, 라이브러리 검증, 문서·결정, 검토와 main 병합을 맡는다. 기능 구현은 OMO 워커가 별도 체크아웃의 `omo/dev`에서 한다. 에이전트 규칙은 AGENTS.md에 둔다 | 실행은 체크아웃된 브랜치에 바로 합치므로 main과 떼어 둔다. main은 단계가 끝날 때 origin(GitHub 공개 저장소)에 올린다 |
 | 만들지 않을 것 | 공정 시뮬레이션, 원자 단위 계산, NEGF 양자 수송(양자 효과는 density gradient까지), 구조 GUI 편집기(v1), 상용 TCAD 파일 형식 호환, 필요성이 입증되기 전의 엔진 재작성 | 범위 고정 |

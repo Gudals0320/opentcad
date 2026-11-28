@@ -2,13 +2,14 @@
 
 코드·데이터·흐름의 지금 구조. 길을 찾는 데 필요한 것만 적고, 조율 값(수치·상한)과 지난 경위는 적지 않는다.
 
-3단계까지 구현되어 있다: 1D·2D 구조 검사, DEVSIM 1D 실행과 2D 내장 메셔 실행, 1D 참조 솔버, 공통 결과 형식(2D 메쉬·extract.json 포함), 파라미터 추출, 장채널 Pao–Sah 계산, 검증 카드 S1-1…S1-8·S3-1…S3-7, report.html(다이오드·MOSFET), DEVSIM 물리를 옮긴 모델 카탈로그(8개)와 조립 API. 3D 자리(Gmsh)는 해당 단계에서 이 배치에 더한다.
+4a단계까지 구현되어 있다: 1D·2D 구조 검사, DEVSIM 1D 실행과 2D 내장 메셔 실행, 1D 참조 솔버, 공통 결과 형식(2D 메쉬·extract.json 포함), 파라미터 추출, 장채널 Pao–Sah 계산, 검증 카드 S1-1…S1-8·S3-1…S3-7, report.html(다이오드·MOSFET), L 스윕 배치 실행(프로세스 풀)과 배치 카드 S4-1…S4-3·배치 리포트, DEVSIM 물리를 옮긴 모델 카탈로그(8개)와 조립 API. 3D 자리(Gmsh)는 해당 단계에서 이 배치에 더한다.
 
 ## 흐름
 
 ```
 구조.yaml → structure(검증·메쉬) → physics(모델 조립) → run(바이어스 램프·스윕)
           → results(공통 형식·파라미터 추출) → verify(카드) → report(report.html)
+목록.yaml → structure/batch(자식 나누기) → batch(프로세스 풀, 자식마다 pipeline) → results/batch → verify/cards_batch(S4) → report/batch
 ```
 
 run이 results writer로 점마다 저장하고, verify·report는 results reader로 저장된 결과만 읽는다.
@@ -17,21 +18,24 @@ run이 results writer로 점마다 저장하고, verify·report는 results reade
 
 | 경로 | 맡는 일 |
 |---|---|
-| `src/opentcad/cli.py` | `sim check`(검사·요약, 2D는 축별 노드 수·최소 간격·최대 이웃비, devsim 안 부름), `sim run`(실행 → 다이오드면 참조 솔버 → 소자별 카드 → 리포트, `--mesh-check`면 이분 반분 하위 실행을 별도 프로세스로 동시에), 종료 코드 0…5(경고 카드는 빼고) |
+| `src/opentcad/cli.py` | `sim check`(검사·요약, 2D는 축별 노드 수·최소 간격·최대 이웃비, devsim 안 부름), `sim run`(실행 → 다이오드면 참조 솔버 → 소자별 카드 → 리포트, `--mesh-check`면 이분 반분 하위 실행을 별도 프로세스로 동시에), `sim batch`(`--jobs`·`--threads`·`--mesh-check`), 종료 코드 0…5(경고 카드는 빼고) |
+| `src/opentcad/pipeline.py` | 실행 하나의 사슬(실행 → 참조 솔버 → 카드 → 리포트, mesh-half 수거) |
+| `src/opentcad/batch.py` | 배치 실행: (이름, 구조, 원문) 목록 API, 프로세스 풀, 자식 실패 기록, batch.json |
 | `src/opentcad/units.py` | 단위 문자열 해석·표기(`20 nm` ↔ cm), 내부 단위 표 |
-| `src/opentcad/engine/` | DEVSIM 불러오기(고정 버전·수학 라이브러리 확인), `set_precision`(extended 켜고 끄기) |
-| `src/opentcad/structure/` | `schema.py`(pydantic 스키마), `validate.py`(YAML 읽기·거부 규칙, 축당 노드 수 상한), `doping.py`(노드 도핑), `mesh.py`(DEVSIM 메셔 간격 규칙 복제, 조각 간격 검사, 이분 반분)와 유도 노트 `mesh.md`, `geometry.py`(MOSFET 역할에서 L·t_ox 등 소자 기하). 1D·2D |
+| `src/opentcad/engine/` | DEVSIM 불러오기(고정 버전·수학 라이브러리 확인), `set_precision`(extended 켜고 끄기), 모델 평가 스레드·MKL 1 설정 |
+| `src/opentcad/structure/` | `schema.py`(pydantic 스키마), `validate.py`(YAML 읽기·거부 규칙, 축당 노드 수 상한), `doping.py`(노드 도핑), `mesh.py`(DEVSIM 메셔 간격 규칙 복제, 조각 간격 검사, 이분 반분)와 유도 노트 `mesh.md`, `geometry.py`(MOSFET 역할에서 L·t_ox 등 소자 기하), `batch.py`(배치 목록 읽기·거부 규칙). 1D·2D |
 | `src/opentcad/physics/` | `models.py`(카탈로그: 모델 이름과 켜기 규칙, `sim check`와 공유), `assemble.py`(`DeviceSpec` → 전위만·드리프트-확산 단계를 원본 예제와 같은 순서로 조립), `params.py`(재료값과 출처, 켜진 모델의 파라미터만), 모델 모듈 `poisson`·`continuity`·`srh`·`mobility_constant`·`klaassen`·`element_continuity`·`philips_surface`·`velocity_saturation`·`current_direction`·`contacts`·`interfaces`와 식 도우미 `model_create`, 모듈마다 옆의 유도 노트 `<모델>.md` |
 | `src/opentcad/run/` | `device.py`(DEVSIM 1D 소자, 2D는 명시 노드 메쉬·공기 두르기·빈 전극 검사), `sweep.py`(바이어스 격자·구간 간격, 고정 바이어스 램프, 스텝 반분 재시도), `extract.py`(점별 필드·전류·solve 기록), `runner.py`(열평형 → 고정 바이어스 → 스윕, 2D 필드 저장 점 선택, engine.log, 결과 쓰기) |
-| `src/opentcad/results/` | `writer.py`·`reader.py`(공통 결과 형식 쓰기·읽기, `load_run`, 하위 실행 등록 `register_child`), `extraction.py`(§0.8 V_th·SS·g_m 이동도·최대 g_m 외삽·DIBL·Ion/Ioff 순수 함수, 쓴 점 번호를 함께 돌려줌)와 형식 명세 `format.md`(2D, extract.json) |
-| `src/opentcad/verify/` | `compare.py`(점별 비교·덮개), `analytic.py`(짧은 다이오드 식), `reference.py`(참조 솔버 실행 `ref/`·`ref-fine/`), `card.py`(공용 `Card`·severity·해당 없음·판정 못 함), `cards.py`(카드 S1-1…S1-8, verify.json), `cards_mosfet.py`(카드 S3-1…S3-7, 전제 P1…P5) |
-| `src/opentcad/report/` | `figures.py`(matplotlib SVG 그림), `figures_mosfet.py`(Id–Vg·g_m·2D 단면 맵), `html.py`(단일 오프라인 report.html, 소자 종류별 절과 경고 카드) |
+| `src/opentcad/results/` | `writer.py`·`reader.py`(공통 결과 형식 쓰기·읽기, `load_run`, 하위 실행 등록 `register_child`), `extraction.py`(§0.8 V_th·SS·g_m 이동도·최대 g_m 외삽·DIBL·Ion/Ioff 순수 함수, 쓴 점 번호를 함께 돌려줌), `batch.py`(batch.json·batch-extract.json)와 형식 명세 `format.md`(2D, extract.json, 배치) |
+| `src/opentcad/verify/` | `compare.py`(점별 비교·덮개), `analytic.py`(짧은 다이오드 식, Liu ΔV_th·DIBL 참고값), `reference.py`(참조 솔버 실행 `ref/`·`ref-fine/`), `card.py`(공용 `Card`·severity·해당 없음·판정 못 함), `cards.py`(카드 S1-1…S1-8, verify.json), `cards_mosfet.py`(카드 S3-1…S3-7, 전제 P1…P5), `cards_batch.py`(카드 S4-1…S4-3) |
+| `src/opentcad/report/` | `figures.py`(matplotlib SVG 그림), `figures_mosfet.py`(Id–Vg·g_m·2D 단면 맵), `html.py`(단일 오프라인 report.html, 소자 종류별 절과 경고 카드), `batch.py`·`figures_batch.py`(배치 리포트: L별 표·그림과 Liu 참고값, 자식 링크) |
 | `src/opentcad/paosah/` | 장채널 1D MOS Pao–Sah 정밀 계산(numpy/scipy만): `mos1d.py`와 유도 노트 `derivation.md`. S3-1·S3-6 기준값과 S3-7 재현 |
 | `src/opentcad/refsolver/` | 1D 참조 솔버(numpy/scipy만): `params`, `mesh`, `device`, `bernoulli`, `equations`(box + SG), `newton`, `solve`, `terminal`(재결합 적분 단자 전류)와 유도 노트 `derivation.md` |
-| `examples/` | 1D 다이오드, 2D MOSFET, 3D 나노시트 구조 파일 |
+| `examples/` | 1D 다이오드, 2D MOSFET, 3D 나노시트 구조 파일, `shortchannel/`(기준 L 스윕 구조 다섯과 `batch.yaml`) |
 | `tests/` | 단계별 완료 기준을 재는 테스트 |
 | `tests/stage2/` | 2단계 비교: 예제마다 원본 `python_packages`(O)와 `physics.assemble`(N)을 하위 프로세스로 돌려 S2-1…S2-4와 조립 구조 등가를 본다. MOS 두 예제는 slow |
 | `tests/stage3/` | 3단계 판정: 기준 소자 `examples/mosfet2d.yaml`을 세션에서 한 번 돌려 S3 카드를 판정(marker `slow`, `--mesh-check` 실행은 `meshcheck`). 기본 묶음의 스모크·tiny 구조는 `tests/data/stage3/` |
+| `tests/stage4/` | 4단계 판정: 기준 L 스윕 배치를 세션에서 한 번 돌려 S4-1·S4-2(slow), S4-3(meshcheck), L 2 µm 자식과 3단계 기준의 바이트 불변. 워커 사이 세션 fixture 공유는 `tests/_shared.py` |
 | `tests/data/stage1_baseline/` | 1단계 결과 고정본(1단계 불변 시험의 기준) |
 | `tests/libs/` | 스펙이 기대는 DEVSIM·Gmsh 능력을 확인하는 시험(라이브러리 버전을 바꿀 때 먼저 돌린다) |
 | `docs/testing.md` | 단계별 판정 기준: 기준 소자, 추출 방법, 해석 기준값, 비교 방법과 허용 오차 |
