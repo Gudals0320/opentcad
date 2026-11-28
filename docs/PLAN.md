@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 4b단계(브리프 전, 시작은 사람 지시 뒤): 확장 모델 넷(밴드갭 축소, Fermi–Dirac, 충돌 이온화, density gradient)과 속도 포화의 켬·끔 비교, 카드 S4-4·S4-5. 첫 할 일은 4a 후속: `--mesh-check` 배치 동시 수의 메모리 상한(동시 12에서 합계 27 GB, 동시 6이 더 빠름), pytest `-n 12` 고정을 코어 수에 맞추기, meshcheck marker 설명 갱신
+- 4b단계(OMO 계획 중, @omo-m4b-plan): 확장 모델 넷(밴드갭 축소, Fermi–Dirac, 충돌 이온화, density gradient)과 속도 포화의 켬·끔 비교, 카드 S4-4·S4-5. 첫 할 일은 4a 후속: `--mesh-check` 배치 동시 수의 메모리 상한(동시 12에서 합계 27 GB, 동시 6이 더 빠름), pytest `-n 12` 고정을 코어 수에 맞추기, meshcheck marker 설명 갱신
 
 ## 다음
 
