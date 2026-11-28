@@ -52,6 +52,14 @@ STAGE3_TIMEOUT = 4 * 3600  # 계획의 실패 시 올리기 한도(초)
 STAGE4_SMOKE = Path(__file__).resolve().parent / "data" / "stage4" / "batch.yaml"
 
 
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    """`-n auto`의 워커 수(계획 B-16): 환경 변수 PYTEST_XDIST_AUTO_NUM_WORKERS가 있으면 그 값, 없으면 논리 코어의 절반(1…12)."""
+    env = os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+    if env:
+        return int(env)
+    return max(1, min(12, (os.cpu_count() or 2) // 2))
+
+
 @pytest.fixture
 def ds():
     devsim = load_devsim()

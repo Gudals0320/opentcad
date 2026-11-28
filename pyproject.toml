@@ -32,8 +32,8 @@ packages = ["src/opentcad"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = '-m "not slow and not meshcheck" -n 12'
+addopts = '-m "not slow and not meshcheck" -n auto'
 markers = [
-    "slow: 느린 시험(3D 메쉬, DEVSIM 원본 예제 실행, MKL 스레드 비교). 'uv run pytest -m slow'로 돌린다",
-    "meshcheck: 3단계 S3-5 메쉬 수렴(기준·반분 두 실행, 약 97분). 'uv run pytest -m meshcheck'로 돌린다",
+    "slow: 느린 판정 시험(S2 MOS 예제, S3 기준 소자, S4-1·S4-2 배치, S4-4·S4-5 모델 비교 배치, libs). 'uv run pytest -m slow -n 0'로 돌린다",
+    "meshcheck: 메쉬 반분 수렴 판정(S3-5 기준 소자 --mesh-check 약 97분, S4-3 --mesh-check 배치 동시 6 약 62분). 'uv run pytest -m meshcheck -n 0'로 돌린다",
 ]
