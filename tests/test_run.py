@@ -366,11 +366,11 @@ def test_rerun_into_same_directory_replaces_stale_results(example_run, tmp_path)
     out = tmp_path / "again"
     structure = example_structure()
     text = EXAMPLE.read_text(encoding="utf-8")
-    run_structure(structure, out, source_text=text)
+    run_structure(structure, out, source_text=text, threads=1)
     stale = out / "fields" / "STALE.txt"
     stale.parent.mkdir(exist_ok=True)
     stale.write_text("이전 실행 잔재", encoding="utf-8")
-    run_structure(structure, out, source_text=text)
+    run_structure(structure, out, source_text=text, threads=1)
     assert not stale.exists()
     forward = load_run(out).sweeps["forward"]
     assert len(forward.columns["point"]) == 17

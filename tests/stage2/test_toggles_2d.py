@@ -19,6 +19,7 @@ import pytest
 from s2_drivers import SETUPS, _mesh_2d
 from s2_harness import bias_name
 
+from opentcad.engine import configure_threads
 from opentcad.physics import assemble, models as catalog
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, RegionSpec
 
@@ -97,6 +98,8 @@ def test_T2_mobility_constant_vs_klaassen(ds):
     build(ds, (*BASE, CONST))
     assert "mu_bulk_e" not in _edge_models(ds) and "mu_bulk_h" not in _edge_models(ds)
     ds.reset_devsim()
+    configure_threads(ds, 1)
+    assert ds.get_parameter(name="threads_available") == 1
     build(ds, (*BASE, KLA))
     assert "mu_bulk_e" in _edge_models(ds) and "mu_bulk_h" in _edge_models(ds)
     print("\nT2 constant: mu_bulk_e·mu_bulk_h edge 모델 없음 / klaassen: 있음")

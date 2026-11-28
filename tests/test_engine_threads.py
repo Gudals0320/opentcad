@@ -121,3 +121,25 @@ def test_mkl_is_one_inside_run_when_environment_asks_for_four(runs, tmp_path):
     for name in result_files(one):
         if name.endswith(".iv.csv"):
             assert (one / name).read_bytes() == (out / name).read_bytes(), name
+
+
+def test_shared_ds_fixture_sets_threads_to_one_after_reset(ds):
+    """B-16: fixture가 reset한 뒤 첫 조립 전에 모델 평가 스레드가 1이다(리셋이 기본값으로 되돌리므로 실제 값을 읽는다)."""
+    assert ds.get_parameter(name="threads_available") == 1
+
+
+def test_stage2_run_example_records_threads_one(tmp_path):
+    """B-16: tests/stage2/run_example.py가 조립 전에 정한 threads_available을 결과 JSON에 남긴다."""
+    script = Path(__file__).resolve().parent / "stage2" / "run_example.py"
+    stem = tmp_path / "side"
+    done = subprocess.run(
+        [sys.executable, str(script), "--example", "diode_1d", "--backend", "N", "--out", str(stem), "--stop-after", "po"],
+        env={**os.environ, "MKL_NUM_THREADS": "1", "PYTHONIOENCODING": "utf-8"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))["threads_available"] == 1

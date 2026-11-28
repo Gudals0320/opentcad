@@ -40,7 +40,7 @@ from _shared import shared_dir
 
 from opentcad import cli
 from opentcad.batch import run_batch
-from opentcad.engine import load_devsim, set_precision
+from opentcad.engine import configure_threads, load_devsim, set_precision
 from opentcad.run import run_structure
 from opentcad.structure import load_batch, load_structure
 
@@ -64,6 +64,7 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
 def ds():
     devsim = load_devsim()
     devsim.reset_devsim()
+    configure_threads(devsim, 1)
     yield devsim
     set_precision(devsim, False)
     devsim.reset_devsim()
