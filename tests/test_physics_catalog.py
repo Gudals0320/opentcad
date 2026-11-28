@@ -40,6 +40,7 @@ TABLE = [
     ),
     ("velocity_saturation.philips", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
     ("bandgap_narrowing.slotboom", ("continuity",), None, {1, 2}, "bandgap_narrowing.md"),
+    ("statistics.fermi_dirac", ("continuity",), None, {1, 2}, "fermi_dirac.md"),
 ]
 
 KLA_2D = [
@@ -97,6 +98,7 @@ def test_모델별_파라미터_이름_개수():
     assert len(parameters("mobility.philips_surface")) == 16
     assert len(parameters("velocity_saturation.philips")) == 2
     assert parameters("bandgap_narrowing.slotboom") == ("bgn_V0", "bgn_N0", "bgn_C")
+    assert parameters("statistics.fermi_dirac") == ("N_c", "N_v")
     assert "r5" in parameters("mobility.klaassen") and "vsat_e" in parameters("velocity_saturation.philips")
     assert parameters("poisson") == parameters("mobility.constant") == ()
     assert parameters("mobility.klaassen", "SiO2") == ()
@@ -223,8 +225,17 @@ def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(m
 
 
 def test_R8_R9_이름_표와_확장_모델():
-    assert models.EDGE_ONLY == frozenset({"bandgap_narrowing.slotboom"}) and models.BOLTZMANN_ONLY == frozenset()
-    assert models.EXTENDED == ("velocity_saturation.philips", "bandgap_narrowing.slotboom")
+    assert models.EDGE_ONLY == frozenset({"bandgap_narrowing.slotboom", "statistics.fermi_dirac"})
+    assert models.BOLTZMANN_ONLY == frozenset({"statistics.fermi_dirac"})
+    assert models.EXTENDED == ("velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac")
+
+
+def test_R8_실제_이름_FD는_요소_전류와_함께_거부되고_BGN_조합은_통과한다():
+    fd, bgn = models.FERMI_DIRAC, models.BANDGAP_NARROWING
+    assert check([*BASE_2D, fd, "continuity.electron_element"], 2) == [
+        ("4", f"'{fd}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    assert check([*BASE_2D, bgn, fd], 2) == [] and check([*BASE_2D[:2], "srh", "mobility.constant", fd], 1) == []
 
 
 def test_R8_실제_이름_BGN은_요소_전류와_함께_거부되고_1D_edge_전류와는_통과한다():

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from opentcad.physics.models import BANDGAP_NARROWING
+from opentcad.physics.models import BANDGAP_NARROWING, FERMI_DIRAC
 from opentcad.physics.params import CONSTANTS
 from opentcad.results import ResultsError, Run, load_run
 from opentcad.structure import load_structure
@@ -40,7 +40,7 @@ CARDS: dict[str, tuple[str, float, str]] = {
     "S1-7": ("짧은 다이오드 해석식", 0.05, "상대"),
     "S1-8": ("같은 노드 비교", 1e-6, "상대"),
 }
-CONTACT_POTENTIAL_MODELS = (BANDGAP_NARROWING, "statistics.fermi_dirac")  # S1-2의 고전 접촉식 전제를 깨는 모델(B-15a)
+CONTACT_POTENTIAL_MODELS = (BANDGAP_NARROWING, FERMI_DIRAC)  # S1-2의 고전 접촉식 전제를 깨는 모델(B-15a)
 I_MIN = 9.6e-9  # S1-5 I_min(-0.1 V 전류), 허용치 = 1e-3 * I_MIN
 S1_7_WINDOW = (0.45, 0.65)  # V
 WINDOW_TOL = 1e-9  # V

@@ -97,16 +97,24 @@ MODELS: dict[str, ModelSpec] = {
             f"{_P}.bandgap_narrowing:create_bandgap_narrowing",
             requires=("continuity",),
         ),
+        ModelSpec(
+            "statistics.fermi_dirac",
+            "Fermi–Dirac 통계(축퇴 보정, Joyce–Dixon 역함수)",
+            "fermi_dirac.md",
+            f"{_P}.fermi_dirac:create_fermi_dirac",
+            requires=("continuity",),
+        ),
     )
 }
 
 # 확장 모델(S4-4의 "모두 끔" = 이 이름이 하나도 켜지지 않음). 각 모델 할 일이 제 이름을 뒤에 더한다.
 BANDGAP_NARROWING = "bandgap_narrowing.slotboom"  # R10은 구조 검사(validate.py)가 본다
-EXTENDED: tuple[str, ...] = ("velocity_saturation.philips", BANDGAP_NARROWING)
+FERMI_DIRAC = "statistics.fermi_dirac"
+EXTENDED: tuple[str, ...] = ("velocity_saturation.philips", BANDGAP_NARROWING, FERMI_DIRAC)
 
 # 켜기 규칙의 이름 표. 각 모델 할 일이 제 이름을 더한다.
-EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING})  # R8: continuity.electron_element와 함께 쓸 수 없는 모델(edge 전류만 고친다)
-BOLTZMANN_ONLY: frozenset[str] = frozenset()  # R9: density_gradient.electron과 함께 쓸 수 없는 모델
+EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING, FERMI_DIRAC})  # R8: continuity.electron_element와 함께 쓸 수 없는 모델(edge 전류만 고친다)
+BOLTZMANN_ONLY: frozenset[str] = frozenset({FERMI_DIRAC})  # R9: density_gradient.electron과 함께 쓸 수 없는 모델
 
 ELEMENT_CURRENT = "continuity.electron_element"
 DENSITY_GRADIENT = "density_gradient.electron"

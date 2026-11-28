@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from _graded import graded_nodes
 from opentcad import cli
@@ -29,6 +30,7 @@ IDS = list(CARDS)
 NOT_APPLICABLE = ["S1-1", "S1-3", "S1-4", "S1-6", "S1-7", "S1-8"]  # 참조 솔버·해석식에 기대는 카드
 NO_SRH = ["poisson", "continuity", "mobility.constant"]
 BGN = "bandgap_narrowing.slotboom"
+FD = "statistics.fermi_dirac"
 N20_SMALL = Path(__file__).resolve().parent / "data" / "stage4b" / "n20-small.yaml"
 UNITS = {"length": "cm", "potential": "V", "concentration": "cm^-3",
          "edge_current_density": "A/cm^2", "terminal_current": "A/cm^2"}
@@ -380,19 +382,28 @@ def test_not_applicable_cards_are_null_with_reason_and_two_cards_are_judged(no_s
     assert doc["noise_floor"]["ref"] is None and doc["noise_floor"]["ref_fine"] is None
 
 
-def test_s1_2_밴드갭_축소를_켠_실행은_해당_없음과_까닭을_적고_S1_5는_판정한다(tmp_path):
+@pytest.mark.parametrize("model", [BGN, FD])
+def test_s1_2_접촉_전위를_바꾸는_모델을_켠_실행은_해당_없음과_까닭을_적고_S1_5는_판정한다(model, tmp_path):
     path = tmp_path / "run"
-    _make_primary(path, models=["poisson", "continuity", "srh", "mobility.constant", BGN])
+    _make_primary(path, models=["poisson", "continuity", "srh", "mobility.constant", model])
     result = {c.id: c for c in run_cards(path)}
     card = result["S1-2"]
     assert card.passed is None and card.value is None and (card.limit, card.unit) == CARDS["S1-2"][1:]
-    assert card.details == {"reason": f"{BGN}이 오믹 접촉 전위를 바꾼다(고전 접촉식 전제 밖)"}
+    assert card.details == {"reason": f"{model}이 오믹 접촉 전위를 바꾼다(고전 접촉식 전제 밖)"}
     assert result["S1-5"].passed is True
     assert [c.id for c in result.values() if c.passed is None] == ["S1-1", "S1-2", "S1-3", "S1-4", "S1-6", "S1-7", "S1-8"]
 
 
 def test_밴드갭_축소_작은_다이오드_sim_run은_종료_코드_0이다(tmp_path):
     assert cli.main(["run", str(N20_SMALL), "--out", str(tmp_path / "out"), "--threads", "1"]) == 0
+
+
+def test_Fermi_Dirac_작은_다이오드_sim_run은_종료_코드_0이다(tmp_path):
+    data = yaml.safe_load(N20_SMALL.read_text(encoding="utf-8"))
+    data["physics"]["models"] = ["poisson", "continuity", "srh", "mobility.constant", FD]
+    source = tmp_path / "n20-fd.yaml"
+    source.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    assert cli.main(["run", str(source), "--out", str(tmp_path / "out"), "--threads", "1"]) == 0
 
 
 def test_verify_import_does_not_load_devsim():

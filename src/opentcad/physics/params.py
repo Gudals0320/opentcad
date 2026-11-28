@@ -185,6 +185,18 @@ _BANDGAP_NARROWING = {
     ),
 }
 
+_SZE = "문헌: S.M. Sze, Physics of Semiconductor Devices 2판 (1981) 부록 G, Si 300 K"
+_FERMI_DIRAC = {
+    "N_c": ParamSpec(
+        "N_c", "concentration", 2.8e19, f"{_SZE}, N_c = 2.8e19", "전도대 유효 상태 밀도",
+        model="statistics.fermi_dirac",
+    ),
+    "N_v": ParamSpec(
+        "N_v", "concentration", 1.04e19, f"{_SZE}, N_v = 1.04e19", "가전자대 유효 상태 밀도",
+        model="statistics.fermi_dirac",
+    ),
+}
+
 # 재료별 파라미터 표.
 MATERIALS: dict[str, dict[str, ParamSpec]] = {
     "Si": {
@@ -220,6 +232,7 @@ MATERIALS: dict[str, dict[str, ParamSpec]] = {
         **_VELOCITY_SATURATION,
         **_PHILIPS_SURFACE,
         **_BANDGAP_NARROWING,
+        **_FERMI_DIRAC,
     },
     "SiO2": {
         "eps_r": ParamSpec(

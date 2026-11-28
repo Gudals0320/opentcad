@@ -129,6 +129,7 @@ def test_모델_카탈로그_이름():
         "mobility.philips_surface",
         "velocity_saturation.philips",
         "bandgap_narrowing.slotboom",
+        "statistics.fermi_dirac",
     ]
 
 
@@ -190,6 +191,16 @@ def test_BGN_파라미터_표는_문헌_값과_출처를_갖는다():
     assert len(r) == 8 + 3 and r["bgn_N0"].source == OVERRIDE
     assert devsim_parameters("Si", r, 300.0)["bgn_V0"] == 6.92e-3
     assert "bgn_V0" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
+
+
+def test_FD_파라미터_표는_문헌_값과_출처를_갖는다():
+    specs = _model_specs("statistics.fermi_dirac")
+    assert {n: (s.default, s.display_unit) for n, s in specs.items()} == {"N_c": (2.8e19, "cm^-3"), "N_v": (1.04e19, "cm^-3")}
+    assert all("S.M. Sze, Physics of Semiconductor Devices 2판 (1981) 부록 G" in s.source for s in specs.values())
+    r = resolve_material("Si", {"N_c": 3e19}, models=["statistics.fermi_dirac"])
+    assert len(r) == 8 + 2 and r["N_c"].source == OVERRIDE
+    assert devsim_parameters("Si", r, 300.0)["N_v"] == 1.04e19
+    assert "N_c" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
 
 
 def test_기존_8개는_model이_없고_1단계_표가_그대로다():
