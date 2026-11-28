@@ -10,7 +10,7 @@ devsim을 쓰지 않는다.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 import yaml
@@ -24,7 +24,6 @@ from opentcad.structure.validate import (
     _schema_issue,
     _UniqueKeyLoader,
     _yaml_issue,
-    load_structure,
     validate_structure,
 )
 
@@ -102,6 +101,22 @@ def _top_issues(data: Any) -> list[Issue]:
     return []
 
 
+def _read_child(child_path: Path) -> tuple[Structure, Any]:
+    """자식 구조 파일을 한 번만 읽어 검증한 구조와 중복 키 거부 로더로 읽은 표를 함께 돌려준다."""
+    source = str(child_path)
+    try:
+        text = child_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise StructureError(source, [Issue("(파일)", "파일을 찾을 수 없다")]) from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise StructureError(source, [Issue("(파일)", f"파일을 읽을 수 없다(UTF-8 텍스트여야 한다): {e}")]) from None
+    try:
+        raw = yaml.load(text, Loader=_UniqueKeyLoader)
+    except yaml.YAMLError as e:
+        raise StructureError(source, [_yaml_issue(e)]) from None
+    return validate_structure(raw, source), raw
+
+
 def load_batch(path: str | Path) -> BatchSpec:
     """목록 파일을 읽어 자식으로 나눈다. 거부하면 ``StructureError``(위치 ``children.<i>``는 목록의 i번째 구조 파일)."""
     source = str(path)
@@ -127,9 +142,11 @@ def load_batch(path: str | Path) -> BatchSpec:
         if not isinstance(entry, str):
             continue  # 형이 틀린 항목은 형식 검사가 이미 말했다
         loc, child_path = f"children.{i}", Path(path).parent / entry
+        if Path(entry).is_absolute() or PurePosixPath(entry).is_absolute():
+            issues.append(Issue(loc, "절대 경로는 쓸 수 없다(목록 파일 폴더 기준 상대 경로)"))
+            continue
         try:
-            structure = load_structure(child_path)
-            raw = yaml.load(child_path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
+            structure, raw = _read_child(child_path)
         except StructureError as e:
             issues.extend(Issue(loc, f"{child_path.name}: {issue.loc}: {issue.message}") for issue in e.issues)
             continue

@@ -39,6 +39,7 @@ from opentcad.pipeline import EXIT_CARD, EXIT_INTERNAL, EXIT_SWEEP, MESH_HALF
 from opentcad.report import build_batch_report
 from opentcad.results import BATCH_KIND, ResultsError, load_run, write_batch_extraction, write_batch_meta
 from opentcad.results.batch import LENGTH_RTOL, load_batch_meta
+from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, Structure, mosfet_geometry
 from opentcad.structure.batch import _RESERVED_LABELS
 from opentcad.structure.mesh import TOLERANCE
@@ -232,12 +233,12 @@ def mesh_targets(children: Sequence[BatchChild]) -> list[str]:
 
 
 def prepare_batch_dir(batch_dir: Path) -> None:
-    """배치 폴더를 준비한다. 이전 배치 결과(batch.json kind 일치)면 폴더째 지우고, 다른 내용이 있으면 FileExistsError다."""
+    """배치 폴더를 준비한다. 이전 배치 결과(batch.json kind 일치)면 폴더째 지우고, 다른 내용이 있으면 OutputDirExistsError(FileExistsError)다."""
     if batch_dir.exists() and any(batch_dir.iterdir()):
         try:
             load_batch_meta(batch_dir)
         except ResultsError:
-            raise FileExistsError(f"{batch_dir}에 이전 배치 결과가 아닌 파일이 있어 덮어쓰지 않는다") from None
+            raise OutputDirExistsError(f"{batch_dir}에 이전 배치 결과가 아닌 파일이 있어 덮어쓰지 않는다") from None
         shutil.rmtree(batch_dir)
     batch_dir.mkdir(parents=True, exist_ok=True)
 
@@ -374,7 +375,7 @@ def run_batch(
     ``default_threads(jobs)``다(E-1, B-16). 명시한 ``jobs``는 유지하고 메모리 예산을 넘으면 경고만 낸다.
     ``mesh_check``이면 L이 가장 짧은 MOSFET 자식마다 mesh-half를 먼저 돌린다. ``source_text``는 목록 파일 원문이고
     있으면 ``input.yaml``로 남긴다. 자식 실패는 다른 자식을 멈추지 않고 batch.json과 종료 코드에 남는다.
-    이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 FileExistsError다(폴더를 건드리기 전).
+    이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
     targets = mesh_targets(children) if mesh_check else []

@@ -88,12 +88,16 @@ def run_structure(
     return out_dir
 
 
+class OutputDirExistsError(FileExistsError):
+    """출력 폴더에 이전 결과가 아닌 내용이 있어 덮어쓰지 않는다. cli는 이것만 입력 오류(1)로 받는다(B-16)."""
+
+
 def prepare_out_dir(out_dir: Path) -> None:
-    """``out_dir``에 이전 실행 결과(run.json)가 있으면 지우고 새로 만든다. 다른 내용이 든 폴더는 거부한다."""
+    """``out_dir``에 이전 실행 결과(run.json)가 있으면 지우고 새로 만든다. 다른 내용이 든 폴더는 ``OutputDirExistsError``로 거부한다."""
     if out_dir.exists() and any(out_dir.iterdir()):
         marker = out_dir / "run.json"
         if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")).get("kind") != KIND:
-            raise FileExistsError(f"{out_dir}에 이전 실행 결과가 아닌 파일이 있어 덮어쓰지 않는다")
+            raise OutputDirExistsError(f"{out_dir}에 이전 실행 결과가 아닌 파일이 있어 덮어쓰지 않는다")
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 

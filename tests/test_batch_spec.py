@@ -142,6 +142,32 @@ def test_rejects_structure_without_solve(tmp_path):
     _assert_issue(_reject(path), "children.0", "solve가 없는 구조는 배치 자식이 될 수 없다")
 
 
+def test_rejects_absolute_child_path(tmp_path):
+    # 절대 경로 항목은 목록 파일 폴더 밖을 가리키므로 거부한다. 파일이 실제로 있어도 같다.
+    child = tmp_path / "mosfet2d-L2p00.yaml"
+    shutil.copy(SHORT / "mosfet2d-L2p00.yaml", child)
+    path = _write(tmp_path, f"batch_version: 1\nname: x\nchildren:\n  - {child.as_posix()}\n", children=())
+    assert _reject(path) == [("children.0", "절대 경로는 쓸 수 없다(목록 파일 폴더 기준 상대 경로)")]
+
+
+def test_child_file_is_read_once(tmp_path, monkeypatch):
+    # 두 번째 읽기에서 다른 내용(solve 없음)을 주면 두 번 읽던 코드는 KeyError였다. 한 번만 읽으면 정상이다.
+    path = _write(tmp_path, GOOD_CHILDREN.join(["batch_version: 1\nname: x\n", ""]))
+    child = (tmp_path / "mosfet2d-L2p00.yaml").resolve()
+    original, reads = Path.read_text, []
+
+    def read_text(self, *args, **kwargs):
+        text = original(self, *args, **kwargs)
+        if self.resolve() != child:
+            return text
+        reads.append(text)
+        return text if len(reads) == 1 else "name: swapped\n"
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    spec = load_batch(path)
+    assert len(reads) == 1 and [c.label for c in spec.children] == ["mosfet-2d-L2p00.idvg", "mosfet-2d-L2p00.idvg-sat"]
+
+
 def test_rejection_keeps_every_child_problem(tmp_path):
     # 한 자식의 문제와 다른 자식 파일 없음이 한 번에 나온다.
     path = _write(tmp_path, "batch_version: 1\nname: x\nchildren:\n  - nothere.yaml\n  - nope.yaml\n")
