@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from opentcad import cli
+from opentcad import cli, pipeline
 from opentcad.engine import EngineError
 from opentcad.results import load_run
 from opentcad.verify import Card
@@ -136,6 +136,22 @@ def test_check_1d_single_sweep_extremes_match_base_behavior(tmp_path, capsys, to
     assert out.err == "" and f"forward: 전극 anode, {summary}" in out.out
 
 
+def test_check_1d_ten_million_points_summary_allocates_no_grid(tmp_path, capsys):
+    """점 수 1천만 요약은 점 수만 세고 목록을 만들지 않는다(tracemalloc 최대 20 MB 아래)."""
+    import tracemalloc
+
+    path = write_variant(tmp_path, "to: 0.8 V, step: 0.05 V", "to: 1.0000001 V, step: 0.0000001 V")
+    tracemalloc.start()
+    try:
+        code = cli.main(["check", str(path)])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert code == 0
+    assert "10000002점" in capsys.readouterr().out
+    assert peak < 20 * 2**20, peak
+
+
 # 1D에서 거부하는 2D 문법(고정 바이어스·구간 스윙·oxide 전극): 실행 전에 종료 1로 막는다.
 @pytest.mark.parametrize(
     ("old", "new", "line"),
@@ -202,7 +218,7 @@ def test_no_arguments_is_usage_error(tmp_path):
 
 def test_run_sweep_failure_exits_3_and_still_reports(tmp_path):
     path = write_variant(tmp_path, "solve:\n", "solver: {max_iterations: 1, min_step: 0.05 V}\n\nsolve:\n")
-    result = sim(["run", str(path)], tmp_path)  # 기본 --out은 현재 작업 폴더의 runs
+    result = sim(["run", str(path), "--threads", "1"], tmp_path)  # 기본 --out은 현재 작업 폴더의 runs
     assert result.returncode == 3, result.stderr
     run_dir = tmp_path / "runs" / "pn-diode-1d"
     meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
@@ -290,7 +306,19 @@ def card(spec: bool | None | tuple[bool, str]) -> Card:
     ],
 )
 def test_exit_code_table(status, passed, expected):
-    assert cli.exit_code(status, [card(p) for p in passed]) == expected
+    assert pipeline.exit_code(status, [card(p) for p in passed], mesh_half_failed=False) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "passed", "expected"),
+    [
+        ("ok", [True, True], 4),  # 기준 ok + 반분 실패는 카드와 상관없이 4(E-14)
+        ("ok", [None], 4),  # 카드가 해당 없음이어도 반분 실패가 숨지 않는다
+        ("failed", [True, True], 3),  # 기준 실패가 앞선다
+    ],
+)
+def test_exit_code_table_with_mesh_half_failed(status, passed, expected):
+    assert pipeline.exit_code(status, [card(p) for p in passed], mesh_half_failed=True) == expected
 
 
 def test_card_line_shows_failed_warning_card_as_warning():
@@ -350,7 +378,7 @@ def test_run_mesh_check_on_diode_is_usage_error(tmp_path):
 
 def test_run_mesh_check_runs_bisected_child_and_judges_s3_5(tmp_path):
     """tiny 구조: 반분 하위 프로세스가 같은 구조를 이분 메쉬로 풀어 children에 오르고, S3-5는 까닭을 달고 판정한다."""
-    code = cli.main(["run", str(TINY), "--out", str(tmp_path), "--mesh-check"])
+    code = cli.main(["run", str(TINY), "--out", str(tmp_path), "--mesh-check", "--threads", "1"])
     run_dir = tmp_path / "mosfet-2d-tiny"
     assert code == 4  # tiny는 V_th 교차가 없어 추출이 오류이므로 S3-5가 판정 못 함(passed False)
     primary, half = load_run(run_dir), load_run(run_dir / "mesh-half")
@@ -376,7 +404,7 @@ def test_run_non_uniform_substrate_tiny_writes_verify_json_with_p2_reasons(tmp_p
     variant = tmp_path / "non_uniform.yaml"
     variant.write_text(text.replace(old, old.replace("[0 um, 3 um]", "[0.5 um, 3 um]"), 1), encoding="utf-8")
     assert cli.main(["check", str(variant)]) == 0
-    assert cli.main(["run", str(variant), "--out", str(tmp_path / "out")]) == 0
+    assert cli.main(["run", str(variant), "--out", str(tmp_path / "out"), "--threads", "1"]) == 0
     doc = json.loads((tmp_path / "out" / "mosfet-2d-tiny" / "verify.json").read_text(encoding="utf-8"))
     cards = {c["id"]: c for c in doc["cards"]}
     for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):
@@ -386,7 +414,7 @@ def test_run_non_uniform_substrate_tiny_writes_verify_json_with_p2_reasons(tmp_p
 
 def test_verify_and_report_runs_mosfet_chain_on_smoke_copy(tmp_path, stage3_smoke_run):
     run_dir = _smoke_copy(stage3_smoke_run, tmp_path / "run")
-    meta, cards, report = cli._verify_and_report(run_dir)
+    meta, cards, report = pipeline.verify_and_report(run_dir)
     assert [c.id for c in cards] == [f"S3-{i}" for i in range(1, 8)]
     assert meta["device"]["kind"] == "mosfet" and meta["children"] == []
     assert (run_dir / "extract.json").is_file() and (run_dir / "verify.json").is_file()
@@ -399,7 +427,7 @@ def test_verify_and_report_runs_mosfet_chain_on_smoke_copy(tmp_path, stage3_smok
 def test_collect_mesh_half_registers_child_on_clean_exit(tmp_path, stage3_smoke_run):
     run_dir = _smoke_copy(stage3_smoke_run, tmp_path / "run")
     _smoke_copy(stage3_smoke_run, run_dir / "mesh-half")
-    assert cli._collect_mesh_half(run_dir, 0) is None
+    assert pipeline.collect_mesh_half(run_dir, 0) is None
     children = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["children"]
     assert children == [{"label": "mesh-half", "path": "mesh-half", "role": "mesh-half"}]
 
@@ -407,14 +435,14 @@ def test_collect_mesh_half_registers_child_on_clean_exit(tmp_path, stage3_smoke_
 def test_collect_mesh_half_with_error_file_does_not_register(tmp_path, stage3_smoke_run, capsys):
     run_dir = _smoke_copy(stage3_smoke_run, tmp_path / "run")
     (run_dir / "mesh-half.error.txt").write_text("RuntimeError: 수렴하지 않았다\n", encoding="utf-8")
-    assert cli._collect_mesh_half(run_dir, 1) == "RuntimeError: 수렴하지 않았다"
+    assert pipeline.collect_mesh_half(run_dir, 1) == "RuntimeError: 수렴하지 않았다"
     assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["children"] == []
     assert "수렴하지 않았다" in capsys.readouterr().err
 
 
 def test_collect_mesh_half_killed_child_without_file_records_exit_code(tmp_path, stage3_smoke_run):
     run_dir = _smoke_copy(stage3_smoke_run, tmp_path / "run")
-    assert cli._collect_mesh_half(run_dir, -9) == "exit code -9"
+    assert pipeline.collect_mesh_half(run_dir, -9) == "exit code -9"
     assert (run_dir / "mesh-half.error.txt").read_text(encoding="utf-8").strip() == "exit code -9"
     assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["children"] == []
 
@@ -424,7 +452,7 @@ def test_mesh_half_child_records_swept_failure_that_returns_normally(tmp_path, s
     run_dir = _smoke_copy(stage3_smoke_run, tmp_path / "run")
     seen = {}
 
-    def failed_run(structure, out, *, source_text, mesh, role):
+    def failed_run(structure, out, *, source_text, mesh, role, **kwargs):
         seen.update(mesh=mesh, role=role, out=out)
         shutil.copytree(stage3_smoke_run, out)
 
@@ -435,16 +463,19 @@ def test_mesh_half_child_records_swept_failure_that_returns_normally(tmp_path, s
         _edit_run_json(out, edit)
         return out
 
-    monkeypatch.setattr(cli, "run_structure", failed_run)
+    monkeypatch.setattr(pipeline, "run_structure", failed_run)
     with pytest.raises(SystemExit) as exc:
-        cli._mesh_half_child(str(TINY), str(run_dir))
+        pipeline.child_main(
+            TINY.read_text(encoding="utf-8"), run_dir / "mesh-half", mesh="bisect", role="mesh-half", threads=1, jobs=2,
+            error_file=run_dir / "mesh-half.error.txt",
+        )
     assert exc.value.code == 1
     assert seen == {"mesh": "bisect", "role": "mesh-half", "out": run_dir / "mesh-half"}
     error = (run_dir / "mesh-half.error.txt").read_text(encoding="utf-8").strip()
     assert error == "run status failed: idvg: 수렴 실패: dt 바닥"
-    assert cli._collect_mesh_half(run_dir, 1) == error
+    assert pipeline.collect_mesh_half(run_dir, 1) == error
     assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["children"] == []
-    _, cards, _ = cli._verify_and_report(run_dir)
+    _, cards, _ = pipeline.verify_and_report(run_dir)
     s3_5 = next(c for c in cards if c.id == "S3-5")
     assert s3_5.passed is False and "수렴 실패: dt 바닥" in s3_5.details["reason"]
 
@@ -453,9 +484,12 @@ def test_mesh_half_child_exception_writes_one_line_error_file(tmp_path, monkeypa
     def broken(structure, out, **kwargs):
         raise RuntimeError("수렴하지 않았다\n두 번째 줄")
 
-    monkeypatch.setattr(cli, "run_structure", broken)
+    monkeypatch.setattr(pipeline, "run_structure", broken)
     with pytest.raises(SystemExit) as exc:
-        cli._mesh_half_child(str(TINY), str(tmp_path))
+        pipeline.child_main(
+            TINY.read_text(encoding="utf-8"), tmp_path / "mesh-half", mesh="bisect", role="mesh-half", threads=1, jobs=2,
+            error_file=tmp_path / "mesh-half.error.txt",
+        )
     assert exc.value.code == 1
     assert (tmp_path / "mesh-half.error.txt").read_text(encoding="utf-8") == "RuntimeError: 수렴하지 않았다 두 번째 줄\n"
 
@@ -466,10 +500,123 @@ def test_primary_failure_terminates_mesh_half_child_and_exits_5(tmp_path, monkey
     def broken(structure, out, **kwargs):
         raise RuntimeError("기준 실행 폭발")
 
-    monkeypatch.setattr(cli, "run_structure", broken)
+    monkeypatch.setattr(pipeline, "run_structure", broken)
     start = time.monotonic()
     assert cli.main(["run", str(TINY), "--out", str(tmp_path), "--mesh-check"]) == 5
     assert time.monotonic() - start < 60
     assert multiprocessing.active_children() == []
     error = tmp_path / "mosfet-2d-tiny" / "mesh-half.error.txt"
     assert error.read_text(encoding="utf-8").strip() == "기준 실행 실패로 중단"
+
+
+# (l) --threads와 병렬 기록(E-1·E-9), 단채널 반분 실패(E-14) --------------------------------------------
+
+
+def test_run_threads_out_of_range_is_usage_error(tmp_path):
+    for value in ("0", "65", "x"):
+        result = sim(["run", str(EXAMPLE), "--threads", value, "--out", str(tmp_path / "out")], tmp_path)
+        assert result.returncode == 2, (value, result.stderr)
+        assert "--threads는 1–64 정수다" in result.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_run_threads_is_recorded_in_run_json_parallel(tmp_path):
+    assert cli.main(["run", str(TINY), "--out", str(tmp_path), "--threads", "2"]) == 4  # tiny는 V_th 교차가 없어 S3-1·2가 판정 못 함
+    parallel = load_run(tmp_path / "mosfet-2d-tiny").meta["parallel"]
+    assert parallel["threads"] == 2 and parallel["jobs"] == 1
+    assert parallel["mkl_num_threads"] in (1, None)  # MKL이 없는 플랫폼이면 None
+
+
+def test_run_mesh_check_runs_both_processes_with_jobs_2(tmp_path):
+    cli.main(["run", str(TINY), "--out", str(tmp_path), "--mesh-check", "--threads", "1"])
+    run_dir = tmp_path / "mosfet-2d-tiny"
+    for path in (run_dir, run_dir / "mesh-half"):
+        parallel = load_run(path).meta["parallel"]
+        assert parallel["threads"] == 1 and parallel["jobs"] == 2, path
+
+
+class _FinishedChild:
+    """``pipeline._start_child`` 대역이 돌려주는, 이미 끝난 하위 프로세스."""
+
+    def __init__(self, exitcode: int) -> None:
+        self.exitcode = exitcode
+
+    def is_alive(self) -> bool:
+        return False
+
+    def join(self) -> None:
+        pass
+
+    def terminate(self) -> None:
+        pass
+
+
+def _short_channel_text() -> str:
+    """tiny를 L = 0.5 um로 줄인 원문: n+ 상자 [0, 0.5)·[1, 1.5], 게이트 [0.4, 1.1], drain 전극 [1.1, 1.5], Si·body [0, 1.5]."""
+    text = TINY.read_text(encoding="utf-8")
+    edits = [
+        ("    - {at: 1.5 um, spacing: 250 nm}\n    - {at: 2.5 um, spacing: 50 nm}\n    - {at: 2.6 um, spacing: 50 nm}\n    - {at: 3 um,   spacing: 100 nm}\n",
+         "    - {at: 1 um,   spacing: 50 nm}\n    - {at: 1.1 um, spacing: 50 nm}\n    - {at: 1.5 um, spacing: 100 nm}\n"),
+        ("name: mosfet-2d-tiny", "name: mosfet-2d-short"),
+        ("x: [0 um, 3 um],     y: [0 um, 1 um]}\n  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um]",
+         "x: [0 um, 1.5 um],   y: [0 um, 1 um]}\n  - {name: ox, material: SiO2, x: [0.4 um, 1.1 um]"),
+        ("conc: 1e17, x: [0 um, 3 um],", "conc: 1e17, x: [0 um, 1.5 um],"),
+        ("conc: 1e20, x: [2.5 um, 3 um]", "conc: 1e20, x: [1 um, 1.5 um]"),
+        ("type: oxide, x: [0.4 um, 2.6 um]", "type: oxide, x: [0.4 um, 1.1 um]"),
+        ("x: [2.6 um, 3 um],   y: 0 um", "x: [1.1 um, 1.5 um], y: 0 um"),
+        ("name: body,   type: ohmic, x: [0 um, 3 um],", "name: body,   type: ohmic, x: [0 um, 1.5 um],"),
+    ]
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+def _fail_half(monkeypatch, started: dict) -> None:
+    """``pipeline._start_child`` 대역: 반분만 실패시킨다(오류 파일을 쓰고 exit code 1로 끝난 하위 프로세스)."""
+
+    def failing_half(source_text, out_dir, *, threads, jobs):
+        started.update(threads=threads, jobs=jobs, half_dir=(out_dir / "mesh-half").is_dir())
+        (out_dir / "mesh-half.error.txt").write_text("RuntimeError: 반분 수렴 실패\n", encoding="utf-8")
+        return _FinishedChild(1)
+
+    monkeypatch.setattr(pipeline, "_start_child", failing_half)
+
+
+def _write_short_channel(tmp_path: Path) -> Path:
+    structure = tmp_path / "short.yaml"
+    structure.write_text(_short_channel_text(), encoding="utf-8")
+    assert cli.main(["check", str(structure)]) == 0
+    return structure
+
+
+def test_run_mesh_check_short_channel_half_failure_exits_4_with_reason(tmp_path, monkeypatch, capsys):
+    """단채널(L < 0.64 um)이어도 반분이 실패하면 종료 4이고 까닭이 stderr에 나온다(E-14). 반분 폴더는 시작 전에 만들어져 있다."""
+    structure = _write_short_channel(tmp_path)
+    capsys.readouterr()
+    started: dict = {}
+    _fail_half(monkeypatch, started)
+    assert cli.main(["run", str(structure), "--out", str(tmp_path / "out"), "--mesh-check", "--threads", "1"]) == 4
+    assert "mesh-half 실행 실패: RuntimeError: 반분 수렴 실패" in capsys.readouterr().err
+    assert started == {"threads": 1, "jobs": 2, "half_dir": True}
+    run_dir = tmp_path / "out" / "mosfet-2d-short"
+    assert load_run(run_dir).meta["children"] == [] and (run_dir / "report.html").is_file()
+    # 종료 4는 pipeline.exit_code(mesh_half_failed)가 내고, S3-5 카드는 단채널이라 반분 실패와 무관하게 해당 없음(P1)이다.
+    cards = {c["id"]: c for c in json.loads((run_dir / "verify.json").read_text(encoding="utf-8"))["cards"]}
+    assert cards["S3-5"]["passed"] is None and cards["S3-5"]["value"] is None
+    assert "해당 없음(단채널: 메쉬 수렴은 S4-3이 판정)" in cards["S3-5"]["details"]["reason"]
+    assert "판정 못 함" not in cards["S3-5"]["details"]["reason"]
+
+
+def test_run_mesh_check_half_failure_exits_4_even_when_every_card_passes(tmp_path, monkeypatch):
+    """카드가 모두 통과·해당 없음이어도 반분 실패가 종료 코드 4를 낸다(카드가 아니라 반분 실패 자체가 근거다)."""
+    structure = _write_short_channel(tmp_path)
+    _fail_half(monkeypatch, {})
+    real = pipeline.verify_and_report
+
+    def all_cards_pass(out_dir):
+        meta, _, report = real(out_dir)
+        return meta, [card(True), card(None)], report
+
+    monkeypatch.setattr(pipeline, "verify_and_report", all_cards_pass)
+    assert cli.main(["run", str(structure), "--out", str(tmp_path / "out"), "--mesh-check", "--threads", "1"]) == 4

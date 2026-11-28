@@ -54,6 +54,16 @@ def grid(start: float, segments: Sequence[tuple[float, float]]) -> list[float]:
     return points
 
 
+def point_count(start: float, segments: Sequence[tuple[float, float]]) -> int:
+    """``grid``와 같은 수. 목록을 만들지 않는다(구간마다 ``targets``와 같은 식으로 세고 이어 붙이는 앞 구간의 끝점을 뺀다)."""
+    total = 0
+    current = start
+    for to, step in segments:
+        total += round(abs(to - current) / step) + 1
+        current = to
+    return total - (len(segments) - 1)
+
+
 def ramp(
     solve_at: Callable[[float], SolveOutcome],
     start_bias: float,

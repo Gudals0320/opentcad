@@ -37,6 +37,8 @@ KIND = "opentcad.extraction"
 
 # 고정 바이어스를 같은 값으로 보는 허용치 [V] (D-15)
 BIAS_TOLERANCE = 1e-9
+# k* 동률 창 [V]: 거리가 최솟값보다 이만큼 이내로 더 큰 점도 같은 거리로 본다
+TIE_TOLERANCE = BIAS_TOLERANCE
 # 선형 영역 드레인 전압 [V] (testing 3단계·§0.8)
 LINEAR_DRAIN_VOLTAGE = 0.05
 # SS 구간과 V_th 이후 이동도 측정 위치
@@ -124,8 +126,13 @@ def subthreshold_swing(
 
 
 def nearest_index(vg, target: float) -> int:
-    """|V_g − target|이 가장 작은 점 번호(같으면 작은 번호)."""
-    return int(np.argmin(np.abs(np.asarray(vg, dtype=float) - target)))
+    """거리 d = |V_g − target|의 최솟값 m에 대해 d ≤ m + TIE_TOLERANCE(1e-9 V)인 첫(가장 작은) 번호.
+
+    격자 값의 반올림 잡음(~1e-16 V)이 거의 같은 거리의 두 점 중 어느 쪽을 고를지 뒤집어, 실행 중의 k*와 추출 단계의 k*가
+    다른 점이 되는 일을 막는다.
+    """
+    d = np.abs(np.asarray(vg, dtype=float) - target)
+    return int(np.flatnonzero(d <= d.min() + TIE_TOLERANCE)[0])
 
 
 def _central_gm(v: np.ndarray, i: np.ndarray, k: int) -> float:
@@ -374,5 +381,13 @@ def load_extraction(run_dir: str | Path) -> dict:
     """run_dir/extract.json을 읽는다. 파일이 없으면 결과 파일에서 `extract_run`으로 만든다(쓰지는 않는다)."""
     path = Path(run_dir) / "extract.json"
     if path.is_file():
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ExtractionError(f"{path}: extract.json을 읽을 수 없다(형식이 틀렸다: {exc})") from exc
+        if not isinstance(doc, dict):
+            raise ExtractionError(f"{path}: extract.json을 읽을 수 없다(형식이 틀렸다: 최상위가 객체가 아니다)")
+        if doc.get("kind") != KIND:
+            raise ExtractionError(f"{path}: extract.json을 읽을 수 없다(형식이 틀렸다: kind가 {KIND}가 아니다)")
+        return doc
     return extract_run(load_run(run_dir))

@@ -216,12 +216,10 @@ def _off_grid_issue(start: float, stop: float, step: float, loc: str, what: str)
     return None
 
 
-def _grid_issue(start: float, stop: float, step: float, loc: str, what: str, before: float = 0.0) -> Issue | None:
-    """격자 검사: 점 수가 정수가 아니거나 유한하지 않으면 격자 오류, 상한을 넘으면 개수 오류, 격자 점이 겹치면 간격 오류.
+def _count_issue(start: float, stop: float, step: float, loc: str, what: str, before: float = 0.0) -> Issue | None:
+    """점 수 검사(격자를 만들지 않는다): 정수가 아니거나 유한하지 않으면 격자 오류, 상한을 넘으면 개수 오류.
 
     ``before``는 같은 스윕의 앞 구간들의 점 수 합이다(합이 상한을 넘는지 본다).
-    마지막 검사는 점 수 상한을 통과한 뒤에만 실제 격자(``run.sweep.targets``, 앞 구간의 끝 ``start``는 정확한 값)를 만들어
-    이웃 점이 스윕 방향으로 엄격히 단조가 아닌(12자리 반올림이나 부동소수점 때문에 같아지는) 곳을 정확한 부동소수점 비교로 찾는다.
     """
     issue = _off_grid_issue(start, stop, step, loc, what)
     if issue is not None:
@@ -229,6 +227,15 @@ def _grid_issue(start: float, stop: float, step: float, loc: str, what: str, bef
     points = abs(stop - start) / step
     if before + points > _MAX_SWEEP_POINTS:
         return Issue(loc, f"스윕 점이 너무 많다({before + points:.12g}개, 상한 {_MAX_SWEEP_POINTS})")
+    return None
+
+
+def _monotonic_issue(start: float, stop: float, step: float, loc: str) -> Issue | None:
+    """격자 점이 겹치면 간격 오류. 점 수 검사(``_count_issue``)를 통과한 구간에만 부른다.
+
+    실제 격자(``run.sweep.targets``, 앞 구간의 끝 ``start``는 정확한 값)를 만들어
+    이웃 점이 스윕 방향으로 엄격히 단조가 아닌(12자리 반올림이나 부동소수점 때문에 같아지는) 곳을 정확한 부동소수점 비교로 찾는다.
+    """
     from opentcad.run.sweep import targets  # 지연 import: opentcad.run이 structure를 import한다(순환 방지)
 
     grid = [start, *targets(start, stop, step)[1:]]
@@ -573,8 +580,11 @@ def _consistency(raw: dict) -> list[Issue]:
             issues.append(Issue(f"solve.{i}.sweep.to", "from과 to가 같다(스윕할 구간이 없다)"))
         elif None not in (start, stop, step) and step > 0:
             # 1D 단일 스윕은 기준 동작(정수 등분만)을 지킨다. 점 수 상한과 격자 단조 검사는 2D 단일 스윕과 segments만 받는다.
-            check = _off_grid_issue if raw.get("dimension") == 1 else _grid_issue
-            issue = check(start, stop, step, f"solve.{i}.sweep.step", "to − from")
+            loc = f"solve.{i}.sweep.step"
+            if raw.get("dimension") == 1:
+                issue = _off_grid_issue(start, stop, step, loc, "to − from")
+            else:
+                issue = _count_issue(start, stop, step, loc, "to − from") or _monotonic_issue(start, stop, step, loc)
             if issue is not None:
                 issues.append(issue)
     return issues
@@ -698,7 +708,11 @@ def _solve_issues(raw: dict, dimension: object) -> list[Issue]:
 
 def _segment_issues(index: int, start: float | None, segments: list) -> list[Issue]:
     """구간 스윕: to가 같은 방향으로 엄격히 늘거나 줄고, 구간마다 (to − 시작)/step이 정수다."""
-    issues: list[Issue] = []
+    issues: list[Issue | None] = []
+    # 점 수 검사는 모든 구간에 먼저 하고, 격자를 만드는 단조 검사는 상한을 한 번도 넘지 않았을 때만 한다.
+    # 단조 검사의 이슈는 구간 순서를 지키도록 자리(None)를 잡아 둔다.
+    pending: list[tuple[int, float, float, float, str]] = []
+    over_limit = False
     previous, direction, total = start, None, 0.0
     for j, segment in enumerate(segments):
         if not isinstance(segment, dict) or previous is None:
@@ -716,13 +730,19 @@ def _segment_issues(index: int, start: float | None, segments: list) -> list[Iss
             issues.append(Issue(f"{base}.to", f"to는 같은 방향으로 엄격히 늘거나 줄어야 한다: 앞 구간 끝 {previous:g} V -> {to:g} V"))
         if step is not None and step > 0:
             points = abs(to - previous) / step
-            issue = _grid_issue(previous, to, step, f"{base}.step", "to − 시작", total)
+            issue = _count_issue(previous, to, step, f"{base}.step", "to − 시작", total)
             if issue is None:
                 total += points
+                pending.append((len(issues), previous, to, step, f"{base}.step"))
+                issues.append(None)
             else:
+                over_limit = over_limit or "너무 많다" in issue.message
                 issues.append(issue)
         previous = to
-    return issues
+    if not over_limit:
+        for slot, begin, end, step, loc in pending:
+            issues[slot] = _monotonic_issue(begin, end, step, loc)
+    return [i for i in issues if i is not None]
 
 
 def _material_class(material: object) -> str | None:

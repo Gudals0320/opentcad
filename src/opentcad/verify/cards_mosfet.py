@@ -309,9 +309,15 @@ def _number(doc: dict, sweep: str, key: str) -> float:
         value = item["value"]
     except (TypeError, KeyError) as exc:
         raise ExtractionError(f"{sweep}.{key} extract.json 형식이 틀렸다({type(exc).__name__}: {exc})") from None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ExtractionError(f"{sweep}.{key} 숫자가 아님: {value!r}")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # JSON 정수가 float 범위를 넘는다
+        raise ExtractionError(f"{sweep}.{key}가 유한한 수가 아니다(float 범위를 넘는 크기)") from None
+    if not math.isfinite(number):
+        raise ExtractionError(f"{sweep}.{key} 숫자가 아님: {value!r}")
+    return number
 
 
 @_card("S3-5")
@@ -327,8 +333,8 @@ def card_s3_5(d: Run, extraction: dict):
     if failure is not None:
         return False, None, {"reason": f"판정 못 함(하위 실행 실패: {failure})"}
     name = linear_gate_sweep(d.meta)
-    half = load_extraction(child.path)
     try:
+        half = load_extraction(child.path)
         base = {key: _number(extraction, name, key) for key in ("ss", "mu_ext", "vth")}
         other = {key: _number(half, name, key) for key in ("ss", "mu_ext", "vth")}
     except ExtractionError as exc:
@@ -385,12 +391,24 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
             return not_applicable(CARDS_S3, card_id, "해석식 전제를 어겼다: " + "; ".join(broken))
         return judge()
 
+    def s3_5() -> Card:
+        # 반분(mesh-half) 등록·오류 여부와 상관없이, 선형 게이트 스윕이 없거나(P5) 단채널이면(P1) 메쉬 수렴은 S3-5가 아니라 S4-3이 판정한다(E-12).
+        # premises()의 모음은 P2 위반 때 P1에 P2 까닭을 넣으므로 쓰지 않고, L_min을 실제로 계산해 확인한 P1만 본다.
+        # 그 밖(장채널 선형 자식)만 card_s3_5가 반분 유무로 가린다. 종료 코드 4는 pipeline.exit_code가 따로 낸다.
+        p5 = _p5(d)
+        if p5 is not None:
+            return not_applicable(CARDS_S3, "S3-5", f"해당 없음({p5})")
+        p1 = _p1(d) if _p2(d) is None else None
+        if p1 is not None and p1.startswith("장채널이 아니다"):
+            return not_applicable(CARDS_S3, "S3-5", f"해당 없음(단채널: 메쉬 수렴은 S4-3이 판정): {p1}")
+        return card_s3_5(d, extraction)
+
     return [
         gated("S3-1", PREMISE_IDS, lambda: card_s3_1(d, extraction)),
         gated("S3-2", PREMISE_IDS, lambda: card_s3_2(d, extraction)),
         card_s3_3(d),
         card_s3_4(d, extraction),
-        card_s3_5(d, extraction),
+        s3_5(),
         gated("S3-6", PREMISE_IDS, lambda: card_s3_6(d, extraction)),
         gated("S3-7", PREMISE_IDS[:4], card_s3_7),
     ]

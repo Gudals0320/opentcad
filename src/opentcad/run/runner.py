@@ -1,6 +1,6 @@
 """DEVSIM 실행 루프: 열평형, 스윕마다 열평형에서 시작하는 바이어스 램프, 점별 기록.
 
-순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` ->
+순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 모델 평가 스레드 수 설정과 MKL 스레드 1 고정(``configure_threads``, E-2) -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` ->
 ``assemble.drift_diffusion``, 켠 모델은 구조 파일의 ``physics.models``) -> 열평형 해 보관
 -> 구조 파일의 solve 항목마다 (모든 전극 0 V로 열평형 해를 되돌려 0 V에서 한 번 풀어 점 0으로 저장 ->
 고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
@@ -20,7 +20,14 @@ import types
 from importlib import metadata
 from pathlib import Path
 
-from opentcad.engine import EXTENDED_PARAMETERS, engine_info, load_devsim, set_precision
+from opentcad.engine import (
+    EXTENDED_PARAMETERS,
+    configure_threads,
+    default_threads,
+    engine_info,
+    load_devsim,
+    set_precision,
+)
 from opentcad.physics import assemble
 from opentcad.physics.contacts import set_bias
 from opentcad.physics.params import CONSTANTS
@@ -48,10 +55,14 @@ def run_structure(
     mesh: str = "base",
     role: str = "primary",
     prepare: bool = True,
+    threads: int | None = None,
+    jobs: int = 1,
 ) -> Path:
     """구조를 풀어 ``out_dir``에 공통 형식 결과를 쓰고 그 경로를 돌려준다.
 
     ``prepare``가 참이면 ``prepare_out_dir``로 폴더를 준비한다(거짓이면 호출자가 이미 준비했다).
+    ``threads``는 DEVSIM 모델 평가 스레드 수(None이면 ``default_threads(jobs)``), ``jobs``는 이 실행이 속한 동시 실행 수로
+    run.json ``parallel``에 남긴다(E-1·E-3). 스레드 수는 결과 바이트를 바꾸지 않는다(E-4).
     ``mesh``가 ``bisect``이면 2D 축 노드를 이분한 반분 메쉬로 푼다(D-22), ``role``은 run.json role이다.
     스윕이 실패해도 예외 없이 run.json status failed로 돌아온다. 예외가 나면 run.json에 failed와 까닭을
     남기고 다시 던진다.
@@ -59,14 +70,18 @@ def run_structure(
     out_dir = Path(out_dir)
     if prepare:
         prepare_out_dir(out_dir)
+    if threads is None:
+        threads = default_threads(jobs)
     ds = load_devsim()
     with (out_dir / "engine.log").open("w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
         try:
             ds.reset_devsim()
             set_precision(ds, True)
-            _Run(ds, structure, out_dir, source_text, mesh=mesh, role=role).execute()
+            parallel = {**configure_threads(ds, threads), "jobs": jobs}
+            _Run(ds, structure, out_dir, source_text, mesh=mesh, role=role, parallel=parallel).execute()
         finally:
             set_precision(ds, False)
+            ds.set_parameter(name="threads_available", value=1)
             ds.reset_devsim()
     return out_dir
 
@@ -108,9 +123,18 @@ class _Run:
     """한 번의 실행. DEVSIM 호출은 모두 ``execute`` 안(``engine.log`` 리다이렉트 아래)에서 일어난다."""
 
     def __init__(
-        self, ds: types.ModuleType, structure: Structure, out_dir: Path, source_text: str, *, mesh: str, role: str
+        self,
+        ds: types.ModuleType,
+        structure: Structure,
+        out_dir: Path,
+        source_text: str,
+        *,
+        mesh: str,
+        role: str,
+        parallel: dict,
     ) -> None:
         self.ds = ds
+        self.parallel = parallel
         self.structure = structure
         self.out_dir = out_dir
         self.source_text = source_text
@@ -213,6 +237,7 @@ class _Run:
             "current_method": "contact_current",
             "precision": {name: True for name in EXTENDED_PARAMETERS},
             "solver_settings": solver_settings,
+            "parallel": self.parallel,
             "temperature": self.structure.temperature,
             "parameters": {
                 material: {name: p.as_dict() for name, p in params.items()} for material, params in self.resolved.items()
@@ -267,6 +292,7 @@ class _Run:
         """소자를 새로 만들고 열평형을 다시 푼다(``self.state``가 None이면 실패)."""
         self.ds.reset_devsim()
         set_precision(self.ds, True)
+        configure_threads(self.ds, self.parallel["threads"])
         self.info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh)
         self.state = self._equilibrate()
 

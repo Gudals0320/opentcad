@@ -390,6 +390,88 @@ def test_s3_5_non_numeric_mesh_half_value_is_a_failed_card(tmp_path, smoke, key,
     assert card.details["reason"] == f"판정 못 함(idvg.{key} 숫자가 아님: {bad!r})"
 
 
+def test_s3_5_integer_beyond_float_range_is_a_failed_card(tmp_path, smoke):
+    path, half = _registered_half(tmp_path, smoke)
+    text = (half / "extract.json").read_text(encoding="utf-8")
+    doc = json.loads(text)
+    marker = "\"__BIG__\""
+    doc["sweeps"]["idvg"]["ss"]["value"] = "__BIG__"
+    (half / "extract.json").write_text(json.dumps(doc, ensure_ascii=False).replace(marker, "1" + "0" * 400), encoding="utf-8")
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and card.value is None
+    assert "유한" in card.details["reason"]
+
+
+def test_s3_5_not_applicable_without_linear_gate_sweep(tmp_path, smoke):
+    path, _ = _registered_half(tmp_path, smoke)
+    _edit_run_json(path, lambda meta: meta["sweeps"][0]["bias"].update(drain=1.5))
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "선형 게이트 스윕이 없다" in card.details["reason"]
+
+
+def test_s3_5_not_applicable_for_short_channel(tmp_path, smoke):
+    path, _ = _registered_half(tmp_path, smoke)
+    _edit_run_json(path, lambda meta: meta["device"].update(L=0.25e-4))
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "해당 없음(단채널: 메쉬 수렴은 S4-3이 판정)" in card.details["reason"]
+    assert "장채널이 아니다" in card.details["reason"]
+
+
+def _failed_half_without_registration(tmp_path, smoke) -> Path:
+    """`--mesh-check`의 반분이 실패한 실행: 오류 파일만 있고 children에는 등록되지 않는다."""
+    path = _copy(smoke["path"], tmp_path / "run")
+    (path / "mesh-half.error.txt").write_text("RuntimeError: 반분 수렴 실패\n", encoding="utf-8")
+    assert load_run(path).meta["children"] == []
+    return path
+
+
+def test_s3_5_short_channel_with_failed_mesh_half_is_not_applicable(tmp_path, smoke):
+    path = _failed_half_without_registration(tmp_path, smoke)
+    _edit_run_json(path, lambda meta: meta["device"].update(L=0.25e-4))
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "해당 없음(단채널: 메쉬 수렴은 S4-3이 판정)" in card.details["reason"]
+    assert "장채널이 아니다" in card.details["reason"]
+
+
+def test_s3_5_without_mesh_half_saturation_child_is_not_applicable_p5(tmp_path, smoke):
+    path = _copy(smoke["path"], tmp_path / "run")
+    _edit_run_json(path, lambda meta: meta["sweeps"][0]["bias"].update(drain=1.5))
+    assert load_run(path).meta["children"] == []
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "해당 없음(선형 게이트 스윕이 없다" in card.details["reason"]
+    assert "--mesh-check" not in card.details["reason"]
+
+
+def test_s3_5_without_mesh_half_short_channel_is_not_applicable_p1(tmp_path, smoke):
+    path = _copy(smoke["path"], tmp_path / "run")
+    _edit_run_json(path, lambda meta: meta["device"].update(L=0.25e-4))
+    assert load_run(path).meta["children"] == []
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is None and card.value is None
+    assert "해당 없음(단채널: 메쉬 수렴은 S4-3이 판정)" in card.details["reason"]
+    assert "장채널이 아니다" in card.details["reason"]
+
+
+def test_s3_5_long_channel_with_failed_mesh_half_stays_not_judged(tmp_path, smoke):
+    path = _failed_half_without_registration(tmp_path, smoke)
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is False and card.value is None
+    assert card.details["reason"].startswith("판정 못 함(하위 실행 실패: ") and "반분 수렴 실패" in card.details["reason"]
+
+
+def test_s3_5_still_judged_when_only_p2_is_violated(tmp_path, smoke):
+    path, _ = _registered_half(tmp_path, smoke)
+    _edit_run_json(path, lambda meta: meta["structure"]["doping"].remove(
+        next(b for b in meta["structure"]["doping"] if b["species"] == "donor")))
+    assert cards_mosfet._p2(load_run(path)) is not None
+    card = _by_id(run_cards(path))["S3-5"]
+    assert card.passed is not None
+
+
 def test_write_verify_records_cards_it_is_given_even_if_primary_extract_json_is_corrupted(tmp_path, smoke):
     path, _ = _registered_half(tmp_path, smoke)
     passing = run_cards(path)

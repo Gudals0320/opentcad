@@ -20,7 +20,7 @@ from opentcad.physics.contacts import set_bias
 from opentcad.results import load_run
 from opentcad.run import EQUILIBRIUM_MAX_ITERATIONS, SolveOutcome, extract, ramp, run_structure, targets
 from opentcad.run.device import build_device, structure_spec
-from opentcad.run.sweep import grid
+from opentcad.run.sweep import grid, point_count
 from opentcad.structure import load_structure, validate_structure
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
@@ -43,6 +43,21 @@ def test_targets_reverse_grid():
     assert len(grid) == 21
     assert grid[3] == -0.3
     assert grid[-1] == -2.0
+
+
+@pytest.mark.parametrize(
+    ("start", "segments"),
+    [
+        (0.0, [(0.6, 0.01), (0.9, 0.005), (2.5, 0.01)]),  # 3단계 기준 구간
+        (0.0, [(0.8, 0.05)]),  # 1D
+        (0.0, [(-2.0, 0.1)]),  # 내림 스윕
+        (0.0, [(0.5, 0.1), (0.2, 0.05), (0.2 - 0.3, 0.1)]),  # 방향이 섞인 구간 셋
+        (0.0, [(1.0, 1 / 3)]),  # targets 반올림 경계
+    ],
+    ids=["3단계", "1D", "내림", "방향-섞임", "반올림-경계"],
+)
+def test_point_count_equals_grid_length(start, segments):
+    assert point_count(start, segments) == len(grid(start, segments))
 
 
 def test_grid_reference_device_segments():
@@ -214,7 +229,7 @@ def test_extended_jump_fails_to_converge_and_keeps_solution(ds):
 @pytest.fixture(scope="module")
 def example_run(tmp_path_factory):
     out = tmp_path_factory.mktemp("example") / "pn-diode-1d"
-    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"))
+    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"), threads=1)
     return out
 
 
@@ -298,7 +313,7 @@ def test_rerun_into_same_directory_replaces_stale_results(example_run, tmp_path)
 def test_run_sends_all_devsim_output_to_engine_log(tmp_path, capsys):
     """초기화(reset_devsim)와 반복 출력까지 stdout에는 나오지 않고 engine.log에만 남는다."""
     out = tmp_path / "quiet"
-    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"))
+    run_structure(example_structure(), out, source_text=EXAMPLE.read_text(encoding="utf-8"), threads=1)
     captured = capsys.readouterr().out
     assert "Resetting DEVSIM" not in captured and "Iteration" not in captured
     log = (out / "engine.log").read_text(encoding="utf-8")
@@ -317,7 +332,7 @@ def test_run_refuses_directory_with_foreign_files(tmp_path):
 def test_run_leaves_global_precision_at_double(tmp_path, ds):
     """실행이 끝난 뒤 extended가 남지 않는다(reset_devsim이 파라미터를 지우는 것을 관찰했다: get_parameter가 오류)."""
     structure = structure_with_solver({"max_iterations": 1, "min_step": "0.05 V"})
-    run_structure(structure, tmp_path / "precision", source_text="")
+    run_structure(structure, tmp_path / "precision", source_text="", threads=1)
     with pytest.raises(ds.error, match="Cannot find parameter"):
         ds.get_parameter(name="extended_solver")
 
@@ -334,7 +349,7 @@ def structure_with_solver(solver: dict):
 def test_run_fail_records_failed_sweeps_and_status(tmp_path):
     """수렴할 수 없는 설정(반복 1회, 최소 스텝 0.05 V): 스윕은 min_step으로 실패하고 run.json도 failed."""
     structure = structure_with_solver({"max_iterations": 1, "min_step": "0.05 V"})
-    out = run_structure(structure, tmp_path / "fail", source_text="")
+    out = run_structure(structure, tmp_path / "fail", source_text="", threads=1)
     run = load_run(out)
     assert run.meta["status"] == "failed"
     for name in ("forward", "reverse"):
@@ -357,7 +372,7 @@ def test_run_fail_exception_marks_run_failed_and_reraises(tmp_path, monkeypatch)
     monkeypatch.setattr(extract, "dc_solve", boom)
     out = tmp_path / "exc"
     with pytest.raises(RuntimeError, match="boom"):
-        run_structure(example_structure(), out, source_text="")
+        run_structure(example_structure(), out, source_text="", threads=1)
     doc = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert doc["status"] == "failed"
     assert doc["diagnostics"]["failure"]["reason"] == "exception: boom"

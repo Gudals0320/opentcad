@@ -42,6 +42,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `current_method` | `"contact_current"`(DEVSIM) 또는 `"recombination_integral"`(참조 솔버) |
 | `precision` | `{extended_solver, extended_model, extended_equation}`(없으면 null) |
 | `solver_settings` | 수렴 허용치·반복 상한·최소 스텝 등 자유 dict(없으면 null) |
+| `parallel` | `{threads, mkl_num_threads, jobs}`. DEVSIM 모델 평가 스레드 수, 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
 | `temperature` | K |
 | `parameters` | `{재료: {이름: {value, unit, source}}}`. 실제로 쓴 값과 출처 |
 | `structure` | 검증된 구조의 내부 단위 dump |
@@ -93,6 +94,7 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 - `region/<r>/ElectronCurrent`, `HoleCurrent`, `ElectricField`: (E,) edge 양, edge 방향은 `mesh.npz`의 `edges`(n0 → n1).
 
 저장한 양만 `run.json`의 `fields`에 오른다. 필드를 주지 않은 점은 npz를 만들지 않는다.
+점 기록은 원자적이다: `add_point`는 npz를 `.npz.tmp`로 쓰고 iv.csv 행을 덧붙인 뒤에야 `.npz`로 바꾼다. 덧붙이기가 실패하면 그 점의 npz는 남지 않는다.
 
 ## 읽기 계약
 
@@ -168,6 +170,85 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 
 스윕 직속 `points`는 고정 바이어스 행의 point 번호이고, 각 양 안의 `points`는 그 값에 쓴 point 번호다. 양을 못 구하면 `{"error": <사유 문구>}`이다.
 단위: `vth`·`vth_max_gm` V, `ss` mV/dec, `mu_ext` cm^2/(V·s), `gm` S/cm.
+
+## 배치
+
+목록 파일 하나로 여러 구조를 돌리는 배치(`sim batch <목록>`)의 출력 형식이다. 쓰고 읽는 코드는 `opentcad.results.batch`
+(`write_batch_meta`·`load_batch_meta`·`extract_batch`·`write_batch_extraction`)이고 devsim이 필요 없다.
+
+### 폴더
+
+```
+<out>/<batch name>/
+  input.yaml            목록 파일 원문
+  batch.json            배치 메타(아래). 시작 때 status running, 끝에 ok|failed
+  <label>/              자식 실행 폴더(위 "디렉터리"의 실행 형식, role primary). --mesh-check면 대상 자식 아래 mesh-half/
+  <label>.error.txt     기준 메쉬 자식이 실패한 까닭 한 줄(실패한 경우만). mesh-half 실패는 `<label>/mesh-half.error.txt`
+  batch-extract.json    L별 추출 표(아래)
+  verify.json           배치 카드 S4-1…S4-3. 검증 형식 schema_version 1이고 `{schema_version, cards, diagnostics: {premises, extraction: "batch-extract.json"}}`
+  report.html           배치 리포트
+```
+
+### 자식 레이블
+
+자식 하나는 (구조 파일, solve 항목 하나)다. 레이블은 `<구조 name>.<solve name>`(예: `mosfet-2d-L0p25.idvg-sat`)이고 자식 폴더 이름이 된다.
+자식 `input.yaml`은 그 구조 파일에서 `name`을 레이블로, `solve`를 그 항목 하나의 목록으로 바꾼 완전한 구조 파일이라 그대로 다시 돌릴 수 있다.
+`input.yaml`·`batch.json`·`batch-extract.json`·`verify.json`·`report.html`은 예약 이름이라 레이블로 쓸 수 없다. `.error.txt`로 끝나는 레이블도 예약이다(다른 자식의 `<label>.error.txt`와 부딪히지 않게). 레이블은 서로 달라야 한다.
+
+### batch.json
+
+JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.replace`로 바꾼다. `load_batch_meta`는 `kind`·`schema_version`이 다르거나
+`children`이 목록이 아니면 `ResultsError`다.
+
+| 키 | 내용 |
+| --- | --- |
+| `schema_version` | 1 |
+| `kind` | `"opentcad.batch"` |
+| `batch_version` | 목록 파일의 `batch_version`(1) |
+| `name` | 배치 이름 |
+| `status` | `"running"`(시작 때), `"ok"`, `"failed"`. 모든 자식이 ok이고 mesh_half가 있으면 그것도 ok일 때만 ok |
+| `mesh_check` | `--mesh-check`로 돌렸는가 |
+| `parallel` | `{jobs, threads, core_budget}`. 동시에 돌린 자식 수, 자식마다 DEVSIM 스레드 수, 계산에 쓴 코어 예산. 기록용 |
+| `children` | 목록 파일 순서(끝난 순서가 아니다)의 `[{label, path, structure, solve, status, exit_code, reason, mesh_half}]` |
+| `provenance` | `{created, wall_time_s, host, versions}` |
+
+`children[]`: `path`는 배치 폴더 기준 상대 경로, `structure`는 원래 구조 파일, `solve`는 solve 항목 이름, `status`는 `pending`→`ok`/`failed`,
+`exit_code`는 끝나기 전 null, `reason`은 실패 까닭(아니면 null). `mesh_half`는 mesh-check를 하지 않았거나 대상이 아니면 null이고
+아니면 `{path, status, reason}`이다(`path`는 `<label>/mesh-half`).
+
+### batch-extract.json
+
+`extract_batch`가 batch.json과 자식 `extract.json`·`run.json`에서 만든다. MOSFET 자식만 쓴다: 소자 종류는 자식 `run.json`의 `device.kind`에서 읽고,
+다른 종류(예: 1D 다이오드)는 행도 `extract.json` 없음 오류도 만들지 않는다(`run.json`을 읽을 수 없어 종류를 모르는 자식은 실패 기록을 위해 행으로 둔다).
+MOSFET 자식이 하나도 없으면 `children`·`table`이 비고 `errors`에 까닭이 있다. JSON 규칙은 위와 같다.
+
+```
+{"schema_version": 1, "kind": "opentcad.batch-extraction", "v_dd": float | null, "v_d_lin": 0.05, "l_ref": float | null,
+ "children": [자식 행…], "table": [L 행…], "errors": [str…]}
+```
+
+자식 행(목록 순서): `{label, L, v_d, vth: {value} | {error}, i_floor}`. `v_d`와 `vth`는 그 자식 `extract.json` `sweeps`에 든 유일한
+게이트 스윕에서 읽는다(V_d 1.5 V 자식은 `linear_sweep`이 null이어도 `vth`가 있다). 게이트 스윕이 0개이거나 2개 이상이면 행은 error다.
+status가 ok가 아닌 자식과 `extract.json`이 없거나 읽을 수 없는 자식도 행 `vth`가 `{error: <까닭>}`이고 `errors`에 `<label>: vth: <까닭>`이 오른다.
+status가 ok가 아닌 자식의 까닭은 `자식 실행 실패(status <status>)`로 고정이다. batch.json의 `reason`(절대 경로가 들 수 있는 자유 문구)은 옮기지 않는다.
+V_d가 V_DD인 행은 `on_off`를 더 가진다: `{ion, ioff, ioff_below_floor, ratio, ratio_is_lower_bound}`(Ion = I_d(V_g = V_DD), Ioff = I_d(V_g = 0), 둘 다 그 스윕의
+고정 바이어스 행에서 읽고 `extraction.on_off`와 같다. Ioff < 1000 I_floor면 Ioff는 상한이고 비는 하한) 또는 `{error}`.
+
+V_DD는 자식 `v_d` 가운데 0.05 V(허용 1e-9 V)가 아닌 값이다. 하나가 아니면(없거나 둘 이상) `table`이 비고 `v_dd`·`l_ref`가 null이며 까닭이 `errors`에 있다.
+
+L 행: L(상대 1e-9로 같은 값을 묶음) 내림차순으로 `{L, labels: {lin, sat}, vth_lin, vth_sat, dvth_lin, dibl, ion, ioff, ioff_below_floor, ratio, ratio_is_lower_bound}`.
+`vth_lin`·`vth_sat`는 V_d 0.05 V·V_DD 자식의 V_th, `dibl`은 `extraction.dibl(vth_lin, vth_sat, V_DD, 0.05)` mV/V, `ion` 이하는 sat 자식의 `on_off`다.
+값을 못 구하면 null이고 까닭은 `errors`에 있다. 기준 길이 `l_ref`는 L = 2 µm(상대 1e-9) 행이 있으면 2 µm, 없으면 L_max다.
+`dvth_lin` = `vth_lin(L)` − `vth_lin(l_ref)`[V]로 testing 4단계의 ΔV_th(L) = V_th(L) − V_th(2 µm)와 같다. 3 µm 같은 더 긴 행이 더해져도 L ≤ 2 µm 행의 값은 바뀌지 않는다.
+
+### 바이트 불변과 `parallel`
+
+같은 입력이면 스레드 수·동시 자식 수가 달라도 같아야 하는 파일은 자식의 `<sweep>.iv.csv`, `fields/<sweep>/*.npz`, `mesh.npz`, `solver_log.csv`,
+`extract.json`과 배치의 `batch-extract.json`, `verify.json`이다(npz도 파일 바이트로 비교한다). 시각·호스트·경과 시간·병렬 설정이 든
+`run.json`, `batch.json`, `engine.log`, `report.html`은 대상이 아니다. 그래서 batch-extract.json에는 시각·호스트·절대 경로를 쓰지 않는다.
+
+batch.json의 `parallel`은 배치 전체의 동시 실행 설정이고, 자식 `run.json`의 `parallel`(`{threads, mkl_num_threads, jobs}`)은 그 자식이 돌 때의
+설정이다. 둘 다 기록용이며 시험·카드는 판정에 쓰지 않는다. 단일 실행 형식 키의 뜻은 바뀌지 않는다.
 
 ## 확장 방침
 

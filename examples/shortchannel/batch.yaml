@@ -1,0 +1,10 @@
+# 4단계 기준 L 스윕 배치 목록(docs/testing.md 4단계). 각 구조 파일의 solve마다 자식이 하나 생긴다(자식 10개).
+# 경로는 이 목록 파일이 있는 폴더 기준이다.
+batch_version: 1
+name: shortchannel-L
+children:
+  - mosfet2d-L2p00.yaml
+  - mosfet2d-L1p00.yaml
+  - mosfet2d-L0p50.yaml
+  - mosfet2d-L0p35.yaml
+  - mosfet2d-L0p25.yaml

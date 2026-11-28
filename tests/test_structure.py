@@ -584,6 +584,21 @@ def test_스윕_점이_너무_많으면_목록을_만들기_전에_거부한다(
     assert [i.loc for i in issues if "너무 많다" in i.message] == ["solve.0.sweep.segments.1.step"], issues
 
 
+def test_구간_점_수_상한은_첫_구간_격자를_만들지_않고_거부한다():
+    import tracemalloc
+
+    segments = [{"to": "0.6 V", "step": "1e-7 V"}, {"to": "1.2 V", "step": "1e-7 V"}]
+    data = apply_edits(B2, {"solve.0.sweep.segments": segments})
+    tracemalloc.start()
+    try:
+        issues = issues_of(data)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [i.loc for i in issues if "너무 많다" in i.message] == ["solve.0.sweep.segments.1.step"], issues
+    assert peak < 20 * 2**20, peak
+
+
 def test_유한한_극소_step은_정수_오류로_거부한다():
     for data, loc, key in ((B2, "solve.0.sweep.segments.0.step", None), (base(), "solve.0.sweep.step", None)):
         issues = issues_of(apply_edits(data, {loc: "1e-310 V"}))
