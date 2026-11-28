@@ -102,7 +102,7 @@ n채널 평면형, 단위 폭당. Si x ∈ [0, 3] µm, 깊이 y ∈ [0, 1] µm(y
 | 충돌 이온화 | 3단계 소자 L = 0.5 µm, V_g = V_d = 1.5 V | body 전류, I_d 증가 | 1단계 다이오드 0–0.6 V ≤ 1% |
 | density gradient | 3단계 소자 L = 2 µm, V_d = 0.05 V | V_th 증가, 계면 n 감소 | 1단계 다이오드 순방향 0.3–0.6 V ≤ 1% |
 
-Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4단계 참고값"). density gradient 근거 예제는 devsim/devsim_density_gradient(58bc1bb). 전류가 흐르는 조건의 결과는 진단으로 본다.
+Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4단계 참고값"). density gradient 근거 예제는 devsim/devsim_density_gradient(58bc1bb). 전류가 흐르는 조건의 결과는 진단으로 본다. S4-5 실행 조건: 속도 포화·충돌 이온화 쌍은 L = 0.5 µm에서 V_g 0 → 1.5 V를 0.1 V 간격, 반복 상한 100으로 돌리고 V_th·SS를 추출하지 않는다. 켠 쪽과 끈 쪽은 같은 허용치·같은 바이어스 경로를 쓰고, 켜는 모델은 끈 열평형에서 시작한다. 속도 포화 쌍은 relative_error 1e-10(§0.7 허용 끝)이다. 충돌 이온화 크기의 어림은 섭동 어림이다(basis).
 
 시험: S4-1·S4-2는 `-m slow`(기준 배치 `examples/shortchannel/batch.yaml` 한 번), S4-3은 `-m meshcheck`(`--mesh-check` 배치). 기본 묶음에는 S4 판정 없이 작은 배치 스모크와 합성 데이터 시험만 둔다. 결과 불변: 같은 입력이면 jobs·threads가 달라도 `<sweep>.iv.csv`, 필드 npz, `mesh.npz`, `solver_log.csv`, `extract.json`, `batch-extract.json`, 배치 `verify.json`이 바이트로 같다(run.json·batch.json·engine.log·report.html은 시각·병렬 설정이 들어 있어 대상이 아니다). 배치의 L = 2 µm, V_d = 0.05 V 자식은 3단계 기준 실행과 바이트로 같다.
 
