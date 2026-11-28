@@ -1,0 +1,7 @@
+# 4단계 기본 묶음의 작은 배치 스모크 목록(head 결정 2026-11-28): 구조 둘 × solve 하나 = 자식 둘.
+# 프로세스 풀과 부모의 자식 수거 경로를 기본 묶음에서 덮는다. 큰 배치 스모크(batch.yaml)는 slow다.
+batch_version: 1
+name: tiny-L
+children:
+  - tiny-L0p50.yaml
+  - tiny-L0p35.yaml

@@ -5,6 +5,8 @@
 
 세션 fixture ``stage1_run``·``stage3_smoke_run``·``stage3_reference``는 xdist 워커 사이에서도 한 번만 만든다
 (``_shared.shared_dir``, 계획 E-16). 반환 꼴은 직렬 실행과 같고, 종료 코드·벽시계·출력은 공유 폴더의 파일에서 다시 읽는다.
+기본 묶음 fixture가 프로세스 안에서 DEVSIM을 돌릴 때는 스레드 1로 고정해 xdist 워커를 과다 구독하지 않는다(head 결정 2026-11-28).
+결과 바이트는 스레드 수와 무관하다(E-4).
 
 ``stage1_run``: 기준 소자 examples/diode1d.yaml을 ``sim run``과 같은 경로(``cli.main``)로 한 번만 풀어
 S1 시험 여럿이 같은 결과를 읽는다. run_structure가 시작과 끝에 스스로 ``reset_devsim()``을 부르므로
@@ -20,7 +22,7 @@ tests/libs의 ``ds`` fixture와 엉키지 않는다(tests/libs는 자기 conftes
 `stage3_reference`와 도우미는 tests/stage4의 시험도 쓰므로 이 파일에 있다(conftest fixture는 그 폴더 아래에서만 보인다).
 
 ``batch_smoke``: 4단계 배치 스모크 목록 tests/data/stage4/batch.yaml(자식 4개)을 ``run_batch``(jobs 4, threads 1)로 한 번만 풀어
-배치 시험 여럿이 같은 결과를 읽는다(약 18 s). 종료 코드·벽시계는 공유 폴더의 파일에서 다시 읽는다.
+배치 시험 여럿이 같은 결과를 읽는다(약 18 s). 종료 코드·벽시계는 공유 폴더의 파일에서 다시 읽는다. 이 fixture를 쓰는 시험은 slow다.
 """
 
 from __future__ import annotations
@@ -67,7 +69,7 @@ class Stage1Run(NamedTuple):
 @pytest.fixture(scope="session")
 def stage1_run(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Stage1Run:
     def build(out: Path) -> None:
-        code = cli.main(["run", str(EXAMPLE), "--out", str(out)])
+        code = cli.main(["run", str(EXAMPLE), "--out", str(out), "--threads", "1"])
         (out / "exit_code.txt").write_text(str(code), encoding="utf-8")
 
     out = shared_dir(tmp_path_factory, worker_id, "stage1", build)
@@ -81,7 +83,8 @@ def stage3_smoke_run(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -
 
     def build(out: Path) -> None:
         run_structure(
-            load_structure(STAGE3_SMOKE), out / "mosfet-2d-smoke", source_text=STAGE3_SMOKE.read_text(encoding="utf-8")
+            load_structure(STAGE3_SMOKE), out / "mosfet-2d-smoke", source_text=STAGE3_SMOKE.read_text(encoding="utf-8"),
+            threads=1,
         )
 
     return shared_dir(tmp_path_factory, worker_id, "stage3-smoke", build) / "mosfet-2d-smoke"

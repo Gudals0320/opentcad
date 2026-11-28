@@ -2,6 +2,10 @@
 
 배치 스모크(tests/data/stage4/batch.yaml, 자식 4개)는 세션 fixture ``batch_smoke``(jobs 4, threads 1)가 한 번만 돌린다.
 다른 설정·실패 주입이 필요한 시험은 ``run_batch``를 ``tmp_path``에 따로 돌린다. 명령 시험은 subprocess로 실제 종료 코드를 본다.
+
+시험 예산(head 결정 2026-11-28): 배치 스모크에서 DEVSIM을 돌리는 시험((a)·(b)·(c)·(f) 재실행·(g)·(i)·(k)·(l))은 slow다
+(`uv run pytest -m slow -n 0`). 기본 묶음에는 작은 배치 스모크 하나(tests/data/stage4/tiny-batch.yaml, 자식 2개, jobs 2·threads 1,
+10 s 안)를 두어 프로세스 풀과 자식 수거 경로를 덮고, 목록 해석·형식·카드·리포트의 합성 자료 시험은 기본 묶음에 둔다.
 """
 
 from __future__ import annotations
@@ -9,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import html
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -29,6 +34,7 @@ from opentcad.verify import Card
 TESTS = Path(__file__).resolve().parent
 STAGE4 = TESTS / "data" / "stage4"
 SMOKE = STAGE4 / "batch.yaml"
+TINY_BATCH = STAGE4 / "tiny-batch.yaml"
 TINY = TESTS / "data" / "stage3" / "mosfet2d_tiny.yaml"
 EXAMPLE = TESTS.parent / "examples" / "diode1d.yaml"
 LABELS = ["smoke-L0p50.idvg", "smoke-L0p50.idvg-sat", "smoke-L0p35.idvg", "smoke-L0p35.idvg-sat"]
@@ -87,9 +93,28 @@ def cards_of(run_dir: Path) -> dict[str, dict]:
     return {c["id"]: c for c in json.loads((run_dir / "verify.json").read_text(encoding="utf-8"))["cards"]}
 
 
+# 작은 배치 스모크(기본 묶음) -----------------------------------------------------------------
+
+
+def test_tiny_batch_runs_two_children_through_process_pool(tmp_path):
+    spec = load_batch(TINY_BATCH)
+    result = run_batch(spec.children, tmp_path, name=spec.name, jobs=2, threads=1, source_text=spec.source_text)
+    assert result.exit_code == 0
+    meta = load_batch_meta(result.dir)
+    assert meta == result.meta and meta["status"] == "ok" and meta["parallel"]["jobs"] == 2
+    assert [c["label"] for c in meta["children"]] == ["tiny-L0p50.idvg", "tiny-L0p35.idvg"]  # 목록 순서
+    for entry in meta["children"]:
+        assert (entry["status"], entry["exit_code"], entry["reason"]) == ("ok", 0, None)
+        assert (result.dir / entry["path"] / "run.json").is_file()
+    for name in ("batch-extract.json", "verify.json", "report.html"):
+        assert (result.dir / name).is_file(), name
+    assert multiprocessing.active_children() == []  # 풀의 자식 프로세스가 남지 않는다
+
+
 # (a) 배치 스모크 ----------------------------------------------------------------------------
 
 
+@pytest.mark.slow  # 배치 스모크 DEVSIM 시험(head 결정 2026-11-28, 시험 예산)
 def test_batch_smoke_four_children_ok_in_e7_layout(batch_smoke):
     assert batch_smoke.exit_code == 0
     d = batch_smoke.path
@@ -121,6 +146,7 @@ def test_batch_smoke_four_children_ok_in_e7_layout(batch_smoke):
 # (b) 스레드·동시 수 불변 -----------------------------------------------------------------------
 
 
+@pytest.mark.slow  # head 결정 2026-11-28: slow 시험으로서 한도는 실측 × 1.5(약 75 s, 계획 M5 40.2 s)
 def test_batch_result_bytes_do_not_depend_on_jobs_or_threads(request, tmp_path):
     spec = load_batch(SMOKE)
     result = run_batch(spec.children, tmp_path, name=spec.name, jobs=1, threads=4, source_text=spec.source_text)
@@ -143,6 +169,7 @@ def test_batch_result_bytes_do_not_depend_on_jobs_or_threads(request, tmp_path):
 # (c) 실패 격리 -------------------------------------------------------------------------------
 
 
+@pytest.mark.slow  # 배치 스모크 DEVSIM 시험(head 결정 2026-11-28, 시험 예산)
 def test_failed_child_is_recorded_and_does_not_stop_others(tmp_path):
     short = smoke_children("smoke-L0p35.")
     failing = failing_tiny_child()
@@ -223,6 +250,7 @@ def test_batch_refuses_folder_with_foreign_files(tmp_path):
     assert [p.name for p in batch_dir.iterdir()] == ["notes.txt"]
 
 
+@pytest.mark.slow  # 배치 DEVSIM 시험(head 결정 2026-11-28, 시험 예산)
 def test_batch_rerun_replaces_previous_batch_folder(tmp_path):
     shutil.copy(TINY, tmp_path / "tiny.yaml")
     listing = tmp_path / "rerun.yaml"
@@ -281,6 +309,7 @@ def test_run_batch_rechecks_names_at_api_boundary(tmp_path):
 # (i) 기준 결과 없는 자식 ---------------------------------------------------------------------
 
 
+@pytest.mark.slow  # 배치 스모크 DEVSIM 시험(head 결정 2026-11-28, 시험 예산)
 def test_child_without_base_result_is_failed_and_others_finish(tmp_path):
     children = smoke_children()
     k = LABELS.index("smoke-L0p35.idvg")
@@ -319,6 +348,7 @@ def test_collect_child_without_base_result_does_not_register_finished_half(tmp_p
 # (l) 자식 리포트 오류 격리 --------------------------------------------------------------------
 
 
+@pytest.mark.slow  # 배치 스모크 DEVSIM 시험(head 결정 2026-11-28, 시험 예산)
 def test_child_report_error_is_isolated(tmp_path, monkeypatch):
     short = smoke_children("smoke-L0p35.")
     original = pipeline.verify_and_report
@@ -343,6 +373,7 @@ def test_child_report_error_is_isolated(tmp_path, monkeypatch):
 # (k) 다이오드 배치 ----------------------------------------------------------------------------
 
 
+@pytest.mark.slow  # 배치 DEVSIM 시험(head 결정 2026-11-28, 시험 예산)
 def test_diode_batch_check_then_run(tmp_path):
     shutil.copy(EXAMPLE, tmp_path / "diode1d.yaml")
     text = EXAMPLE.read_text(encoding="utf-8")

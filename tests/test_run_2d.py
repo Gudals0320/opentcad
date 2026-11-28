@@ -44,7 +44,7 @@ def read_log(path: Path) -> list[dict]:
 @pytest.fixture(scope="module")
 def tiny_run(tmp_path_factory) -> Path:
     out = tmp_path_factory.mktemp("tiny") / "mosfet-2d-tiny"
-    return run_structure(load_structure(TINY), out, source_text=TINY.read_text(encoding="utf-8"))
+    return run_structure(load_structure(TINY), out, source_text=TINY.read_text(encoding="utf-8"), threads=1)
 
 
 @pytest.fixture(scope="module")
@@ -52,7 +52,7 @@ def two_bias_run(tmp_path_factory) -> Path:
     data = yaml.safe_load(TINY.read_text(encoding="utf-8"))
     data["solve"][0]["bias"] = {"drain": "0.05 V", "body": "-0.1 V"}
     out = tmp_path_factory.mktemp("two-bias") / "mosfet-2d-tiny"
-    return run_structure(validate_structure(data, "two-bias"), out, source_text="")
+    return run_structure(validate_structure(data, "two-bias"), out, source_text="", threads=1)
 
 
 # 메쉬 ---------------------------------------------------------------------
