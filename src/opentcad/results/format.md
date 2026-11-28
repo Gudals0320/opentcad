@@ -208,13 +208,20 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 | `name` | 배치 이름 |
 | `status` | `"running"`(시작 때), `"ok"`, `"failed"`. 모든 자식이 ok이고 mesh_half가 있으면 그것도 ok일 때만 ok |
 | `mesh_check` | `--mesh-check`로 돌렸는가 |
-| `parallel` | `{jobs, threads, core_budget}`. 동시에 돌린 자식 수, 자식마다 DEVSIM 스레드 수, 계산에 쓴 코어 예산. 기록용 |
+| `parallel` | `{jobs, threads, core_budget, memory_jobs}`. 동시 실행 설정과 코어·메모리 예산. 기록용 |
+| `parallel.memory_jobs` | `{available_gib, reserve_gib, task_estimates_gib, jobs_mem, cap, chosen}`. 시작 때 가용 물리 메모리, 예약 4 GiB, 실행 작업 목록 순서(mesh-half 먼저)의 어림값, 메모리 한도, mesh-check 상한(6, 일반 배치는 null), 실제 선택한 `jobs` |
 | `children` | 목록 파일 순서(끝난 순서가 아니다)의 `[{label, path, structure, solve, status, exit_code, reason, mesh_half}]` |
 | `provenance` | `{created, wall_time_s, host, versions}` |
 
 `children[]`: `path`는 배치 폴더 기준 상대 경로, `structure`는 원래 구조 파일, `solve`는 solve 항목 이름, `status`는 `pending`→`ok`/`failed`,
 `exit_code`는 끝나기 전 null, `reason`은 실패 까닭(아니면 null). `mesh_half`는 mesh-check를 하지 않았거나 대상이 아니면 null이고
 아니면 `{path, status, reason}`이다(`path`는 `<label>/mesh-half`).
+
+`parallel.memory_jobs`: 작업 메모리 어림은 `0.42 + 0.055 × (반도체 영역 노드 수 / 1000)` GiB다. extended·스레드 1에서 Si 12835 노드 1.20 GB,
+15385 노드 1.26–1.33 GB, 반분 42419 노드 2.94 GB를 잰 값에 맞췄다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
+동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다. 어림이 큰 작업부터 더해 가용량에서 4 GiB를 뺀 예산을 넘지 않는 개수를
+`jobs_mem`으로 기록한다(최소 1). 기본 `jobs`는 작업 수·코어 예산·`jobs_mem`·mesh-check 상한(해당할 때)의 최솟값이다.
+`--jobs`를 명시하면 그대로 실행하되 어림 합계가 예산을 넘으면 stdout에 경고 한 줄을 쓴다.
 
 ### batch-extract.json
 

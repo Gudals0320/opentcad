@@ -29,6 +29,7 @@ from opentcad import batch, pipeline
 from opentcad.batch import run_batch
 from opentcad.results import load_batch_meta
 from opentcad.structure import BatchChild, StructureError, load_batch, split_by_solve, validate_structure
+from opentcad.structure.mesh import axis_nodes, bisect, snap
 from opentcad.verify import Card
 
 TESTS = Path(__file__).resolve().parent
@@ -109,6 +110,71 @@ def test_tiny_batch_runs_two_children_through_process_pool(tmp_path):
     for name in ("batch-extract.json", "verify.json", "report.html"):
         assert (result.dir / name).is_file(), name
     assert multiprocessing.active_children() == []  # 풀의 자식 프로세스가 남지 않는다
+
+
+# 배치 메모리 예산(B-16) -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("available", "mesh_check", "cores", "requested", "jobs_mem", "chosen", "warns"),
+    [
+        (16.0, True, 12, None, 7, 6, False),
+        (4.5, True, 12, None, 1, 1, False),
+        (16.0, True, 4, None, 7, 4, False),
+        (16.0, True, 12, 7, 7, 7, False),
+        (16.0, True, 12, 64, 7, 64, True),
+        (4.5, True, 12, 1, 1, 1, True),
+        (16.0, False, 12, None, 7, 7, False),
+    ],
+)
+def test_batch_memory_jobs(tmp_path, monkeypatch, capsys, available, mesh_check, cores, requested, jobs_mem, chosen, warns):
+    long, short = load_batch(TINY_BATCH).children
+    children = [dataclasses.replace(long if i < 8 else short, label=f"mem-{i}.idvg") for i in range(10)]
+    monkeypatch.setattr(batch, "available_memory_gib", lambda: available, raising=False)
+
+    def nodes(structure, mesh):
+        # 일반 배치에서는 큰 작업을 목록 뒤에 두어 내림차순으로 합산하는지 가린다.
+        return 42_000 if mesh == "bisect" or (not mesh_check and structure is short.structure) else 15_000
+
+    monkeypatch.setattr(batch, "_semiconductor_nodes", nodes, raising=False)
+    monkeypatch.setattr(batch, "core_budget", lambda: cores)
+    pool_jobs = []
+
+    def fake_pool(tasks, jobs, threads):
+        pool_jobs.append(jobs)
+        for task in tasks:
+            task.exitcode = 1  # 이 시험은 자식 계산 결과를 만들지 않는다
+
+    monkeypatch.setattr(batch, "_run_pool", fake_pool)
+    result = run_batch(children, tmp_path, name="memory", jobs=requested, threads=1, mesh_check=mesh_check)
+    parallel = load_batch_meta(result.dir)["parallel"]
+    assert pool_jobs == [chosen] and parallel["jobs"] == chosen
+    estimates = [2.73] * 2 + [1.245] * 10 if mesh_check else [1.245] * 8 + [2.73] * 2
+    assert parallel["memory_jobs"] == {
+        "available_gib": available, "reserve_gib": 4.0, "task_estimates_gib": pytest.approx(estimates),
+        "jobs_mem": jobs_mem, "cap": 6 if mesh_check else None, "chosen": chosen,
+    }
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert len(lines) == int(warns)
+    if warns:
+        assert lines[0].startswith("경고:") and f"jobs={requested}" in lines[0]
+
+
+@pytest.mark.parametrize(("path", "mesh"), [(EXAMPLE, "base"), (TINY_BATCH, "base"), (TINY_BATCH, "bisect")])
+def test_batch_memory_nodes_match_semiconductor_mesh(path, mesh, tmp_path):
+    listing = diode_list(tmp_path) if path == EXAMPLE else path
+    structure = load_batch(listing).children[0].structure
+    silicon = next(region for region in structure.regions if region.material == "Si")
+    count = 1
+    for axis in ("x", "y")[:structure.dimension]:
+        nodes = axis_nodes([(line.at, line.spacing) for line in getattr(structure.mesh, axis)])
+        if mesh == "bisect":
+            nodes = bisect(nodes)
+        lo, hi = (snap(value, nodes, 1e-12) for value in getattr(silicon, axis))
+        count *= sum(lo <= node <= hi for node in nodes)
+    assert batch._semiconductor_nodes(structure, mesh) == count
 
 
 # (a) 배치 스모크 ----------------------------------------------------------------------------
