@@ -1,0 +1,68 @@
+# 4단계 배치 스모크 소자(할 일 14, 계획 단계 측정 M5의 성긴 구조): tests/data/stage3/mosfet2d_smoke.yaml과 같은 y 메쉬·물리·역할,
+# x 선은 모두 50 nm이고 L = 0.5 µm만 다르다. 단채널(P1 위반)이라 자식의 해석식 카드(S3-1·2·6·7)는 해당 없음이다.
+# solve idvg는 V_d = 0.05 V, idvg-sat는 V_DD = 1.5 V. 스윕은 26점(고정 바이어스 점 포함)이다.
+
+name: smoke-L0p50
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 50 nm}
+    - {at: 0.4 um, spacing: 50 nm}
+    - {at: 0.5 um, spacing: 50 nm}
+    - {at: 1 um, spacing: 50 nm}
+    - {at: 1.1 um, spacing: 50 nm}
+    - {at: 1.5 um, spacing: 50 nm}
+  y:
+    - {at: -10 nm,  spacing: 2.5 nm}
+    - {at: -2.5 nm, spacing: 2.5 nm}
+    - {at: 0 nm,    spacing: 0.5 nm}
+    - {at: 0.1 um,  spacing: 20 nm}
+    - {at: 1 um,    spacing: 200 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 1.5 um],   y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 1.1 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 1.5 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um],  y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [1 um, 1.5 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 1.1 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [1.1 um, 1.5 um], y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 1.5 um],   y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.5 V, step: 0.25 V}
+        - {to: 1 V,   step: 25 mV}
+        - {to: 1.5 V, step: 0.25 V}
+  - name: idvg-sat
+    bias: {drain: 1.5 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.5 V, step: 0.25 V}
+        - {to: 1 V,   step: 25 mV}
+        - {to: 1.5 V, step: 0.25 V}

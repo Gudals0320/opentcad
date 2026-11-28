@@ -18,6 +18,9 @@ tests/libs의 ``ds`` fixture와 엉키지 않는다(tests/libs는 자기 conftes
 `--mesh-check`를 붙일지는 세션에 고른 시험으로 정한다(사람 결정 A1): `meshcheck` 마커 시험이 하나라도 있으면(`slow`와 함께든 혼자든)
 붙여서 기준·반분 두 실행을 한 번 돌리고(약 97분), `slow`만 있으면 붙이지 않는다(약 27분, S3-5는 해당 없음).
 `stage3_reference`와 도우미는 tests/stage4의 시험도 쓰므로 이 파일에 있다(conftest fixture는 그 폴더 아래에서만 보인다).
+
+``batch_smoke``: 4단계 배치 스모크 목록 tests/data/stage4/batch.yaml(자식 4개)을 ``run_batch``(jobs 4, threads 1)로 한 번만 풀어
+배치 시험 여럿이 같은 결과를 읽는다(약 18 s). 종료 코드·벽시계는 공유 폴더의 파일에서 다시 읽는다.
 """
 
 from __future__ import annotations
@@ -34,15 +37,17 @@ import pytest
 from _shared import shared_dir
 
 from opentcad import cli
+from opentcad.batch import run_batch
 from opentcad.engine import load_devsim, set_precision
 from opentcad.run import run_structure
-from opentcad.structure import load_structure
+from opentcad.structure import load_batch, load_structure
 
 REPO = Path(__file__).resolve().parent.parent
 EXAMPLE = REPO / "examples" / "diode1d.yaml"
 STAGE3_SMOKE = Path(__file__).resolve().parent / "data" / "stage3" / "mosfet2d_smoke.yaml"
 STAGE3_EXAMPLE = REPO / "examples" / "mosfet2d.yaml"
 STAGE3_TIMEOUT = 4 * 3600  # 계획의 실패 시 올리기 한도(초)
+STAGE4_SMOKE = Path(__file__).resolve().parent / "data" / "stage4" / "batch.yaml"
 
 
 @pytest.fixture
@@ -80,6 +85,28 @@ def stage3_smoke_run(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -
         )
 
     return shared_dir(tmp_path_factory, worker_id, "stage3-smoke", build) / "mosfet-2d-smoke"
+
+
+class BatchSmoke(NamedTuple):
+    exit_code: int
+    path: Path  # <tmp>/smoke-L(배치 폴더)
+    wall_s: float
+
+
+@pytest.fixture(scope="session")
+def batch_smoke(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> BatchSmoke:
+    spec = load_batch(STAGE4_SMOKE)
+
+    def build(out: Path) -> None:
+        start = time.monotonic()
+        result = run_batch(spec.children, out, name=spec.name, jobs=4, threads=1, source_text=spec.source_text)
+        (out / "batch-wall.txt").write_text(f"{time.monotonic() - start:.1f}\n", encoding="utf-8")
+        (out / "exit_code.txt").write_text(str(result.exit_code), encoding="utf-8")
+
+    out = shared_dir(tmp_path_factory, worker_id, "stage4-smoke", build)
+    code = int((out / "exit_code.txt").read_text(encoding="utf-8"))
+    wall = float((out / "batch-wall.txt").read_text(encoding="utf-8"))
+    return BatchSmoke(code, out / spec.name, wall)
 
 
 class Stage3Reference(NamedTuple):

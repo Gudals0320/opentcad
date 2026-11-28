@@ -1,0 +1,444 @@
+"""배치 실행 API·프로세스 풀·``sim batch``·목록 ``sim check``(계획 할 일 14, E-6…E-8·E-14).
+
+배치 스모크(tests/data/stage4/batch.yaml, 자식 4개)는 세션 fixture ``batch_smoke``(jobs 4, threads 1)가 한 번만 돌린다.
+다른 설정·실패 주입이 필요한 시험은 ``run_batch``를 ``tmp_path``에 따로 돌린다. 명령 시험은 subprocess로 실제 종료 코드를 본다.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+from _batch_synth import write_child_run
+
+from opentcad import batch, pipeline
+from opentcad.batch import run_batch
+from opentcad.results import load_batch_meta
+from opentcad.structure import BatchChild, StructureError, load_batch, split_by_solve, validate_structure
+from opentcad.verify import Card
+
+TESTS = Path(__file__).resolve().parent
+STAGE4 = TESTS / "data" / "stage4"
+SMOKE = STAGE4 / "batch.yaml"
+TINY = TESTS / "data" / "stage3" / "mosfet2d_tiny.yaml"
+EXAMPLE = TESTS.parent / "examples" / "diode1d.yaml"
+LABELS = ["smoke-L0p50.idvg", "smoke-L0p50.idvg-sat", "smoke-L0p35.idvg", "smoke-L0p35.idvg-sat"]
+SHORT = ["smoke-L0p35.idvg", "smoke-L0p35.idvg-sat"]
+SRH = "[poisson, continuity, srh, mobility.constant]"
+NO_DEVSIM = "import sys; from opentcad import cli; code = cli.main(['check', sys.argv[1]]); print('devsim' in sys.modules, code)"
+
+
+def sim(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "opentcad.cli", *args], cwd=cwd, env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        capture_output=True, encoding="utf-8", check=False, stdin=subprocess.DEVNULL,
+    )
+
+
+def check_without_devsim(path: Path, cwd: Path) -> subprocess.CompletedProcess:
+    """``sim check``를 하위 프로세스에서 돌리고 마지막 줄에 devsim import 여부와 종료 코드를 찍는다."""
+    return subprocess.run(
+        [sys.executable, "-c", NO_DEVSIM, str(path)], cwd=cwd, env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        capture_output=True, encoding="utf-8", check=False, stdin=subprocess.DEVNULL,
+    )
+
+
+def smoke_children(prefix: str = "") -> list[BatchChild]:
+    return [child for child in load_batch(SMOKE).children if child.label.startswith(prefix)]
+
+
+def failing_tiny_child() -> BatchChild:
+    """tiny 구조에 반복 1회·재시도 없음을 더해 스윕이 반드시 실패하는 자식(원문을 시험 안에서 만든다)."""
+    text = TINY.read_text(encoding="utf-8") + "\nsolver: {max_iterations: 1, max_retries: 0}\n"
+    raw = yaml.safe_load(text)
+    [child] = split_by_solve(validate_structure(raw, "tiny-fail"), raw, "tiny-fail")
+    return child
+
+
+def e4_files(run_dir: Path) -> list[str]:
+    """E-4 바이트 불변 대상인 자식 파일(상대 경로, 정렬)."""
+    found = [*run_dir.glob("*.iv.csv"), *run_dir.glob("fields/**/*.npz")]
+    found += [run_dir / name for name in ("mesh.npz", "solver_log.csv", "extract.json") if (run_dir / name).is_file()]
+    return sorted(p.relative_to(run_dir).as_posix() for p in found)
+
+
+def report_header(batch_dir: Path) -> tuple[str, str]:
+    """배치 report.html 머리의 (배치 상태, 자식 성공) 칸."""
+    page = (batch_dir / "report.html").read_text(encoding="utf-8")
+    status, ok = (re.search(rf"<b>([^<]*)</b><span>{label}</span>", page).group(1) for label in ("배치 상태", "자식 성공"))
+    return html.unescape(status), html.unescape(ok)
+
+
+def expected_header(meta: dict) -> tuple[str, str]:
+    ok = sum(child["status"] == "ok" for child in meta["children"])
+    return {"ok": "완료", "failed": "실패"}[meta["status"]], f"{ok} / {len(meta['children'])}"
+
+
+def cards_of(run_dir: Path) -> dict[str, dict]:
+    return {c["id"]: c for c in json.loads((run_dir / "verify.json").read_text(encoding="utf-8"))["cards"]}
+
+
+# (a) 배치 스모크 ----------------------------------------------------------------------------
+
+
+def test_batch_smoke_four_children_ok_in_e7_layout(batch_smoke):
+    assert batch_smoke.exit_code == 0
+    d = batch_smoke.path
+    meta = load_batch_meta(d)
+    assert meta["status"] == "ok" and meta["mesh_check"] is False and meta["parallel"]["jobs"] == 4
+    assert [c["label"] for c in meta["children"]] == LABELS  # 목록 순서
+    for child in meta["children"]:
+        assert (child["status"], child["exit_code"], child["reason"], child["mesh_half"]) == ("ok", 0, None, None)
+    assert sorted(p.name for p in d.iterdir()) == sorted(
+        ["input.yaml", "batch.json", "batch-extract.json", "verify.json", "report.html", *LABELS])
+    assert (d / "input.yaml").read_text(encoding="utf-8") == SMOKE.read_text(encoding="utf-8")
+    for label in LABELS:
+        run_dir = d / label
+        for name in ("input.yaml", "run.json", "extract.json", "verify.json", "report.html"):
+            assert (run_dir / name).is_file(), f"{label}/{name}"
+        run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        # 자식 폴더는 보통 실행 그대로다(배치 정보 없음, role primary, 하위 실행 없음)
+        assert run["name"] == label and run["role"] == "primary" and run["children"] == []
+        assert (run["parallel"]["threads"], run["parallel"]["jobs"]) == (1, 4)
+    extract = json.loads((d / "batch-extract.json").read_text(encoding="utf-8"))
+    assert [row["L"] for row in extract["table"]] == pytest.approx([0.5e-4, 0.35e-4])
+    cards = cards_of(d)
+    assert list(cards) == ["S4-1", "S4-2", "S4-3"]
+    for card in cards.values():  # L 집합(2 µm 기준 없음)·--mesh-check 없음으로 해당 없음, 까닭이 있다
+        assert card["passed"] is None and card["details"]["reason"]
+    assert report_header(d) == expected_header(meta) == ("완료", "4 / 4")
+
+
+# (b) 스레드·동시 수 불변 -----------------------------------------------------------------------
+
+
+def test_batch_result_bytes_do_not_depend_on_jobs_or_threads(request, tmp_path):
+    spec = load_batch(SMOKE)
+    result = run_batch(spec.children, tmp_path, name=spec.name, jobs=1, threads=4, source_text=spec.source_text)
+    assert result.exit_code == 0
+    # 공유 스모크는 이 배치 뒤에 얻는다: xdist에서 다른 워커의 build와 이 배치가 격쳐 돈다
+    batch_smoke = request.getfixturevalue("batch_smoke")
+    for label in LABELS:
+        a, b = batch_smoke.path / label, result.dir / label
+        files = e4_files(a)
+        assert "mesh.npz" in files and "extract.json" in files and any(f.startswith("fields/") for f in files)
+        assert e4_files(b) == files
+        for rel in files:
+            assert (a / rel).read_bytes() == (b / rel).read_bytes(), f"{label}/{rel}"
+        pa, pb = (json.loads((p / "run.json").read_text(encoding="utf-8"))["parallel"] for p in (a, b))
+        assert pa != pb and (pb["threads"], pb["jobs"]) == (4, 1)
+    for name in ("batch-extract.json", "verify.json"):
+        assert (batch_smoke.path / name).read_bytes() == (result.dir / name).read_bytes(), name
+
+
+# (c) 실패 격리 -------------------------------------------------------------------------------
+
+
+def test_failed_child_is_recorded_and_does_not_stop_others(tmp_path):
+    short = smoke_children("smoke-L0p35.")
+    failing = failing_tiny_child()
+    result = run_batch([short[0], failing, short[1]], tmp_path, name="isolate", jobs=3, threads=1)
+    assert result.exit_code == 3
+    meta = load_batch_meta(result.dir)
+    assert meta == result.meta and meta["status"] == "failed"
+    by_label = {c["label"]: c for c in meta["children"]}
+    failed = by_label[failing.label]
+    assert failed["status"] == "failed" and failed["exit_code"] == 3
+    assert failed["reason"].startswith("run status failed: ")
+    assert (result.dir / f"{failing.label}.error.txt").read_text(encoding="utf-8").strip() == failed["reason"]
+    for child in short:
+        assert by_label[child.label]["status"] == "ok"
+        assert (result.dir / child.label / "report.html").is_file()
+    # 스윕 실패 자식도 `sim run`처럼 run.json·리포트를 남긴다
+    assert (result.dir / failing.label / "run.json").is_file() and (result.dir / failing.label / "report.html").is_file()
+    page = (result.dir / "report.html").read_text(encoding="utf-8")
+    assert html.escape(failed["reason"], quote=True) in page
+    assert report_header(result.dir) == expected_header(meta) == ("실패", "2 / 3")
+
+
+# (d) 목록 sim check --------------------------------------------------------------------------
+
+
+def test_check_batch_list_one_line_per_child_without_devsim(tmp_path):
+    result = check_without_devsim(SMOKE, tmp_path)
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[-1] == "False 0"
+    assert lines[0] == "smoke-L: 목록 검사 통과, 자식 4개"
+    child_lines = [line for line in lines if line.startswith("  ")]
+    assert [line.split(":")[0].strip() for line in child_lines] == LABELS
+    assert "  smoke-L0p35.idvg-sat: L = 0.35 um, drain 1.5 V, Si 노드 28 × 31, 26점" in child_lines
+    assert "  smoke-L0p50.idvg: L = 0.5 um, drain 0.05 V, Si 노드 31 × 31, 26점" in child_lines
+
+
+def test_check_batch_list_rejects_with_location(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("batch_version: 1\nname: bad\nchildren:\n  - missing.yaml\n", encoding="utf-8")
+    result = sim(["check", str(bad)], tmp_path)
+    assert result.returncode == 1 and result.stdout == ""
+    assert f"{bad}: children.0: missing.yaml: " in result.stderr
+
+
+# (e) 사용법 오류 ------------------------------------------------------------------------------
+
+
+def diode_list(tmp_path: Path) -> Path:
+    shutil.copy(EXAMPLE, tmp_path / "diode1d.yaml")
+    path = tmp_path / "diode-batch.yaml"
+    path.write_text("batch_version: 1\nname: diode-batch\nchildren:\n  - diode1d.yaml\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("extra", [["--jobs", "0"], ["--threads", "0"], ["--threads", "65"]])
+def test_batch_parallel_range_is_usage_error(tmp_path, extra):
+    result = sim(["batch", str(SMOKE), "--out", str(tmp_path / "out"), *extra], tmp_path)
+    assert result.returncode == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_batch_mesh_check_without_mosfet_child_is_usage_error(tmp_path):
+    result = sim(["batch", str(diode_list(tmp_path)), "--mesh-check", "--out", str(tmp_path / "out")], tmp_path)
+    assert result.returncode == 2 and "--mesh-check" in result.stderr
+    assert not (tmp_path / "out").exists()
+
+
+# (f) 출력 폴더 규칙 ---------------------------------------------------------------------------
+
+
+def test_batch_refuses_folder_with_foreign_files(tmp_path):
+    batch_dir = tmp_path / "out" / "smoke-L"
+    batch_dir.mkdir(parents=True)
+    (batch_dir / "notes.txt").write_text("남의 파일\n", encoding="utf-8")
+    result = sim(["batch", str(SMOKE), "--out", str(tmp_path / "out")], tmp_path)
+    assert result.returncode == 1 and "덮어쓰지 않는다" in result.stderr
+    assert [p.name for p in batch_dir.iterdir()] == ["notes.txt"]
+
+
+def test_batch_rerun_replaces_previous_batch_folder(tmp_path):
+    shutil.copy(TINY, tmp_path / "tiny.yaml")
+    listing = tmp_path / "rerun.yaml"
+    listing.write_text("batch_version: 1\nname: rerun\nchildren:\n  - tiny.yaml\n", encoding="utf-8")
+    label = "mosfet-2d-tiny.idvg"
+    batch_dir = tmp_path / "out" / "rerun"
+    # 예전 배치 결과(batch.json kind 일치)와 그 실패 자식의 오류 파일·폴더
+    (batch_dir / "old-child").mkdir(parents=True)
+    (batch_dir / "old-child" / "run.json").write_text("{}\n", encoding="utf-8")
+    (batch_dir / "old-child.error.txt").write_text("run status failed: idvg: min_step\n", encoding="utf-8")
+    (batch_dir / "batch.json").write_text(json.dumps(
+        {"schema_version": 1, "kind": "opentcad.batch", "name": "rerun", "status": "failed", "children": []}), encoding="utf-8")
+
+    result = sim(["batch", str(listing), "--out", str(tmp_path / "out"), "--jobs", "1", "--threads", "1"], tmp_path)
+    assert result.returncode not in (1, 3, 5), result.stderr
+    meta = load_batch_meta(batch_dir)
+    assert [c["label"] for c in meta["children"]] == [label] and meta["children"][0]["status"] == "ok"
+    assert sorted(p.name for p in batch_dir.iterdir()) == sorted(
+        ["input.yaml", "batch.json", "batch-extract.json", "verify.json", "report.html", label])
+
+
+# (h) 예약 레이블과 API 경계 --------------------------------------------------------------------
+
+
+def test_load_batch_rejects_reserved_label(tmp_path):
+    text = TINY.read_text(encoding="utf-8").replace("name: mosfet-2d-tiny", "name: verify").replace("- name: idvg", "- name: json")
+    (tmp_path / "reserved.yaml").write_text(text, encoding="utf-8")
+    listing = tmp_path / "list.yaml"
+    listing.write_text("batch_version: 1\nname: reserved\nchildren:\n  - reserved.yaml\n", encoding="utf-8")
+    with pytest.raises(StructureError) as err:
+        load_batch(listing)
+    assert any(issue.loc == "children.0" and "verify.json" in issue.message for issue in err.value.issues)
+
+
+def test_run_batch_rechecks_names_at_api_boundary(tmp_path):
+    child = smoke_children()[0]
+    cases = [
+        ([child, child], "app", "children.1: 자식 이름이 겹친다"),
+        ([dataclasses.replace(child, label="verify.json")], "app", "children.0: .*예약 이름"),
+        ([dataclasses.replace(child, label="other.error.txt")], "app", "children.0: .*예약 이름"),
+        ([child], "bad name", "^name: "),
+        ([], "app", "children: 자식이 하나 이상"),
+    ]
+    for children, name, message in cases:
+        with pytest.raises(ValueError, match=message):
+            run_batch(children, tmp_path, name=name)
+    diode = load_batch(diode_list(tmp_path)).children
+    with pytest.raises(ValueError, match="mesh_check"):
+        run_batch(diode, tmp_path / "out", name="diode-batch", mesh_check=True)
+    for jobs, threads in ((0, 1), (1, 0), (1, 65)):
+        with pytest.raises(ValueError):
+            run_batch([child], tmp_path / "out", name="app", jobs=jobs, threads=threads)
+    assert not (tmp_path / "out").exists() and not (tmp_path / "app").exists()
+
+
+# (i) 기준 결과 없는 자식 ---------------------------------------------------------------------
+
+
+def test_child_without_base_result_is_failed_and_others_finish(tmp_path):
+    children = smoke_children()
+    k = LABELS.index("smoke-L0p35.idvg")
+    children[k] = dataclasses.replace(children[k], source_text="{")  # child_main 검증에서 run.json 없이 실패한다
+    result = run_batch(children, tmp_path, name="no-base", mesh_check=True)
+    assert result.exit_code == 3
+    meta = load_batch_meta(result.dir)
+    by_label = {c["label"]: c for c in meta["children"]}
+    broken = by_label["smoke-L0p35.idvg"]
+    assert broken["status"] == "failed" and broken["exit_code"] == 3 and broken["reason"]
+    assert broken["reason"] == (result.dir / "smoke-L0p35.idvg.error.txt").read_text(encoding="utf-8").strip()
+    assert not (result.dir / "smoke-L0p35.idvg" / "run.json").exists()
+    assert broken["mesh_half"]["status"] == "failed" and broken["mesh_half"]["reason"]
+    for label in LABELS:
+        if label != "smoke-L0p35.idvg":
+            assert by_label[label]["status"] == "ok" and (result.dir / label / "report.html").is_file()
+    assert by_label["smoke-L0p35.idvg-sat"]["mesh_half"]["status"] == "ok"
+    assert (result.dir / "report.html").is_file() and meta["status"] == "failed"
+
+
+def test_collect_child_without_base_result_does_not_register_finished_half(tmp_path):
+    label = "smoke-L0p35.idvg"
+    child_dir = tmp_path / label
+    child_dir.mkdir()
+    # 완료된(합성) mesh-half 폴더, 기준 run.json은 없다
+    write_child_run(child_dir / "mesh-half", "mesh-half", "mesh-half", {"L": 0.35e-4, "v_d": 0.05, "vth": 0.9})
+    entry = {"label": label, "path": label, "structure": "smoke-L0p35", "solve": "idvg", "status": "pending",
+             "exit_code": None, "reason": None, "mesh_half": {"path": f"{label}/mesh-half", "status": "pending", "reason": None}}
+    got = batch.collect_child(tmp_path, entry, 1, 0)
+    assert got["status"] == "failed" and got["exit_code"] == 3 and got["reason"] == "exit code 1"
+    assert got["mesh_half"] == {"path": f"{label}/mesh-half", "status": "ok", "reason": "기준 실패로 등록 안 함"}
+    assert not (child_dir / "run.json").exists()
+    assert entry["mesh_half"]["status"] == "pending"  # 받은 항목은 고치지 않는다
+
+
+# (l) 자식 리포트 오류 격리 --------------------------------------------------------------------
+
+
+def test_child_report_error_is_isolated(tmp_path, monkeypatch):
+    short = smoke_children("smoke-L0p35.")
+    original = pipeline.verify_and_report
+
+    def broken(out_dir):
+        if Path(out_dir).name == short[0].label:
+            raise RuntimeError("리포트 주입 오류")
+        return original(out_dir)
+
+    monkeypatch.setattr(pipeline, "verify_and_report", broken)  # 부모 프로세스에서 도는 단계라 닿는다
+    result = run_batch(short, tmp_path, name="report-error", jobs=2, threads=1)
+    assert result.exit_code == 5
+    meta = load_batch_meta(result.dir)
+    first, second = meta["children"]
+    assert first["status"] == "ok" and first["report_error"] is True and first["exit_code"] == 5
+    assert first["reason"] == "RuntimeError: 리포트 주입 오류"
+    assert "report_error" not in second and second["exit_code"] == 0
+    assert (result.dir / second["path"] / "verify.json").is_file() and (result.dir / second["path"] / "report.html").is_file()
+    assert (result.dir / "report.html").is_file() and (result.dir / "verify.json").is_file()
+
+
+# (k) 다이오드 배치 ----------------------------------------------------------------------------
+
+
+def test_diode_batch_check_then_run(tmp_path):
+    shutil.copy(EXAMPLE, tmp_path / "diode1d.yaml")
+    text = EXAMPLE.read_text(encoding="utf-8")
+    assert SRH in text and "name: pn-diode-1d\n" in text
+    no_srh = text.replace(SRH, "[poisson, continuity, mobility.constant]").replace("name: pn-diode-1d\n", "name: pn-diode-nosrh\n")
+    (tmp_path / "diode-nosrh.yaml").write_text(no_srh, encoding="utf-8")
+    listing = tmp_path / "diodes.yaml"
+    listing.write_text("batch_version: 1\nname: diodes\nchildren:\n  - diode1d.yaml\n  - diode-nosrh.yaml\n", encoding="utf-8")
+
+    checked = check_without_devsim(listing, tmp_path)
+    assert checked.returncode == 0, checked.stderr
+    lines = checked.stdout.splitlines()
+    assert lines[-1] == "False 0"
+    child_lines = [line for line in lines if line.startswith("  ")]
+    labels = ["pn-diode-1d.forward", "pn-diode-1d.reverse", "pn-diode-nosrh.forward", "pn-diode-nosrh.reverse"]
+    assert [line.split(":")[0].strip() for line in child_lines] == labels
+    for line in child_lines:
+        assert re.fullmatch(r"  [\w.-]+: 스윕 전극 anode, 1D 노드 257, \d+점", line), line
+
+    result = sim(["batch", str(listing), "--out", str(tmp_path / "out"), "--threads", "1"], tmp_path)
+    d = tmp_path / "out" / "diodes"
+    meta = load_batch_meta(d)
+    assert [c["label"] for c in meta["children"]] == labels and meta["status"] == "ok"
+    for label in labels:
+        run_dir = d / label
+        for name in ("run.json", "verify.json", "report.html"):
+            assert (run_dir / name).is_file(), f"{label}/{name}"
+        assert not (run_dir / "extract.json").exists()
+        cards = cards_of(run_dir)
+        assert list(cards) == [f"S1-{n}" for n in range(1, 9)]
+        if label.startswith("pn-diode-1d."):
+            assert (run_dir / "ref").is_dir() and (run_dir / "ref-fine").is_dir()
+        else:  # srh가 없으면 참조 솔버를 돌리지 않는다(`sim run`과 같은 동작)
+            assert not (run_dir / "ref").exists() and not (run_dir / "ref-fine").exists()
+            assert all(cards[f"S1-{n}"]["passed"] is None for n in (1, 3, 4, 6, 7, 8))
+    batch_cards = cards_of(d)
+    assert list(batch_cards) == ["S4-1", "S4-2", "S4-3"]
+    assert all(c["passed"] is None and "Q1" in c["details"]["reason"] for c in batch_cards.values())
+    extract = json.loads((d / "batch-extract.json").read_text(encoding="utf-8"))
+    assert extract["children"] == [] and extract["table"] == [] and extract["errors"]
+    assert result.returncode == batch.exit_code(meta, [Card(**c) for c in batch_cards.values()]), result.stderr
+
+
+# (j) 종료 코드 표 ----------------------------------------------------------------------------
+
+
+def child(status="ok", exit_code=0, half=None, **extra) -> dict:
+    return {"status": status, "exit_code": exit_code, "mesh_half": None if half is None else {"status": half}, **extra}
+
+
+def card(passed, severity="error") -> Card:
+    return Card("S4-x", "시험 카드", passed, None, 1.0, "", severity=severity)
+
+
+@pytest.mark.parametrize(
+    ("children", "passed", "expected"),
+    [
+        ([child(), child()], [True, None], 0),
+        ([child(), child("failed", 3)], [True], 3),  # 기준 자식 실패
+        ([child(half="ok"), child(half="failed")], [None, None], 4),  # 반분 실패는 카드가 해당 없음이어도 4
+        ([child(), child()], [True, False], 4),  # 배치 카드 실패
+        ([child(), child(exit_code=4)], [True], 4),  # 자식 카드 실패
+        ([child(), child()], [card(False, "warning")], 0),  # 경고 카드는 넣지 않는다
+        ([child("failed", 3), child(half="failed")], [False], 3),  # 3과 4가 겹치면 3
+        ([child(exit_code=5, report_error=True), child("failed", 3)], [True], 5),  # 내부 오류가 가장 앞선다
+    ],
+)
+def test_batch_exit_code_table(children, passed, expected):
+    cards = [p if isinstance(p, Card) else card(p) for p in passed]
+    assert batch.exit_code({"children": children}, cards) == expected
+
+
+def test_batch_exit_code_diagnostics_is_internal_error():
+    assert batch.exit_code({"children": [child()], "diagnostics": ["리포트 실패"]}, []) == 5
+
+
+# (g) --mesh-check 스모크 ----------------------------------------------------------------------
+
+
+@pytest.mark.slow  # 깨끗한 상태 47 s로 한도 45 s를 넘어 slow로 옮겼다(할 일 14 Acceptance, task-14-durations.txt)
+def test_mesh_check_smoke_registers_halves_for_shortest_l(tmp_path):
+    spec = load_batch(SMOKE)
+    result = run_batch(spec.children, tmp_path, name=spec.name, jobs=6, threads=1, mesh_check=True,
+                       source_text=spec.source_text)
+    assert result.exit_code == 0
+    meta = load_batch_meta(result.dir)
+    assert meta["mesh_check"] is True and meta["status"] == "ok"
+    for entry in meta["children"]:
+        run_dir = result.dir / entry["path"]
+        registered = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["children"]
+        if entry["label"] in SHORT:
+            assert entry["mesh_half"] == {"path": f"{entry['label']}/mesh-half", "status": "ok", "reason": None}
+            assert (run_dir / "mesh-half" / "run.json").is_file()
+            assert registered == [{"label": "mesh-half", "path": "mesh-half", "role": "mesh-half"}]
+            assert cards_of(run_dir)["S3-5"]["passed"] is None  # 0.35 µm lin은 P1, 1.5 V는 P5
+        else:
+            assert entry["mesh_half"] is None and registered == [] and not (run_dir / "mesh-half").exists()
+    s43 = cards_of(result.dir)["S4-3"]
+    assert s43["passed"] is None and "L = 2 µm" in s43["details"]["reason"]

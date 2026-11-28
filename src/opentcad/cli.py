@@ -1,4 +1,7 @@
-"""``sim`` 명령: ``check``(검사만)와 ``run``(풀고 검증하고 리포트까지).
+"""``sim`` 명령: ``check``(검사만), ``run``(풀고 검증하고 리포트까지), ``batch``(목록 파일의 자식을 프로세스 풀로).
+
+``check``는 목록 파일(최상위에 ``batch_version``)이면 목록과 모든 자식을 검사해 자식마다 한 줄을 보인다.
+``batch``의 종료 코드는 ``run``과 같은 표이고(E-14) ``opentcad.batch.exit_code``가 정한다.
 
 종료 코드: 0 성공(통과 못 한 카드 없음, 해당 없음(null) 카드는 실패가 아니다), 1 입력 오류(구조 검사 실패,
 출력 폴더 거부), 2 사용법 오류(MOSFET이 아닌 구조의 ``--mesh-check`` 포함), 3 스윕 실패(리포트는 만든다),
@@ -14,17 +17,31 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import time
 import traceback
 from pathlib import Path
 
-from opentcad import __version__, pipeline
+from opentcad import __version__, batch, pipeline
 from opentcad.physics.params import MATERIALS, parse_overrides
 from opentcad.pipeline import EXIT_INPUT, EXIT_INTERNAL, EXIT_OK, EXIT_USAGE, MESH_HALF
 from opentcad.run.sweep import point_count
-from opentcad.structure import Structure, StructureError, axis_nodes, interfaces, load_structure, mosfet_geometry
+from opentcad.structure import (
+    BatchChild,
+    BatchSpec,
+    Structure,
+    StructureError,
+    axis_nodes,
+    interfaces,
+    is_batch_file,
+    load_batch,
+    load_structure,
+    mosfet_geometry,
+)
 from opentcad.structure.geometry import LENGTH_REL_TOL
-from opentcad.structure.mesh import axis_stats, snap
+from opentcad.structure.mesh import AxisStats, axis_stats, snap
+from opentcad.structure.mesh import axis_nodes as line_nodes
 from opentcad.units import format_length
 from opentcad.verify import Card
 
@@ -45,10 +62,15 @@ def _position(structure_axis: str, value: float | tuple[float, float]) -> str:
     return f"{structure_axis} = {format_length(value)}"
 
 
+def _requested_points(entry) -> int:
+    """요청 점 수(n_requested): 격자 점 수에 고정 바이어스를 올리는 점이 더해진다(D-9)."""
+    return point_count(entry.sweep.start, entry.sweep.segment_list()) + (1 if entry.bias else 0)
+
+
 def _sweep_line(entry) -> str:
-    """스윕 한 줄. 점 수는 요청 점 수(n_requested): 격자 점 수에 고정 바이어스를 올리는 점이 더해진다(D-9)."""
+    """스윕 한 줄. 점 수는 요청 점 수(``_requested_points``)."""
     s = entry.sweep
-    points = point_count(s.start, s.segment_list()) + (1 if entry.bias else 0)
+    points = _requested_points(entry)
     if s.segments is None and not entry.bias:
         return f"  {entry.name}: 전극 {s.contact}, {s.start:g} V -> {s.stop:g} V, step {s.step:g} V, {points}점"
     parts = [f"  {entry.name}: 전극 {s.contact}, {s.start:g} V -> {s.segment_list()[-1][0]:g} V"]
@@ -58,8 +80,8 @@ def _sweep_line(entry) -> str:
     return ", ".join(parts) + f", {points}점"
 
 
-def _summary_2d(structure: Structure) -> list[str]:
-    device = structure.device
+def _semiconductor_stats(structure: Structure) -> dict[str, AxisStats]:
+    """MOSFET 반도체 영역 안 노드의 축별 통계(x, y)."""
     geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)
     semiconductor = next(r for r in structure.regions if r.name == geometry.semiconductor_region)
@@ -69,10 +91,19 @@ def _summary_2d(structure: Structure) -> list[str]:
         max(getattr(r, axis)[1] for r in structure.regions) - min(getattr(r, axis)[0] for r in structure.regions)
         for axis in ("x", "y")
     )
-    mesh = []
+    found = {}
     for axis in ("x", "y"):
         lo, hi = (snap(v, nodes[axis], tol) for v in getattr(semiconductor, axis))
-        stats = axis_stats(nodes[axis], lo, hi)
+        found[axis] = axis_stats(nodes[axis], lo, hi)
+    return found
+
+
+def _summary_2d(structure: Structure) -> list[str]:
+    device = structure.device
+    geometry = mosfet_geometry(structure)
+    nodes = axis_nodes(structure)
+    mesh = []
+    for axis, stats in _semiconductor_stats(structure).items():
         mesh.append(
             f"메쉬 {axis}: 선 {len(getattr(structure.mesh, axis))}개, 노드 {len(nodes[axis])}개, "
             f"최소 간격 {stats.min_spacing * 1e7:.4g} nm, 최대 이웃비 {stats.max_ratio:.4g}"
@@ -133,7 +164,44 @@ def _load(path: str) -> Structure | None:
         return None
 
 
+def _child_line(child: BatchChild) -> str:
+    """목록 검사의 자식 한 줄(E-14). MOSFET: 레이블, L, drain 바이어스, Si 노드 x×y, 요청 점 수.
+    다이오드(1D): 레이블, 스윕 전극, 1D 노드 수, 요청 점 수."""
+    structure = child.structure
+    entry = structure.solve[0]
+    points = _requested_points(entry)
+    if batch.is_mosfet(child):
+        drain = structure.device.drain
+        if entry.sweep.contact == drain:
+            bias = "drain 스윕"
+        else:
+            bias = f"drain {(entry.bias or {}).get(drain, 0.0):g} V"
+        stats = _semiconductor_stats(structure)
+        return (f"  {child.label}: L = {format_length(mosfet_geometry(structure).L)}, {bias}, "
+                f"Si 노드 {stats['x'].n_nodes} × {stats['y'].n_nodes}, {points}점")
+    nodes = line_nodes([(line.at, line.spacing) for line in structure.mesh.x])
+    return f"  {child.label}: 스윕 전극 {entry.sweep.contact}, 1D 노드 {len(nodes)}, {points}점"
+
+
+def _load_batch(path: str) -> BatchSpec | None:
+    """목록 파일을 검사한다. 거부하면 줄마다 stderr에 쓰고 None."""
+    try:
+        return load_batch(path)
+    except StructureError as e:
+        for issue in e.issues:
+            print(f"{e.source}: {issue.loc}: {issue.message}", file=sys.stderr)
+        return None
+
+
 def _check(args: argparse.Namespace) -> int:
+    if is_batch_file(args.structure):
+        spec = _load_batch(args.structure)
+        if spec is None:
+            return EXIT_INPUT
+        print(f"{spec.name}: 목록 검사 통과, 자식 {len(spec.children)}개")
+        for child in spec.children:
+            print(_child_line(child))
+        return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
         return EXIT_INPUT
@@ -183,6 +251,67 @@ def _run(args: argparse.Namespace) -> int:
     return pipeline.exit_code(meta["status"], cards, mesh_half_failed)
 
 
+def _batch_child_line(batch_dir: Path, child: dict) -> str:
+    """배치 자식 한 줄: 레이블, 상태, 수렴 점, 까닭(있으면). run.json을 못 읽으면 수렴 점은 -다."""
+    try:
+        sweeps = json.loads((batch_dir / child["path"] / "run.json").read_text(encoding="utf-8"))["sweeps"]
+        points = ", ".join(f"{s['n_converged']}/{s['n_requested']}점" for s in sweeps)
+    except (OSError, ValueError, KeyError, TypeError):
+        points = "-"
+    line = f"  {child['label']}: {child['status']}, {points}"
+    half = child["mesh_half"]
+    if half is not None:
+        line += f", mesh-half {half['status']}" + (f"({half['reason']})" if half["reason"] else "")
+    return f"{line}  ({child['reason']})" if child["reason"] else line
+
+
+def _batch(args: argparse.Namespace) -> int:
+    spec = _load_batch(args.list)
+    if spec is None:
+        return EXIT_INPUT
+    if args.mesh_check and not any(batch.is_mosfet(child) for child in spec.children):
+        print("sim batch: --mesh-check는 MOSFET 자식이 있는 목록에만 쓴다", file=sys.stderr)
+        return EXIT_USAGE
+    start = time.monotonic()
+    try:
+        try:
+            result = batch.run_batch(
+                spec.children, Path(args.out), name=spec.name, jobs=args.jobs, threads=args.threads,
+                mesh_check=args.mesh_check, source_text=spec.source_text,
+            )
+        except FileExistsError as e:
+            print(f"sim batch: {e}", file=sys.stderr)
+            return EXIT_INPUT
+    except Exception as e:
+        print(f"sim batch: 내부 오류: {type(e).__name__}: {e}", file=sys.stderr)
+        traceback.print_exc()
+        return EXIT_INTERNAL
+
+    meta = result.meta
+    print(f"{spec.name}: 배치 {meta['status']} -> {result.dir}")
+    for child in meta["children"]:
+        print(_batch_child_line(result.dir, child))
+    for card in result.cards:
+        print(_card_line(card))
+    for problem in meta.get("diagnostics", []):
+        print(f"sim batch: {problem}", file=sys.stderr)
+    print(f"배치 리포트: {result.report if result.report is not None else '없음'}")
+    parallel = meta["parallel"]
+    print(f"벽시계 {time.monotonic() - start:.1f} s, jobs {parallel['jobs']}, threads {parallel['threads']}")
+    return result.exit_code
+
+
+def _jobs(text: str) -> int:
+    """``--jobs`` 값: 1 이상 정수만 받는다(E-1)."""
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError("--jobs는 1 이상 정수다")
+    return value
+
+
 def _threads(text: str) -> int:
     """``--threads`` 값: 1–64 정수만 받는다(E-1)."""
     try:
@@ -212,9 +341,20 @@ def main(argv: list[str] | None = None) -> int:
         "--threads", type=_threads, default=None, help="실행마다 DEVSIM 모델 평가 스레드 수(1–64, 기본은 코어 예산을 동시 실행 수로 나눈 값, 최대 6)"
     )
     run.set_defaults(handler=_run)
-    check = sub.add_parser("check", help="구조 파일을 검사만 한다")
-    check.add_argument("structure", help="구조 YAML 파일")
+    check = sub.add_parser("check", help="구조 파일 또는 목록 파일을 검사만 한다")
+    check.add_argument("structure", help="구조 YAML 파일 또는 목록 파일(최상위에 batch_version)")
     check.set_defaults(handler=_check)
+    batch_cmd = sub.add_parser("batch", help="목록 파일의 자식(구조 파일 × solve)을 프로세스 풀로 풀고 배치 검증·리포트까지 만든다")
+    batch_cmd.add_argument("list", help="목록 파일(batch_version, name, children)")
+    batch_cmd.add_argument("--out", default="runs", help="결과를 쓸 폴더(기본 runs). 결과는 <폴더>/<목록 name>에 쓴다")
+    batch_cmd.add_argument("--jobs", type=_jobs, default=None, help="동시에 돌릴 자식 프로세스 수(1 이상, 기본은 작업 수와 코어 예산 중 작은 값)")
+    batch_cmd.add_argument(
+        "--threads", type=_threads, default=None, help="자식마다 DEVSIM 모델 평가 스레드 수(1–64, 기본은 코어 예산을 jobs로 나눈 값, 최대 6)"
+    )
+    batch_cmd.add_argument(
+        "--mesh-check", action="store_true", help="L이 가장 짧은 MOSFET 자식마다 메쉬 간격을 반으로 줄인 하위 실행을 더해 S4-3을 판정"
+    )
+    batch_cmd.set_defaults(handler=_batch)
     args = parser.parse_args(argv)
     return args.handler(args)
 
