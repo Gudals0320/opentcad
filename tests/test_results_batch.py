@@ -170,6 +170,21 @@ def test_failed_reference_child_keeps_l_ref_and_nulls_dvth(tmp_path):
     assert [card.passed is not True for card in run_cards_batch(batch)] == [True, True, True]
 
 
+def test_ok_reference_child_without_vth_is_not_reported_as_failed(tmp_path):
+    """모든 자식이 ok인 배치에서 2 µm lin 자식의 전류가 I_crit을 지나지 않아 V_th가 없을 뿐이면 '자식 실패'를 기록하지 않는다."""
+    lin, sat = 0.896, 0.856
+    rows = [{"L": 2.0 * UM, "v_d": 0.05, "vth": 9.0}, {"L": 2.0 * UM, "v_d": V_DD, "vth": 0.9},
+            {"L": 0.35 * UM, "v_d": 0.05, "vth": lin}, {"L": 0.35 * UM, "v_d": V_DD, "vth": sat}]
+    reference = default_label(2.0 * UM, 0.05)
+    batch = make_batch(tmp_path, rows)
+    assert load_batch_meta(batch)["status"] == "ok"
+    doc = extract_batch(batch)
+    assert doc["l_ref"] == pytest.approx(2e-4, rel=1e-12)
+    assert _entry(doc, 2.0)["vth_lin"] is None and _entry(doc, 0.35)["dvth_lin"] is None
+    # 정상 자식의 V_th 없음은 행 오류 하나일 뿐이다(기준 길이 자식 실패 문구는 실패한 자식에게만 쓴다)
+    assert doc["errors"] == [f"{reference}: vth: {next(c for c in doc['children'] if c['label'] == reference)['vth']['error']}"]
+
+
 def _set_reason(batch, label: str, reason: str) -> None:
     meta = load_batch_meta(batch)
     next(c for c in meta["children"] if c["label"] == label)["reason"] = reason

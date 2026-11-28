@@ -188,7 +188,7 @@ def _table(rows: list[dict], errors: list[str],
     """(v_dd, l_ref, L 행 목록). V_DD가 하나로 정해지지 않으면 표가 비고 까닭을 errors에 더한다.
 
     declared_v_d: 실패한 자식이 run.json에 선언한 V_d. 실패한 자식도 자기 L의 행에 남기려는 값이고 V_DD를 정하는 데는 쓰지 않는다.
-    기준 길이(2 µm) 자식이 실패해도 표의 기준은 그 L이다(E-10).
+    기준 길이(2 µm) 자식이 실패해도 표의 기준은 그 L이다(E-10). 그 자식이 ok인데 V_th만 없는 경우는 예전처럼 dvth_lin만 null이고 실패 문구는 없다.
     """
 
     def bias(row: dict) -> float | None:
@@ -238,7 +238,8 @@ def _table(rows: list[dict], errors: list[str],
     if not table:
         return v_dd, None, []
     ref = next((t for t in table if math.isclose(t["L"], REFERENCE_LENGTH, rel_tol=LENGTH_RTOL)), table[0])
-    if ref["vth_lin"] is None and any(t["vth_lin"] is not None for t in table):
+    ref_failed = ref["labels"]["lin"] in declared_v_d  # status가 ok가 아닌 자식만 declared_v_d에 든다
+    if ref_failed and ref["vth_lin"] is None and any(t["vth_lin"] is not None for t in table):
         errors.append(f"L = {ref['L']:g} cm 기준 길이 자식의 V_d = {LINEAR_DRAIN_VOLTAGE:g} V V_th가 없어 dvth_lin을 낼 수 없다"
                       "(기준 길이 자식 실패)")
     for entry in table:
