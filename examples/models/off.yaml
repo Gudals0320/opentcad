@@ -1,0 +1,11 @@
+# 모델 비교 예제의 끔 목록(4a 목록 꼴, compare 없음): 기준 넷만 쓰는 구조 다섯. 자식 7개.
+# testing 조건: 각 구조 파일 머리 참고. 경로는 이 목록 파일이 있는 폴더 기준이다.
+# head 결정: Q-ref — 이 목록을 f536236 코드로 돌려 tests/data/stage4b_baseline/을 만들었다(S4-4 기준 고정본).
+batch_version: 1
+name: models-off
+children:
+  - diode-n20-off.yaml
+  - diode-off.yaml
+  - mos-L0p50-vsoff.yaml
+  - mos-L0p50-off.yaml
+  - mos-L2p00-off.yaml

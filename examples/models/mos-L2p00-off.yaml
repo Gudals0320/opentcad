@@ -1,0 +1,65 @@
+# 모델 비교 예제의 끔 쪽 2D n채널 MOSFET L 2 µm(3단계 기준 소자, 기준 넷), density gradient 켬 쌍의 짝.
+# testing 조건: 3단계 기준 소자, idvg(V_d 0.05 V) gate 0 → 2.5 V(0.6까지 10 mV, 0.9까지 5 mV, 2.5까지 10 mV; examples/mosfet2d.yaml과 같은 스윕). S3-2 판정점 V_th + 1 V가 격자에 있다.
+# head 결정: Q-ref(S4-4 기준 고정본). 형식 규칙은 examples/mosfet2d.yaml 머리.
+
+name: mos-L2p00-off
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 10 nm}
+    - {at: 0.4 um, spacing: 10 nm}
+    - {at: 0.5 um, spacing: 10 nm}
+    - {at: 0.6 um, spacing: 10 nm}
+    - {at: 1.2 um, spacing: 50 nm}
+    - {at: 1.8 um, spacing: 50 nm}
+    - {at: 2.4 um, spacing: 10 nm}
+    - {at: 2.5 um, spacing: 10 nm}
+    - {at: 2.6 um, spacing: 10 nm}
+    - {at: 3 um,   spacing: 10 nm}
+  y:
+    - {at: -10 nm, spacing: 1 nm}
+    - {at: -1 nm,  spacing: 1 nm}
+    - {at: 0 nm,   spacing: 0.1 nm}
+    - {at: 91 nm,  spacing: 10 nm}
+    - {at: 0.1 um, spacing: 10 nm}
+    - {at: 0.2 um, spacing: 10 nm}
+    - {at: 1 um,   spacing: 50 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 3 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [2.5 um, 3 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 2.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [2.6 um, 3 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 3 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.6 V, step: 10 mV}
+        - {to: 0.9 V, step: 5 mV}
+        - {to: 2.5 V, step: 10 mV}
