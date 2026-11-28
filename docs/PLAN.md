@@ -8,7 +8,7 @@
 
 ## 다음
 
-- 5단계: Gmsh 3D, 3D = 2D × 폭 검증
+- 5단계: Gmsh 3D, 3D = 2D × 폭 검증. 3D 스레드 규칙(MKL 다중 스레드)과 메모리로 정하는 동시 수를 함께 정한다(`docs/experiments/devsim-parallel.md` "3D와 지표 추출")
 - 6단계: FinFET·GAA 나노시트, 양자 보정
 - 7단계(선택): 엔진 수준 확장
 - 멀티셀 트랙(위 단계와 별도, 판 레인 "opentcad multicell"): 축대칭 2D 메모리 셀 → NAND 스트링 정전기 → 패턴 배치 → 도구 호출 데모 → 동작 동역학 → 3D DRAM 미니 어레이(`docs/research/multicell.md`)
