@@ -202,6 +202,8 @@ def _check(args: argparse.Namespace) -> int:
         print(f"{spec.name}: 목록 검사 통과, 자식 {len(spec.children)}개")
         for child in spec.children:
             print(_child_line(child))
+        for entry in spec.compare:
+            print(f"  compare: {entry.model} off {entry.off} on {entry.on}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:

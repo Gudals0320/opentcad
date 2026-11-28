@@ -1,6 +1,7 @@
 """배치 목록 파일 읽기와 solve마다 자식 나누기.
 
-목록 파일은 구조 파일 경로의 목록이다(``batch_version: 1``, ``name``, ``children``). 목록 파일 읽기(``load_batch``)가
+목록 파일은 구조 파일 경로의 목록이다(``batch_version: 1``, ``name``, ``children``). 모델 비교 목록에는
+``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 목록 파일 읽기(``load_batch``)가
 각 구조 파일을 검사하고, solve 항목 하나마다 자식 하나로 나눈다. 자식 원문은 그 solve 하나만 가진 완전한 구조 파일이라
 목록 파일 없이 다시 돌릴 수 있다. 거부는 구조 파일과 같은 ``StructureError``이고 줄마다 ``<파일>: <위치>: <까닭>``이다.
 
@@ -9,14 +10,17 @@ devsim을 쓰지 않는다.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from dataclasses import dataclass, field
+from math import isclose
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 import yaml
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, StrictBool, ValidationError, field_validator
 
-from opentcad.structure.schema import RunName, Structure, _Strict
+from opentcad.physics import models
+from opentcad.structure.geometry import LENGTH_REL_TOL, mosfet_geometry
+from opentcad.structure.schema import RunName, Structure, Sweep, _Strict
 from opentcad.structure.validate import (
     Issue,
     StructureError,
@@ -42,18 +46,49 @@ class BatchChild:
 
 
 @dataclass(frozen=True)
+class CompareEntry:
+    """모델 판정에 쓸 끔·켬 자식 레이블 한 쌍."""
+
+    model: str
+    off: str
+    on: str
+    invariant: bool = False
+
+
+@dataclass(frozen=True)
+class ReferenceDir:
+    """목록에 쓴 기준 폴더 경로와 목록 파일 폴더에서 푼 절대 경로."""
+
+    path: str
+    resolved: Path
+
+
+@dataclass(frozen=True)
 class BatchSpec:
     """읽은 목록 파일: 실행 이름, 자식(목록 순서, 구조 파일 안에서는 solve 순서), 목록 파일 원문."""
 
     name: str
     children: tuple[BatchChild, ...]
     source_text: str
+    compare: tuple[CompareEntry, ...] = ()
+    reference: dict[str, ReferenceDir] = field(default_factory=dict)
+    diagnostic: tuple[str, ...] = ()
+
+
+class _CompareFileEntry(_Strict):
+    model: str
+    off: str
+    on: str
+    invariant: StrictBool = False
 
 
 class _BatchFile(_Strict):
     batch_version: Literal[1]
     name: RunName
     children: list[str] = Field(min_length=1)
+    compare: list[_CompareFileEntry] = Field(default_factory=list, min_length=1)
+    reference: dict[str, str] = Field(default_factory=dict)
+    diagnostic: list[str] = Field(default_factory=list)
 
     @field_validator("batch_version", mode="before")
     @classmethod
@@ -87,18 +122,23 @@ def split_by_solve(structure: Structure, raw: dict, source: str) -> list[BatchCh
     return children
 
 
-def _top_issues(data: Any) -> list[Issue]:
-    """목록 파일 최상위 표의 형식 오류. 모르는 키는 위치 ``(최상위)``다."""
+def _list_issue(err: dict) -> Issue:
+    loc = err["loc"]
+    if loc[:1] == ("compare",) and len(loc) > 1:
+        base = _schema_issue(err)
+        key = f"{loc[2]}: " if len(loc) > 2 else ""
+        return Issue(f"compare.{loc[1]}", key + base.message)
+    if err["type"] == "extra_forbidden":
+        return Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
+    return _schema_issue(err)
+
+
+def _parse_list(data: Any) -> tuple[_BatchFile | None, list[Issue]]:
+    """목록 형식을 검사한다. 최상위의 모르는 키는 위치 ``(최상위)``다."""
     try:
-        _BatchFile.model_validate(data)
+        return _BatchFile.model_validate(data), []
     except ValidationError as e:
-        return [
-            Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {err['loc'][-1]}")
-            if err["type"] == "extra_forbidden"
-            else _schema_issue(err)
-            for err in e.errors()
-        ]
-    return []
+        return None, [_list_issue(err) for err in e.errors()]
 
 
 def _read_child(child_path: Path) -> tuple[Structure, Any]:
@@ -115,6 +155,186 @@ def _read_child(child_path: Path) -> tuple[Structure, Any]:
     except yaml.YAMLError as e:
         raise StructureError(source, [_yaml_issue(e)]) from None
     return validate_structure(raw, source), raw
+
+
+_VS = "velocity_saturation.philips"
+_BGN = models.BANDGAP_NARROWING
+_FD = "statistics.fermi_dirac"
+_II = "impact_ionization.vanoverstraeten"
+_DG = models.DENSITY_GRADIENT
+_REQUIRED_ROWS = {_VS: (False, True), _BGN: (False,), _FD: (False,), _II: (False, True), _DG: (False, True)}
+_VOLT_TOL = 1e-9  # B-13의 판정점 조회 허용치(V).
+
+
+def _model_closure(model: str) -> set[str]:
+    pending, closure = [model], set()
+    while pending:
+        name = pending.pop()
+        if name not in closure:
+            closure.add(name)
+            pending.extend(models.MODELS[name].requires)
+    return closure
+
+
+def _without_models_and_name(structure: Structure) -> dict:
+    return structure.model_dump(exclude={"name": True, "physics": {"models"}})
+
+
+def _requested(sweep: Sweep, voltage: float) -> bool:
+    """실행 격자와 같은 점을 검사하되 1D에 상한이 없는 점 목록을 만들지 않는다."""
+    start = sweep.start
+    for stop, step in sweep.segment_list():
+        if min(start, stop) - _VOLT_TOL <= voltage <= max(start, stop) + _VOLT_TOL:
+            count = round(abs(stop - start) / step)
+            delta = min(max(voltage, min(start, stop)), max(start, stop)) - start
+            k = round(abs(delta) / step)
+            signed_step = step if stop > start else -step
+            point = start if k == 0 else stop if k == count else round(start + k * signed_step, 12)
+            if abs(point - voltage) <= _VOLT_TOL:
+                return True
+        start = stop
+    return False
+
+
+def _diode_conditions(structure: Structure, entry: CompareEntry) -> str | None:
+    if structure.dimension != 1:
+        return "1D pn 다이오드가 필요하다"
+    lo, hi = structure.regions[0].x
+    eps = (hi - lo) * LENGTH_REL_TOL
+    contacts = {c.name: c.x for c in structure.contacts}
+    if abs(contacts.get("anode", float("inf")) - lo) > eps or abs(contacts.get("cathode", float("inf")) - hi) > eps:
+        return "pn 다이오드의 양끝에 anode·cathode 전극이 필요하다"
+    donor = 1e17 if entry.invariant else 1e20
+    p = [d for d in structure.doping if d.species == "acceptor"]
+    n = [d for d in structure.doping if d.species == "donor"]
+    if (
+        len(p) != 1 or len(n) != 1 or p[0].conc != 1e17 or n[0].conc != donor
+        or abs(p[0].x[0] - lo) > eps or abs(n[0].x[1] - hi) > eps or abs(p[0].x[1] - n[0].x[0]) > eps
+    ):
+        return f"도핑은 anode 쪽 acceptor 1e17와 cathode 쪽 donor {donor:.0e} cm^-3인 pn 접합이어야 한다"
+    sweep = structure.solve[0].sweep
+    if entry.invariant:
+        if not isclose(hi - lo, 1e-4, rel_tol=LENGTH_REL_TOL):
+            return "1단계 다이오드 길이는 1 µm여야 한다"
+        lower = 0.3 if entry.model == _DG else 0.0
+        if sweep.contact != "anode":
+            return "1단계 다이오드의 anode 순방향 스윕이 필요하다"
+        if sweep.stop < 0.6 - _VOLT_TOL or sweep.step > 0.6 + _VOLT_TOL:
+            return f"anode 순방향 스윕은 {lower:g}–0.6 V 판정 범위를 포함해야 한다"
+    elif entry.model == _BGN and (sweep.contact != "anode" or not _requested(sweep, 0.5)):
+        return "anode 스윕 격자에 0.5 V 요청 점이 필요하다"
+    return None
+
+
+def _mosfet_conditions(structure: Structure, entry: CompareEntry) -> str | None:
+    model, invariant = entry.model, entry.invariant
+    length = 2 if model == _DG else 0.5
+    if structure.dimension != 2 or not isclose(mosfet_geometry(structure).L, length * 1e-4, rel_tol=LENGTH_REL_TOL):
+        return f"MOSFET 채널 길이 L = {length:g} µm가 필요하다"
+    solve, device = structure.solve[0], structure.device
+    sweep, bias = solve.sweep, solve.bias or {}
+    drain = 0.05 if model == _DG or invariant else 1.5
+    if sweep.contact != device.gate:
+        return "gate 스윕이 필요하다"
+    if abs(bias.get(device.drain, 0.0) - drain) > _VOLT_TOL:
+        return f"고정 V_d = {drain:g} V가 필요하다"
+    segments = sweep.segment_list()
+    if model in (_DG, _II):
+        end = 2.5 if model == _DG else 1.5
+        if abs(segments[-1][0] - end) > _VOLT_TOL:
+            return f"마지막 요청 V_g = {end:g} V가 필요하다"
+    if model == _DG:
+        if any(bias.get(contact, 0.0) != 0.0 for contact in (device.source, device.body)):
+            return "선형 gate 스윕은 source·body가 0 V여야 한다"
+        if any(step > 0.01 + 1e-12 for _, step in segments):
+            return "선형 gate 스윕은 ΔV_g ≤ 10 mV여야 한다"
+    elif model == _VS and not _requested(sweep, 1.5):
+        return "gate 스윕 격자에 1.5 V 요청 점이 필요하다"
+    return None
+
+
+def _pair_problem(entry: CompareEntry, children: dict[str, Structure]) -> str | None:
+    model, invariant = entry.model, entry.invariant
+    if model not in _REQUIRED_ROWS:
+        return f"모르는 확장 모델이다: {model!r}"
+    if invariant not in _REQUIRED_ROWS[model]:
+        return f"{model}에 invariant: {str(invariant).lower()} 비교가 없다"
+    for label in (entry.off, entry.on):
+        if label not in children:
+            return f"없는 자식 레이블이다: {label!r}"
+    if entry.off == entry.on:
+        return "off와 on에 같은 레이블을 쓸 수 없다"
+    off, on = children[entry.off], children[entry.on]
+    off_models, on_models = set(off.physics.models), set(on.physics.models)
+    if extended := off_models.intersection(models.EXTENDED):
+        return f"off에 확장 모델이 있다: {', '.join(sorted(extended))}"
+
+    mosfet = model == _VS or (model in (_II, _DG) and not invariant)
+    if mosfet:
+        extract = model == _DG
+        if any(s.solve[0].extract_vth_ss != extract for s in (off, on)):
+            return f"두 자식 모두 extract_vth_ss: {str(extract).lower()}여야 한다"
+    if _without_models_and_name(off) != _without_models_and_name(on):
+        return "physics.models와 name 외에 두 자식 구조가 다르다"
+    if model not in models.MODELS or on_models != off_models | _model_closure(model):
+        return f"on 모델 집합은 off 모델 집합에 {model}과 requires 닫힘을 더한 것과 같아야 한다"
+    return _mosfet_conditions(off, entry) if mosfet else _diode_conditions(off, entry)
+
+
+def _reference_dir(path: str, base: Path, sweep: str) -> ReferenceDir:
+    if not path or "\0" in path or PurePosixPath(path).is_absolute() or PureWindowsPath(path).anchor:
+        raise ValueError("기준 폴더는 목록 파일 기준 상대 경로여야 한다")
+    try:
+        resolved = (base / path).resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"기준 폴더를 찾을 수 없다: {path!r}")
+        iv = f"{sweep}.iv.csv"
+        if not (resolved / iv).is_file():
+            raise ValueError(f"기준 폴더에 {iv}가 없다: {path!r}")
+    except (OSError, RuntimeError) as e:
+        raise ValueError(f"기준 폴더를 읽을 수 없다: {path!r}") from e
+    return ReferenceDir(path, resolved)
+
+
+def _compare_options(
+    batch: _BatchFile, children: dict[str, Structure], base: Path
+) -> tuple[tuple[CompareEntry, ...], dict[str, ReferenceDir], tuple[str, ...], list[Issue]]:
+    compare = tuple(CompareEntry(**entry.model_dump()) for entry in batch.compare)
+    issues: list[Issue] = []
+    rows: dict[str, set[bool]] = {}
+    compared = {label for entry in compare for label in (entry.off, entry.on)}
+    for i, entry in enumerate(compare):
+        if problem := _pair_problem(entry, children):
+            issues.append(Issue(f"compare.{i}", problem))
+        if entry.model in _REQUIRED_ROWS:
+            rows.setdefault(entry.model, set()).add(entry.invariant)
+    for model, present in rows.items():
+        missing = [str(value).lower() for value in _REQUIRED_ROWS[model] if value not in present]
+        if missing:
+            issues.append(Issue("compare", f"{model}의 필수 비교 쌍이 빠졌다: {', '.join(missing)}"))
+
+    reference: dict[str, ReferenceDir] = {}
+    for label, path in batch.reference.items():
+        loc = f"reference.{label}"
+        if label not in children:
+            issues.append(Issue(loc, f"없는 자식 레이블이다: {label!r}"))
+        elif set(children[label].physics.models).intersection(models.EXTENDED):
+            issues.append(Issue(loc, "확장 모델이 있는 자식은 기준으로 쓸 수 없다"))
+        else:
+            try:
+                reference[label] = _reference_dir(path, base, children[label].solve[0].name)
+            except ValueError as e:
+                issues.append(Issue(loc, str(e)))
+
+    for i, label in enumerate(batch.diagnostic):
+        loc = f"diagnostic.{i}"
+        if label not in children:
+            issues.append(Issue(loc, f"없는 자식 레이블이다: {label!r}"))
+        if label in compared:
+            issues.append(Issue(loc, f"진단 자식은 compare에 쓸 수 없다: {label!r}"))
+        if label in batch.reference:
+            issues.append(Issue(loc, f"진단 자식은 reference에 쓸 수 없다: {label!r}"))
+    return compare, reference, tuple(batch.diagnostic), issues
 
 
 def load_batch(path: str | Path) -> BatchSpec:
@@ -134,7 +354,7 @@ def load_batch(path: str | Path) -> BatchSpec:
     if not isinstance(data, dict):
         raise StructureError(source, [Issue("(최상위)", "최상위는 키와 값을 가진 표여야 한다")])
 
-    issues = _top_issues(data)
+    batch, issues = _parse_list(data)
     children: list[BatchChild] = []
     seen: set[str] = set()
     entries = data.get("children")
@@ -162,4 +382,10 @@ def load_batch(path: str | Path) -> BatchSpec:
             children.append(child)
     if issues:
         raise StructureError(source, issues)
-    return BatchSpec(data["name"], tuple(children), text)
+    assert batch is not None
+    compare, reference, diagnostic, issues = _compare_options(
+        batch, {child.label: child.structure for child in children}, Path(path).parent
+    )
+    if issues:
+        raise StructureError(source, issues)
+    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic)

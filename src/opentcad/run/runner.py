@@ -227,6 +227,8 @@ class _Run:
         }
         if self.structure.dimension == 2:
             solver_settings["mesh"] = self.mesh
+        # 이전 run.json과 같은 구조 덤프를 위해 새 키의 기본값만 생략한다.
+        default_extraction = {i: {"extract_vth_ss"} for i, entry in enumerate(self.structure.solve) if entry.extract_vth_ss}
         return {
             "name": self.structure.name,
             "solver": "devsim",
@@ -248,7 +250,7 @@ class _Run:
             "parameters": {
                 material: {name: p.as_dict() for name, p in params.items()} for material, params in self.resolved.items()
             },
-            "structure": self.structure.model_dump(mode="json", by_alias=True),
+            "structure": self.structure.model_dump(mode="json", by_alias=True, exclude={"solve": default_extraction}),
             "sweeps": sweeps,
             "provenance": _provenance(self.ds),
         }

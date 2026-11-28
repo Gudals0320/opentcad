@@ -201,6 +201,7 @@ class SolveStep(_Strict):
     sweep: Sweep
     # 스윕하지 않는 전극의 고정 전압(전극 이름 -> 전압).
     bias: dict[str, Voltage] | None = None
+    extract_vth_ss: bool = True
 
 
 class Solver(_Strict):

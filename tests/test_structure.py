@@ -324,6 +324,25 @@ def test_solver_기본값():
     assert (s.potential_absolute_error, s.min_step, s.max_retries) == (1.0, 1e-4, 8)
 
 
+@pytest.mark.parametrize("flag", [None, True, False])
+def test_run_structure_덤프는_extract_vth_ss의_true만_생략한다(tmp_path, monkeypatch, flag):
+    from opentcad.run import runner
+
+    raw = base()
+    if flag is not None:
+        raw["solve"][0]["extract_vth_ss"] = flag
+    structure = validate_structure(raw, "t.yaml")
+    assert [entry.extract_vth_ss for entry in structure.solve] == [flag is not False, True]
+
+    dump_options = {"mode": "json", "by_alias": True}
+    expected = structure.model_dump(exclude={"solve": {"__all__": {"extract_vth_ss"}}}, **dump_options)
+    if flag is False:
+        expected["solve"][0]["extract_vth_ss"] = False
+    monkeypatch.setattr(runner, "_provenance", lambda ds: {})
+    run = runner._Run(None, structure, tmp_path, "", mesh="base", role="primary", parallel={})
+    assert run._meta()["structure"] == expected
+
+
 def test_독립된_오류_둘은_두_줄로_보고한다():
     data = apply_edits(base(), {"mesh.x.0.at": 0, "contacts.1.x": "2 um"})
     with pytest.raises(StructureError) as exc:
