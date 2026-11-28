@@ -100,7 +100,7 @@ n채널 평면형, 단위 폭당. Si x ∈ [0, 3] µm, 깊이 y ∈ [0, 1] µm(y
 | 밴드갭 축소 | n 쪽 1e20인 1단계 다이오드, 0.5 V | 순방향 전류 증가 | — |
 | Fermi–Dirac | 같은 n+/p, 열평형 | V_bi 증가 | 1e17 영역 ψ ≤ 1 mV |
 | 충돌 이온화 | 3단계 소자 L = 0.5 µm, V_g = V_d = 1.5 V | body 전류, I_d 증가 | 1단계 다이오드 0–0.6 V ≤ 1% |
-| density gradient | 3단계 소자 L = 2 µm, V_d = 0.05 V | V_th 증가, 계면 n 감소 | 1단계 다이오드 ≤ 1% |
+| density gradient | 3단계 소자 L = 2 µm, V_d = 0.05 V | V_th 증가, 계면 n 감소 | 1단계 다이오드 순방향 0.3–0.6 V ≤ 1% |
 
 Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4단계 참고값"). density gradient 근거 예제는 devsim/devsim_density_gradient(58bc1bb). 전류가 흐르는 조건의 결과는 진단으로 본다.
 
