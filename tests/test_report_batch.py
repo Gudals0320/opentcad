@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 import shutil
 from pathlib import Path
@@ -127,6 +128,14 @@ def test_same_input_gives_same_bytes(html, _base, tmp_path):
     copy = Path(shutil.copytree(_base, tmp_path / "again"))
     (copy / "report.html").unlink()
     assert build_batch_report(copy).read_bytes() == first
+
+
+def test_every_figure_text_is_ascii_with_hyphen_minus_for_negative_ticks(html):
+    svgs = [base64.b64decode(u[len(DATA_URI):]).decode("utf-8") for u in re.findall(rf'<img src="({re.escape(DATA_URI)}[^"]+)"', html)]
+    assert len(svgs) == 3 + len(LENGTHS)
+    for svg in svgs:
+        assert svg.isascii()  # <text>·눈금 레이블 주석 모두
+        assert "DejaVuSans-2212" not in svg  # 음수 부호 글리프 id(U+2212)
 
 
 def test_report_is_offline(html):

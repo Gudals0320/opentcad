@@ -1,21 +1,30 @@
 """배치 리포트 그림(SVG 바이트): V_th·ΔV_th·DIBL 대 L과 L별 I_d–V_g 한 쌍(계획 E-13).
 
 figures.py와 같은 RC·FIGSIZE·색 토큰·`_render`를 써서 같은 입력이면 바이트가 같고, 그림 안 글자는 ASCII(와 mathtext)뿐이다.
+음수 눈금의 부호는 U+2212가 아니라 ASCII 하이픈-마이너스다(`axes.unicode_minus`를 배치 그림에서만 끈다. 공용 RC는 그대로다).
 값은 `batch.py`가 batch-extract.json과 Liu 참고값(`verify.analytic`)에서 모아 `LengthPoint`로 넘긴다. 여기서는 계산하지 않는다.
 x축은 L(µm) 로그, 값이 없는 L은 그 곡선에서 빠진다. 곡선이 하나도 없는 그림은 "no data"로 비우고 한글 까닭은 HTML이 그림 아래에 보인다.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from matplotlib import rc_context
 from matplotlib.axes import Axes
 from matplotlib.ticker import NullLocator
 
-from opentcad.report.figures import COLOR_DEVSIM, COLOR_LIMIT, COLOR_REF, GRID, UM_PER_CM, _empty, _legend, _render
+from opentcad.report.figures import COLOR_DEVSIM, COLOR_LIMIT, COLOR_REF, GRID, UM_PER_CM, _empty, _legend
+from opentcad.report.figures import _render as _render_shared
 from opentcad.results import Run, extraction
+
+
+def _render(draw: Callable[[Axes], None]) -> bytes:
+    """공용 `_render`를 ASCII 마이너스로 부른다. 눈금 글자는 저장(savefig) 때 만들어지므로 그 호출 전체를 감싼다."""
+    with rc_context({"axes.unicode_minus": False}):
+        return _render_shared(draw)
 
 
 @dataclass(frozen=True)
