@@ -18,6 +18,7 @@ from opentcad.results import (
     write_batch_extraction,
     write_batch_meta,
 )
+from opentcad.verify import run_cards_batch
 
 UM = 1e-4
 SLOPE = 0.08  # 합성 곡선의 SS [V/dec]
@@ -142,6 +143,31 @@ def test_failed_child_is_a_row_error_and_a_table_error(tmp_path):
     assert short["vth_lin"] == pytest.approx(LIN[0.5], abs=1e-9)
     assert (short["vth_sat"], short["dibl"], short["ion"]) == (None, None, None)
     assert _entry(doc, 1.0)["dibl"] == pytest.approx(_dibl(LIN[1.0], SAT[1.0]), abs=1e-6)  # 다른 자식은 그대로
+
+
+def test_failed_reference_child_keeps_l_ref_and_nulls_dvth(tmp_path):
+    """F2 재현 꼴: 실패한 2 µm lin 자식 + 성공한 0.35 µm 두 V_d. 짧은 소자가 기준으로 승격되면 안 된다(E-10)."""
+    lin, sat = 0.896, 0.856
+    rows = [{"L": 2.0 * UM, "v_d": 0.05, "vth": 0.9},
+            {"L": 0.35 * UM, "v_d": 0.05, "vth": lin}, {"L": 0.35 * UM, "v_d": V_DD, "vth": sat}]
+    reference = default_label(2.0 * UM, 0.05)
+    doc = extract_batch(make_batch(tmp_path, rows, failed=(reference,)))
+    assert doc["l_ref"] == pytest.approx(2e-4, rel=1e-12)
+    ref_row = next(c for c in doc["children"] if c["label"] == reference)
+    assert (ref_row["vth"], ref_row["v_d"]) == ({"error": "자식 실행 실패(status failed)"}, None)
+    assert _entry(doc, 2.0)["vth_lin"] is None and _entry(doc, 2.0)["dvth_lin"] is None
+    short = _entry(doc, 0.35)
+    assert short["dvth_lin"] is None  # 기준 V_th가 없으므로 0 V가 아니라 null
+    assert short["vth_lin"] == pytest.approx(lin, abs=1e-9) and short["vth_sat"] == pytest.approx(sat, abs=1e-9)
+    assert short["dibl"] == pytest.approx(_dibl(lin, sat), abs=1e-6)
+    assert short["ion"] == pytest.approx(_ion(0.35, sat), rel=1e-9)
+    assert f"{reference}: vth: 자식 실행 실패(status failed)" in doc["errors"]
+    assert any("기준 길이 자식 실패" in e and "dvth_lin" in e for e in doc["errors"])
+    assert str(tmp_path) not in json.dumps(doc, ensure_ascii=False)
+    # 배치 카드는 이 표에서 예외 없이 판정 못 함 또는 해당 없음이다
+    batch = tmp_path / "synth-batch"
+    write_batch_extraction(batch)
+    assert [card.passed is not True for card in run_cards_batch(batch)] == [True, True, True]
 
 
 def _set_reason(batch, label: str, reason: str) -> None:
