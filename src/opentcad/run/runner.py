@@ -4,7 +4,7 @@
 ``assemble.drift_diffusion``, 켠 모델은 구조 파일의 ``physics.models``) -> 열평형 해 보관
 -> 구조 파일의 solve 항목마다 (모든 전극 0 V로 열평형 해를 되돌려 0 V에서 한 번 풀어 점 0으로 저장 ->
 고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
-``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). 단자 전류는 ``get_contact_current``
+``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
 DEVSIM 전역 상태를 쓰므로 호출자 스레드 하나에서만 부른다.
@@ -17,6 +17,8 @@ import json
 import platform
 import shutil
 import types
+from collections.abc import Callable
+from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 
@@ -274,11 +276,13 @@ class _Run:
         """전위만 -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None."""
         s = self.solver
         assemble.potential_only(self.ds, self.spec)
-        outcome = extract.dc_solve(
-            self.ds,
-            absolute_error=s.potential_absolute_error,
-            relative_error=s.relative_error,
-            maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
+        outcome = self._guarded(
+            lambda: extract.dc_solve(
+                self.ds,
+                absolute_error=s.potential_absolute_error,
+                relative_error=s.relative_error,
+                maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
+            )
         )
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
         if not outcome.converged:
@@ -387,12 +391,24 @@ class _Run:
                 return result
         return None
 
+    def _guarded(self, solve: Callable[[], SolveOutcome]) -> SolveOutcome:
+        """solve 하나를 NaN 해로부터 지킨다(B-11): 해를 보관하고 풀어, 수렴이라 했는데 해가 유한하지 않으면
+        보관한 해로 되돌리고 미수렴으로 바꾼다(반복 수·오차는 DEVSIM 값 그대로). 보관·검사는 읽기뿐이다."""
+        before = extract.solution_values(self.ds, self.info)
+        outcome = solve()
+        if outcome.converged and not extract.solution_finite(self.ds, self.info):
+            extract.restore_solution(self.ds, self.info, before)
+            return replace(outcome, converged=False)
+        return outcome
+
     def _solve(self, maximum_iterations: int) -> SolveOutcome:
-        return extract.dc_solve(
-            self.ds,
-            absolute_error=self.solver.absolute_error,
-            relative_error=self.solver.relative_error,
-            maximum_iterations=maximum_iterations,
+        return self._guarded(
+            lambda: extract.dc_solve(
+                self.ds,
+                absolute_error=self.solver.absolute_error,
+                relative_error=self.solver.relative_error,
+                maximum_iterations=maximum_iterations,
+            )
         )
 
     # 기록 -----------------------------------------------------------------

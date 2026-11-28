@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+import types
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,7 @@ from opentcad.engine import set_precision
 from opentcad.physics import assemble
 from opentcad.physics.contacts import set_bias
 from opentcad.results import load_run
-from opentcad.run import EQUILIBRIUM_MAX_ITERATIONS, SolveOutcome, extract, ramp, run_structure, targets
+from opentcad.run import EQUILIBRIUM_MAX_ITERATIONS, SolveOutcome, extract, ramp, run_structure, runner, targets
 from opentcad.run.device import build_device, structure_spec
 from opentcad.run.sweep import grid, point_count
 from opentcad.structure import load_structure, validate_structure
@@ -224,6 +225,71 @@ def test_extended_jump_fails_to_converge_and_keeps_solution(ds):
         assert set(after[region]) == set(arrays) == {"Potential", "Electrons", "Holes"}
         for name, array in arrays.items():
             assert np.array_equal(after[region][name], array), (region, name)
+
+
+def assembled_run(ds, tmp_path, *, drift_diffusion: bool = True) -> runner._Run:
+    """1D 다이오드를 조립한 ``_Run``(전위만 풀어 둔 뒤 ``drift_diffusion``이면 열평형까지 푼다). 기록기는 쓰지 않는다."""
+    structure = example_structure()
+    run = runner._Run(ds, structure, tmp_path, "", mesh="base", role="primary", parallel={"threads": 1, "jobs": 1})
+    set_precision(ds, True)
+    run.info = build_device(ds, structure, run.spec)
+    assemble.potential_only(ds, run.spec)
+    if drift_diffusion:
+        s = structure.solver
+        potential = {"absolute_error": s.potential_absolute_error, "relative_error": s.relative_error}
+        assert extract.dc_solve(ds, maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS, **potential).converged
+        assemble.drift_diffusion(ds, run.spec)
+        assert run._solve(EQUILIBRIUM_MAX_ITERATIONS).converged
+    return run
+
+
+def poison_after_solve(ds, monkeypatch, device: str, name: str) -> None:
+    """DEVSIM이 수렴이라고 하되 해가 NaN인 solve를 흉내 낸다(B-11): 실제 solve 뒤 ``name`` 노드 하나를 nan으로 바꾼다."""
+    real_solve = ds.solve
+
+    def solve(**kwargs):
+        info = real_solve(**kwargs)
+        values = ds.get_node_model_values(device=device, region="si", name=name)
+        values[len(values) // 2] = float("nan")
+        ds.set_node_values(device=device, region="si", name=name, values=values)
+        return info
+
+    monkeypatch.setattr(ds, "solve", solve)
+
+
+def test_solution_finite_rejects_one_nan_node(ds, tmp_path):
+    run = assembled_run(ds, tmp_path)
+    assert extract.solution_finite(ds, run.info) is True
+    values = ds.get_node_model_values(device=run.info.device, region="si", name="Electrons")
+    values[3] = float("nan")
+    ds.set_node_values(device=run.info.device, region="si", name="Electrons", values=values)
+    assert extract.solution_finite(ds, run.info) is False
+
+
+def test_solve_with_nan_solution_restores_previous_solution_and_reports_not_converged(ds, tmp_path, monkeypatch):
+    """DEVSIM이 converged True로 돌려줘도 해가 NaN이면 solve 직전 해로 되돌리고 미수렴으로 돌려준다."""
+    run = assembled_run(ds, tmp_path)
+    before = extract.solution_values(ds, run.info)
+    set_bias(ds, run.info.device, "anode", 0.05)
+    poison_after_solve(ds, monkeypatch, run.info.device, "Electrons")
+    outcome = run._solve(EQUILIBRIUM_MAX_ITERATIONS)
+    assert outcome.converged is False and outcome.iterations >= 1
+    after = extract.solution_values(ds, run.info)
+    assert after.keys() == before.keys()
+    for region, arrays in before.items():
+        assert after[region].keys() == arrays.keys()
+        for name, array in arrays.items():
+            assert after[region][name].tobytes() == array.tobytes(), (region, name)
+
+
+def test_equilibrate_rejects_nan_in_potential_only_solve(ds, tmp_path, monkeypatch):
+    """전위만 푸는 첫 solve(Electrons·Holes 없음)도 NaN 해를 수렴으로 받지 않는다: 열평형 실패(None)."""
+    run = assembled_run(ds, tmp_path, drift_diffusion=False)
+    logged = []
+    run.writer = types.SimpleNamespace(log_attempt=lambda **row: logged.append(row))
+    poison_after_solve(ds, monkeypatch, run.info.device, "Potential")
+    assert run._equilibrate() is None
+    assert [row["converged"] for row in logged if "converged" in row] == [False]
 
 
 @pytest.fixture(scope="module")
