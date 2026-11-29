@@ -134,7 +134,9 @@ def test_unchanged_place_missing_value_is_failure(tmp_path):
     assert card.passed is False
 
 
-def test_model_without_estimate_is_failure_not_not_applicable(tmp_path):
+def test_model_without_estimate_is_failure_not_not_applicable(tmp_path, monkeypatch):
+    monkeypatch.delitem(cards_compare.RUN_ESTIMATES, II)  # 판정 모델로 선언됐지만 어림 함수가 없는 모델 대역
+    assert II not in cards_compare.ESTIMATES
     card = _s45(_compare_batch(tmp_path, II, {"unknown": 1.0}), II)
     assert card.passed is False and "어림 함수 없음" in card.details["reason"]
 

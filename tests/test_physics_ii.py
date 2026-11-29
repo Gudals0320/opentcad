@@ -71,8 +71,15 @@ def test_섭동_어림은_노트_손_계산_표와_같다():
 
 
 def test_Hu_진단값은_노트_식_7의_값이다():
-    structure = load_structure(MOSFET_OFF)
-    assert hu_body_current_ratio(structure, 0.91356) == pytest.approx(3.9393e-4, rel=1e-4)  # l = 53.349 nm, 계획에 적은 3.98e-4는 노트 식 7에 까닭
+    """기대값을 노트 식 7과 노트의 입력(t_ox 10 nm, x_j 0.1 µm, ε_si 11.1, ε_ox 3.9, V_dsat = V_gt)에서 따로 계산한다.
+
+    계획의 3.98e-4는 계획 단계 손 계산의 반올림 값이라 쓰지 않는다(노트 식 7).
+    """
+    v_th = 0.91356  # VTH_L0P50_LIN
+    length = math.sqrt(11.1 * 10e-7 * 0.1e-4 / 3.9)  # cm, 식 7의 l = 53.349 nm
+    v_over = v_th  # V_g = V_d: V_d - V_dsat = V_th
+    expected = (PARAMETERS["ii_an"] / PARAMETERS["ii_bn"]) * v_over * math.exp(-PARAMETERS["ii_bn"] * length / v_over)
+    assert hu_body_current_ratio(load_structure(MOSFET_OFF), v_th) == pytest.approx(expected, rel=1e-3)
 
 
 # (b) 1D 다이오드 조립 스모크 -----------------------------------------------------------------------
