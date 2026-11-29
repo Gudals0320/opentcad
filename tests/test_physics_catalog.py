@@ -42,6 +42,7 @@ TABLE = [
     ("bandgap_narrowing.slotboom", ("continuity",), None, {1, 2}, "bandgap_narrowing.md"),
     ("statistics.fermi_dirac", ("continuity",), None, {1, 2}, "fermi_dirac.md"),
     ("velocity_saturation.philips_fulljac", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
+    ("impact_ionization.vanoverstraeten", ("continuity",), None, {1, 2}, "impact_ionization.md"),
 ]
 
 KLA_2D = [
@@ -100,6 +101,9 @@ def test_모델별_파라미터_이름_개수():
     assert len(parameters("velocity_saturation.philips")) == 2
     assert parameters("bandgap_narrowing.slotboom") == ("bgn_V0", "bgn_N0", "bgn_C")
     assert parameters("statistics.fermi_dirac") == ("N_c", "N_v")
+    assert parameters("impact_ionization.vanoverstraeten") == (
+        "ii_an", "ii_bn", "ii_ap_lo", "ii_bp_lo", "ii_ap_hi", "ii_bp_hi", "ii_E0"
+    )
     assert "r5" in parameters("mobility.klaassen") and "vsat_e" in parameters("velocity_saturation.philips")
     assert parameters("poisson") == parameters("mobility.constant") == ()
     assert parameters("velocity_saturation.philips_fulljac") == ()  # 파라미터는 philips 행을 쓴다(PARAMETER_OWNER)
@@ -254,10 +258,13 @@ def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(m
 
 
 def test_R8_R9_이름_표와_확장_모델():
-    assert models.EDGE_ONLY == frozenset({"bandgap_narrowing.slotboom", "statistics.fermi_dirac"})
+    assert models.EDGE_ONLY == frozenset(
+        {"bandgap_narrowing.slotboom", "statistics.fermi_dirac", "impact_ionization.vanoverstraeten"}
+    )
     assert models.BOLTZMANN_ONLY == frozenset({"statistics.fermi_dirac"})
     assert models.EXTENDED == (
-        "velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac", "velocity_saturation.philips_fulljac"
+        "velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac", "velocity_saturation.philips_fulljac",
+        "impact_ionization.vanoverstraeten",
     )
     assert models.VS_FULLJAC not in models.EDGE_ONLY  # 요소 전류 위의 모델이라 R8 대상이 아니다
 
@@ -276,6 +283,19 @@ def test_R8_실제_이름_BGN은_요소_전류와_함께_거부되고_1D_edge_�
         ("4", f"'{bgn}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
     ]
     assert check([*BASE_2D, bgn], 2) == [] and check([*BASE_2D[:2], "srh", "mobility.constant", bgn], 1) == []
+
+
+def test_R8_실제_이름_II는_요소_전류와_함께_거부되고_edge_전류와_BGN_FD_조합은_통과한다():
+    ii = models.IMPACT_IONIZATION
+    expected = [
+        ("4", f"'{ii}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    assert check([*BASE_2D, "continuity.electron_element", ii], 2) == expected
+    assert check([*BASE_2D, ii, "continuity.electron_element"], 2) == expected  # 위치는 뒤에 나온 모델의 번호
+    for names, dimension in (([*BASE_2D, ii], 2), ([*BASE_2D[:2], "srh", "mobility.constant", ii], 1),
+                             ([*BASE_2D, models.BANDGAP_NARROWING, ii], 1), ([*BASE_2D, models.FERMI_DIRAC, ii], 1),
+                             ([*BASE_2D, models.BANDGAP_NARROWING, models.FERMI_DIRAC, ii], 2)):
+        assert check(names, dimension) == [], names
 
 
 def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():

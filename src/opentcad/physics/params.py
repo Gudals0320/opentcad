@@ -197,6 +197,39 @@ _FERMI_DIRAC = {
     ),
 }
 
+_VAN_OVERSTRAETEN = "문헌: R. van Overstraeten, H. de Man, Solid-State Electron. 13, 583–608 (1970)"
+_II = "impact_ionization.vanoverstraeten"
+_IMPACT_IONIZATION = {
+    "ii_an": ParamSpec(
+        "ii_an", "dimensionless", 7.03e5, f"{_VAN_OVERSTRAETEN} 전자 a(전 전계), ii_an = 7.03e5", "충돌 이온화 전자 계수 a",
+        model=_II, unit="1/cm",
+    ),
+    "ii_bn": ParamSpec(
+        "ii_bn", "dimensionless", 1.231e6, f"{_VAN_OVERSTRAETEN} 전자 b, ii_bn = 1.231e6", "충돌 이온화 전자 계수 b",
+        model=_II, unit="V/cm",
+    ),
+    "ii_ap_lo": ParamSpec(
+        "ii_ap_lo", "dimensionless", 1.582e6, f"{_VAN_OVERSTRAETEN} 정공 a(E < 4e5 V/cm), ii_ap_lo = 1.582e6",
+        "충돌 이온화 정공 계수 a(낮은 전계 구간)", model=_II, unit="1/cm",
+    ),
+    "ii_bp_lo": ParamSpec(
+        "ii_bp_lo", "dimensionless", 2.036e6, f"{_VAN_OVERSTRAETEN} 정공 b(E < 4e5 V/cm), ii_bp_lo = 2.036e6",
+        "충돌 이온화 정공 계수 b(낮은 전계 구간)", model=_II, unit="V/cm",
+    ),
+    "ii_ap_hi": ParamSpec(
+        "ii_ap_hi", "dimensionless", 6.71e5, f"{_VAN_OVERSTRAETEN} 정공 a(E ≥ 4e5 V/cm), ii_ap_hi = 6.71e5",
+        "충돌 이온화 정공 계수 a(높은 전계 구간)", model=_II, unit="1/cm",
+    ),
+    "ii_bp_hi": ParamSpec(
+        "ii_bp_hi", "dimensionless", 1.693e6, f"{_VAN_OVERSTRAETEN} 정공 b(E ≥ 4e5 V/cm), ii_bp_hi = 1.693e6",
+        "충돌 이온화 정공 계수 b(높은 전계 구간)", model=_II, unit="V/cm",
+    ),
+    "ii_E0": ParamSpec(
+        "ii_E0", "dimensionless", 4.0e5, f"{_VAN_OVERSTRAETEN} 정공 전계 구간 경계, ii_E0 = 4.0e5",
+        "충돌 이온화 정공 계수의 전계 구간 경계 E_0", model=_II, unit="V/cm",
+    ),
+}
+
 # 재료별 파라미터 표.
 MATERIALS: dict[str, dict[str, ParamSpec]] = {
     "Si": {
@@ -233,6 +266,7 @@ MATERIALS: dict[str, dict[str, ParamSpec]] = {
         **_PHILIPS_SURFACE,
         **_BANDGAP_NARROWING,
         **_FERMI_DIRAC,
+        **_IMPACT_IONIZATION,
     },
     "SiO2": {
         "eps_r": ParamSpec(

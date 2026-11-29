@@ -26,6 +26,7 @@ import numpy as np
 
 from opentcad.physics.bandgap_narrowing import estimate_forward_increase
 from opentcad.physics.fermi_dirac import estimate_vbi_shift
+from opentcad.physics.impact_ionization import estimate_body_current, ii_parameters
 from opentcad.physics.models import parameter_models
 from opentcad.physics.params import MATERIAL_CLASS, parse_overrides, resolve_material
 from opentcad.physics.velocity_saturation import estimate_ion_change
@@ -38,6 +39,7 @@ VS = "velocity_saturation.philips"
 VS_FULLJAC = "velocity_saturation.philips_fulljac"  # 같은 식·같은 어림·같은 판정(velocity_saturation.md 7.4)
 BGN = "bandgap_narrowing.slotboom"
 FD = "statistics.fermi_dirac"
+II = "impact_ionization.vanoverstraeten"
 
 # 다이오드 "바뀌지 않을 곳" 범위(V). 비교 추출(`write_comparison_extraction`)이 호출자에게서 받는다(B-13).
 II_DIODE_RANGE = (0.0, 0.6)  # 충돌 이온화: 1단계 다이오드 0–0.6 V
@@ -48,6 +50,7 @@ DG_DIODE_RANGE = (0.3, 0.6)  # density gradient: 순방향 0.3–0.6 V(head 결�
 VTH_L0P50_LIN = 0.91356
 ION_GATE_VOLTAGE = 1.5  # B-13 `ion_rel`의 V_g
 BGN_BIAS = 0.5  # B-13 `i_fwd_rel`의 anode 전압
+II_DIODE_LIMIT = 0.01  # 충돌 이온화 다이오드 0–0.6 V에서 바뀔 수 있는 최대 오차(testing 4단계 표 1%, impact_ionization.md 식 6)
 
 TOL_S4_4 = 1e-6  # S2-1(상대)·S2-2(V)·S2-3(상대)와 같다
 THRESHOLD_FACTOR = 1e6  # §0.4: |I_O| < 1e6 × I_floor인 전류는 비교하지 않는다
@@ -75,7 +78,7 @@ def _vs_estimate(off: Structure, on: Structure) -> float:
     return estimate_ion_change(mosfet_geometry(off).L, ION_GATE_VOLTAGE - VTH_L0P50_LIN, p["mu_n"].value, p["vsat_e"].value)
 
 
-# 모델 -> 어림 함수(끈 구조, 켠 구조). 어림하는 칸은 `_CHECKS`의 "ratio" 판정 하나다. 충돌 이온화는 할 일 18, density gradient는 할 일 19가 더한다.
+# 모델 -> 어림 함수(끈 구조, 켠 구조). 어림하는 칸은 `_CHECKS`의 "ratio" 판정 하나다. density gradient는 할 일 19가 더한다.
 ESTIMATES: dict[str, Callable[[Structure, Structure], float]] = {
     VS: _vs_estimate,
     VS_FULLJAC: _vs_estimate,
@@ -84,9 +87,19 @@ ESTIMATES: dict[str, Callable[[Structure, Structure], float]] = {
 }
 
 
+def _ii_estimate(off: Structure, on: Structure, off_run: Path, solve: str) -> float:
+    """`ib_rel` 어림: 끈 자식의 판정점 필드로 계산한 섭동 어림 I_b,est를 같은 점 I_d,off로 나눈다(impact_ionization.md 식 5). 파라미터는 켠 구조의 값이다."""
+    estimate = estimate_body_current(off_run, solve, ii_parameters(on))
+    return estimate.body / estimate.drain
+
+
+# 끈 자식의 결과 폴더에서 필드를 읽는 어림(끈 구조, 켠 구조, 끈 자식 run 폴더, 끈 자식 solve 이름).
+RUN_ESTIMATES: dict[str, Callable[[Structure, Structure, Path, str], float]] = {II: _ii_estimate}
+
+
 @dataclass(frozen=True)
 class _Check:
-    """비교 행 하나의 판정. "ratio"는 부호(`sign`)와 delta/어림 비, "unchanged"는 |delta| ≤ `limit`이다."""
+    """비교 행 하나의 판정. "ratio"는 부호(`sign`)와 delta/어림 비, "sign"은 부호만, "unchanged"는 |delta| ≤ `limit`이다."""
 
     quantity: str
     kind: str
@@ -99,6 +112,11 @@ _CHECKS: dict[str, tuple[_Check, ...]] = {
     VS: (_Check("ion_rel", "ratio", sign=-1), _Check("id_lin_rel", "unchanged", limit=0.05)),  # Ion 감소, V_d 0.05 V I_d ≤ 5%
     BGN: (_Check("i_fwd_rel", "ratio", sign=1),),  # 순방향 전류 증가
     FD: (_Check("vbi_shift", "ratio", sign=1), _Check("psi_p_neutral", "unchanged", limit=1e-3)),  # V_bi 증가, 1e17 영역 ψ ≤ 1 mV
+    II: (  # body 전류 증가(어림 비), I_d 증가(부호만), 1단계 다이오드 0–0.6 V ≤ 1%
+        _Check("ib_rel", "ratio", sign=1),
+        _Check("id_rel", "sign", sign=1),
+        _Check("diode_max_rel", "unchanged", limit=II_DIODE_LIMIT),
+    ),
 }
 _CHECKS[VS_FULLJAC] = _CHECKS[VS]  # philips 행과 같은 내용
 
@@ -310,10 +328,15 @@ def _relative_error(batch_dir: Path, meta: dict, label: str) -> float | None:
         return None
 
 
-def _structure(batch_dir: Path, meta: dict, label: str) -> Structure:
+def _child(meta: dict, label: str) -> dict:
     child = next((c for c in meta["children"] if c.get("label") == label), None)
     if child is None:
         raise _Unjudged(f"batch.json에 자식 {label}이 없다")
+    return child
+
+
+def _structure(batch_dir: Path, meta: dict, label: str) -> Structure:
+    child = _child(meta, label)
     try:
         return load_structure(batch_dir / child["path"] / "input.yaml")
     except Exception as exc:  # StructureError·OSError: 구조를 못 읽으면 어림도 못 한다
@@ -335,8 +358,16 @@ def _s4_5_check(batch_dir: Path, meta: dict, model: str, spec: _Check, row: dict
         return check
     check["sign"] = spec.sign
     check["sign_ok"] = delta * spec.sign > 0.0
+    if spec.kind == "sign":
+        check["passed"] = check["sign_ok"]
+        return check
     try:
-        estimate = ESTIMATES[model](_structure(batch_dir, meta, row["off"]), _structure(batch_dir, meta, row["on"]))
+        off, on = _structure(batch_dir, meta, row["off"]), _structure(batch_dir, meta, row["on"])
+        if model in RUN_ESTIMATES:
+            child = _child(meta, row["off"])
+            estimate = RUN_ESTIMATES[model](off, on, batch_dir / child["path"], child["solve"])
+        else:
+            estimate = ESTIMATES[model](off, on)
     except _Unjudged as exc:
         check["reason"] = str(exc)
         return check
@@ -351,7 +382,7 @@ def _s4_5_check(batch_dir: Path, meta: dict, model: str, spec: _Check, row: dict
 
 def _card_s4_5(batch_dir: Path, meta: dict, model: str, rows: list[dict] | None, extraction_error: str | None) -> Card:
     card_id = f"S4-5:{model}"
-    if model not in ESTIMATES or model not in _CHECKS:
+    if model not in _CHECKS or not (model in ESTIMATES or model in RUN_ESTIMATES):
         return _unjudged(card_id, S4_5_TITLE, S4_5_LIMIT, S4_5_UNIT, "어림 함수 없음")
     if rows is None:
         return _unjudged(card_id, S4_5_TITLE, S4_5_LIMIT, S4_5_UNIT, f"판정 못 함: {extraction_error}")

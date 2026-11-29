@@ -130,6 +130,8 @@ def test_모델_카탈로그_이름():
         "velocity_saturation.philips",
         "bandgap_narrowing.slotboom",
         "statistics.fermi_dirac",
+        "velocity_saturation.philips_fulljac",
+        "impact_ionization.vanoverstraeten",
     ]
 
 
@@ -201,6 +203,26 @@ def test_FD_파라미터_표는_문헌_값과_출처를_갖는다():
     assert len(r) == 8 + 2 and r["N_c"].source == OVERRIDE
     assert devsim_parameters("Si", r, 300.0)["N_v"] == 1.04e19
     assert "N_c" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
+
+
+def test_II_파라미터_표는_문헌_값과_단위_출처를_갖는다():
+    specs = _model_specs("impact_ionization.vanoverstraeten")
+    assert {n: (s.default, s.display_unit) for n, s in specs.items()} == {
+        "ii_an": (7.03e5, "1/cm"),
+        "ii_bn": (1.231e6, "V/cm"),
+        "ii_ap_lo": (1.582e6, "1/cm"),
+        "ii_bp_lo": (2.036e6, "V/cm"),
+        "ii_ap_hi": (6.71e5, "1/cm"),
+        "ii_bp_hi": (1.693e6, "V/cm"),
+        "ii_E0": (4.0e5, "V/cm"),
+    }
+    assert all("R. van Overstraeten, H. de Man, Solid-State Electron. 13, 583–608 (1970)" in s.source for s in specs.values())
+    r = resolve_material("Si", {"ii_E0": 5e5}, models=["impact_ionization.vanoverstraeten"])
+    assert len(r) == 8 + 7 and r["ii_E0"].source == OVERRIDE and r["ii_E0"].unit == "V/cm"
+    assert devsim_parameters("Si", r, 300.0)["ii_an"] == 7.03e5
+    assert "ii_an" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
+    overrides, issues = parse_overrides({"Si": {"ii_an": "8e5", "ii_bn": 1.3e6}})
+    assert issues == [] and overrides["Si"] == {"ii_an": 8e5, "ii_bn": 1.3e6}
 
 
 def test_기존_8개는_model이_없고_1단계_표가_그대로다():

@@ -31,6 +31,7 @@ from opentcad.physics import (
     effective_potential,
     element_continuity,
     fermi_dirac,
+    impact_ionization,
     interfaces,
     klaassen,
     mobility_constant,
@@ -240,6 +241,10 @@ def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
                 effective_potential.create_srh(ds, device, region, shifts)
         for contact in ohmic:
             effective_potential.create_contact_models(ds, device, contact.name, shifts)
+
+    if models.IMPACT_IONIZATION in on:  # 생성항: 위에서 만든(또는 유효 전위로 다시 정의한) edge 전류를 이름으로 읽고 연속 방정식을 다시 정의한다(impact_ionization.md 식 4)
+        for region in semiconductors:
+            impact_ionization.create_impact_ionization(ds, device, region)
 
     if "continuity.electron_element" in on:
         current = element_continuity.CURRENT
