@@ -1,4 +1,4 @@
-"""충돌 이온화: van Overstraeten–de Man 이온화 계수 α(E∥J)로 전자·정공 연속 방정식에 쌍 생성항을 더한다.
+"""충돌 이온화: van Overstraeten–de Man 이온화 계수 α(E∥J, 매끄러운 전류 방향 사영)로 전자·정공 연속 방정식에 쌍 생성항을 더한다.
 
 출처: 문헌: R. van Overstraeten, H. de Man, Solid-State Electron. 13, 583-608 (1970) (이온화 계수 α = a exp(-b/F)).
 연속 방정식에 생성항을 edge 부피로 적분하는 틀(EdgeNodeVolume, edge_node0·1_volume_model, edge_volume_model)은
@@ -38,6 +38,11 @@ GENERATION_HOLE = "II_G_p"  # 정공 방정식의 edge 부피 모델 = -II_G
 _ENDS = ("n0", "n1")
 _VARIABLES = ("Electrons", "Holes", "Potential")
 _CARRIERS = (("n", "ElectronCurrent"), ("p", "HoleCurrent"))
+# 구동력(식 3a–3c)의 수치 정규화 상수. 1 V/cm 바닥처럼 물리 파라미터가 아니다(문헌 출처 없음, 값과 근거는 노트 2절 (라)).
+DRIVE_J0 = 1e-3  # 전류 방향 표시를 잇는 폭 j0 (A/cm^2, 식 3a)
+DRIVE_W = 100.0  # max(0, x)를 잇는 폭 w (V/cm, 식 3c)
+_J0_SQ = repr(DRIVE_J0**2)
+_W_SQ = repr(DRIVE_W**2)
 
 
 def _sign(model: str) -> str:
@@ -46,14 +51,20 @@ def _sign(model: str) -> str:
 
 
 def _create_drive(ds: ModuleType, device: str, region: str, carrier: str, current: str) -> None:
-    """구동력 `II_F_<c>`와 Potential 도함수(식 3). 전류 방향 표시(E J > 0)의 도함수는 0이다."""
-    force = f"II_F_{carrier}"
-    create_edge_model(ds, device, region, force, f"ifelse(ElectricField*{current} > 0, abs(ElectricField), 0) + 1")  # (식 3)
-    for end in _ENDS:
-        create_edge_model(
-            ds, device, region, f"{force}:Potential@{end}",
-            f"ifelse(ElectricField*{current} > 0, {_sign('ElectricField')}*ElectricField:Potential@{end}, 0)",
-        )
+    """구동력 `II_F_<c>`(식 3a–3c)와 Potential·Electrons·Holes 양 끝 손 도함수(식 3d). DEVSIM 2.12 식에 sqrt가 없어 pow(·, 0.5)를 쓴다."""
+    s, x, force = f"II_s_{carrier}", f"II_x_{carrier}", f"II_F_{carrier}"
+    create_edge_model(ds, device, region, s, f"pow({current}*{current} + {_J0_SQ}, 0.5)")  # (식 3a)
+    create_edge_model(ds, device, region, f"II_a_{carrier}", f"{current}/{s}")  # dx/dE (식 3d)
+    create_edge_model(ds, device, region, f"II_b_{carrier}", f"ElectricField*{_J0_SQ}/({s}*{s}*{s})")  # dx/dJ (식 3d)
+    create_edge_model(ds, device, region, x, f"ElectricField*II_a_{carrier}")  # (식 3b)
+    create_edge_model(ds, device, region, force, f"0.5*({x} + pow({x}*{x} + {_W_SQ}, 0.5)) + 1")  # (식 3c)
+    create_edge_model(ds, device, region, f"II_dsm_{carrier}", f"0.5*(1 + {x}/pow({x}*{x} + {_W_SQ}, 0.5))")  # dF/dx (식 3d)
+    for variable in _VARIABLES:
+        for end in _ENDS:
+            terms = [f"II_b_{carrier}*{current}:{variable}@{end}"]
+            if variable == "Potential":
+                terms.append(f"ElectricField:Potential@{end}*II_a_{carrier}")
+            create_edge_model(ds, device, region, f"{force}:{variable}@{end}", f"II_dsm_{carrier}*({' + '.join(terms)})")  # (식 3d)
 
 
 def _create_alpha(ds: ModuleType, device: str, region: str, carrier: str) -> None:
@@ -95,8 +106,7 @@ def create_impact_ionization(ds: ModuleType, device: str, region: str) -> None:
         for end in _ENDS:
             terms = []
             for carrier, current in _CARRIERS:
-                if variable == "Potential":  # 구동력은 전위에만 기댄다
-                    terms.append(f"II_dalpha_{carrier}*II_F_{carrier}:Potential@{end}*abs({current})")
+                terms.append(f"II_dalpha_{carrier}*II_F_{carrier}:{variable}@{end}*abs({current})")  # 구동력은 세 변수 모두에 기댄다(식 3d)
                 terms.append(f"II_alpha_{carrier}*{_sign(current)}*{current}:{variable}@{end}")
             create_edge_model(ds, device, region, f"{GENERATION}:{variable}@{end}", f"{ACTIVE}*({' + '.join(terms)})")
             create_edge_model(ds, device, region, f"{GENERATION_HOLE}:{variable}@{end}", f"-{GENERATION}:{variable}@{end}")
@@ -127,9 +137,10 @@ def ionization_coefficients(field: np.ndarray | float, parameters: Mapping[str, 
 
 
 def drive_field(e_field: np.ndarray, current: np.ndarray) -> np.ndarray:
-    """전류 방향 전계 구동력(식 3): E J > 0이면 |E|, 아니면 0, 여기에 1 V/cm."""
+    """전류 방향 전계 구동력(식 3a–3c): max(0, E J/|J|)의 매끄러운 꼴에 1 V/cm. 켠 실행의 `II_F_<c>`와 같은 식·상수다."""
     e_field, current = np.asarray(e_field, dtype=float), np.asarray(current, dtype=float)
-    return np.where(e_field * current > 0, np.abs(e_field), 0.0) + 1.0
+    projected = e_field * current / np.sqrt(current * current + DRIVE_J0**2)  # (식 3a, 3b)
+    return 0.5 * (projected + np.sqrt(projected * projected + DRIVE_W**2)) + 1.0  # (식 3c)
 
 
 def body_current_from_edges(
