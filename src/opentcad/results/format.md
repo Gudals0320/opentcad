@@ -213,7 +213,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 | `status` | `"running"`(시작 때), `"ok"`, `"failed"`. 모든 자식이 ok이고 mesh_half가 있으면 그것도 ok일 때만 ok |
 | `mesh_check` | `--mesh-check`로 돌렸는가 |
 | `parallel` | `{jobs, threads, threads_policy, core_budget, memory_jobs}`. 동시 실행 설정과 코어·메모리 예산. 기록용 |
-| `parallel.threads_policy` | `"fixed"`(`--threads`·API `threads`를 주어 모든 자식이 그 값) 또는 `"dynamic"`(주지 않아 부모가 자식 스레드 수를 다시 나눔, 아래). `threads`는 고정이면 준 값, 동적이면 첫 묶음(`min(jobs, 작업 수)`개) 가운데 가장 큰 자식의 시작 값 |
+| `parallel.threads_policy` | `"fixed"`(`--threads`·API `threads`를 주어 모든 자식이 그 값) 또는 `"dynamic"`(주지 않아 부모가 자식 스레드 수를 다시 나눔, 아래). `threads`는 고정이면 준 값, 동적이면 `default_threads(jobs)`(코어 예산 ÷ `jobs`, 1–6). 남는 코어의 +1 몫은 자식의 배분값에만 쓰고 이 값에는 넣지 않는다 |
 | `parallel.memory_jobs` | `{available_gib, reserve_gib, task_estimates_gib, jobs_mem, cap, chosen}`. 시작 때 가용 물리 메모리, 예약 4 GiB, 실행 작업 목록 순서(mesh-half 먼저)의 어림값, 메모리 한도, mesh-check 상한(6, 일반 배치는 null), 실제 선택한 `jobs` |
 | `children` | 목록 파일 순서(끝난 순서가 아니다)의 `[{label, path, structure, solve, status, exit_code, reason, mesh_half}]` |
 | `provenance` | `{created, wall_time_s, host, versions}` |
