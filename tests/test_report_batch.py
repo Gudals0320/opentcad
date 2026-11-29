@@ -26,6 +26,7 @@ from _batch_synth import (
 )
 
 from opentcad.report import batch as report_batch
+from opentcad.report.batch import TURN_ON_ORDER
 from opentcad.report import build_batch_report, figures_compare
 from opentcad.results import (
     Run,
@@ -263,8 +264,9 @@ def test_compare_report_has_s4_4_on_top_and_a_section_with_figures_table_and_car
         section = _model_html(cmp_html, model)
         assert len(re.findall(r"<img ", section)) == count, model
         assert f'id="card-S4-5:{model}"' in section and "<h3>차이 표</h3>" in section, model
-        assert ("켜는 순서" in section) == (model in ("velocity_saturation.philips", "impact_ionization.vanoverstraeten",
-                                                               "density_gradient.electron")), model
+        assert section.count("켜는 순서") == 1, model  # 모든 모델 절에 바이어스 경로 한 줄(MOSFET 문장은 그대로)
+        assert (TURN_ON_ORDER in section) == (model in ("velocity_saturation.philips", "impact_ionization.vanoverstraeten",
+                                                        "density_gradient.electron")), model
     # 바뀌지 않을 곳 표: 속도 포화 선형 쌈, 충돌 이온화 다이오드 쌈
     assert "id_lin_rel" in _model_html(cmp_html, "velocity_saturation.philips").split("<h3>바뀌지 않을 곳</h3>")[1]
     assert "diode_max_rel" in _model_html(cmp_html, "impact_ionization.vanoverstraeten").split("<h3>바뀌지 않을 곳</h3>")[1]
@@ -328,6 +330,26 @@ def test_newton_table_and_figure_come_from_the_solver_log_and_relative_error(tmp
     off, on = rows["off"], rows["on"]
     assert off == ["-", "3", "6", "5", "3", "0"]  # relative_error, 점, 반복 최대·평균, 시도 합, 재시도 점
     assert on == ["1.000e-10", "3", "9", "7", "4", "1"]  # 점 2는 시도 둘, 마지막 시도의 반복 수 9
+
+
+def _bias_path_line(section: str) -> str:
+    (line,) = re.findall(r'<p class="sub">(켜는 순서[^<]*)</p>', section)
+    return line
+
+
+def test_diode_sections_have_one_bias_path_line_built_from_the_children_sweeps(tmp_path):
+    batch = _build_compare(tmp_path, ("bgn", "fd"))
+    text = build_batch_report(batch).read_text(encoding="utf-8")
+    for model in ("bandgap_narrowing.slotboom", "statistics.fermi_dirac"):
+        assert _bias_path_line(_model_html(text, model)) == "켜는 순서: 열평형 → anode 순방향 0–0.8 V", model
+    for label, to in (("bgn-off", 0.6), ("bgn-on", 0.6)):  # 줄은 자식 스윕 선언을 따른다
+        edit_run_json(batch / label, lambda doc, to=to: doc["sweeps"][0].update({"to": to}))
+    edit_run_json(batch / "fd-off", lambda doc: doc["sweeps"][0].update({"from": 0.0, "to": -0.4}))
+    (batch / "report.html").unlink()
+    text = build_batch_report(batch).read_text(encoding="utf-8")
+    assert _bias_path_line(_model_html(text, "bandgap_narrowing.slotboom")) == "켜는 순서: 열평형 → anode 순방향 0–0.6 V"
+    assert _bias_path_line(_model_html(text, "statistics.fermi_dirac")) == (
+        "켜는 순서: 열평형 → anode 역방향 0–-0.4 V / 열평형 → anode 순방향 0–0.8 V")  # 끈·켠 경로가 다르면 둘 다 쓴다
 
 
 def test_dg_section_has_the_diode_point_by_point_table_with_the_judged_range_and_failed_on_rows(tmp_path):

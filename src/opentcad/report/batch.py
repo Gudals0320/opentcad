@@ -742,13 +742,36 @@ def _is_mosfet_entry(entry: dict) -> bool:
     return entry["model"] == VS or (entry["model"] in (IMPACT_IONIZATION, DENSITY_GRADIENT) and not entry.get("invariant"))
 
 
+def _sweep_path(run: Run, solve: str) -> str:
+    """스윕 선언의 바이어스 경로(다이오드): 열평형에서 스윕 전극을 시작 전압에서 끝 전압까지."""
+    decl = _decl(run, solve)
+    return f"열평형 → {decl['contact']} {'순방향' if decl['to'] >= 0 else '역방향'} {decl['from']:g}–{decl['to']:g} V"
+
+
+def _bias_path_line(entries: list[dict], runs: list[dict], solves: list[dict]) -> str:
+    """MOSFET 항목이 없는 절의 바이어스 경로 한 줄. 읽을 수 있는 자식 스윕 선언마다 경로를 만들어 서로 다르면 모두 쓴다."""
+    paths = []
+    for entry, entry_runs, entry_solves in zip(entries, runs, solves, strict=True):
+        for side in ("off", "on"):
+            run = entry_runs[side][0]
+            if run is None:
+                continue
+            try:
+                paths.append(_sweep_path(run, entry_solves[side]))
+            except _READ_ERRORS:
+                continue
+    return f'<p class="sub">켜는 순서: {_esc(" / ".join(dict.fromkeys(paths)))}</p>' if paths else ""
+
+
 def _model_section(batch_dir: Path, children: dict[str, dict], model: str, entries: list[dict], rows: list[dict],
                    card: dict | None) -> str:
     """모델 하나의 절: 겹친 곡선, 차이 표, 바뀌지 않을 곳, 그 모델 카드, 점별 Newton 반복."""
-    figures, newton_figures, newton_rows, point_tables = [], [], [], []
+    figures, newton_figures, newton_rows, point_tables, entry_runs, entry_solves = [], [], [], [], [], []
     for entry in entries:
         runs = {side: _compare_run(batch_dir, children, entry[side]) for side in ("off", "on")}
         solves = {side: (children.get(entry[side]) or {}).get("solve") for side in ("off", "on")}
+        entry_runs.append(runs)
+        entry_solves.append(solves)
         figures += _entry_figures(runs, solves, entry)
         figure, newton, point_table = _newton(runs, solves, entry)
         newton_figures.append(figure)
@@ -764,6 +787,8 @@ def _model_section(batch_dir: Path, children: dict[str, dict], model: str, entri
     parts = [f'<section id="model-{re.sub(r"[^A-Za-z0-9]+", "-", model)}">', f"<h2>{_esc(model)}</h2>"]
     if any(_is_mosfet_entry(e) for e in entries):
         parts.append(f'<p class="sub">{TURN_ON_ORDER}</p>')
+    else:
+        parts.append(_bias_path_line(entries, entry_runs, entry_solves))
     parts += ["<h3>겹친 곡선</h3>", f'<div class="figs">\n{chr(10).join(figures)}\n</div>']
     parts += ["<h3>차이 표</h3>", _table(_headers("양", "쌍", "끈", "켬", "차이", "어림", "비", "부호", "판정"),
                                         "\n".join(diff) or '<tr><td colspan="9">판정하는 양이 없다</td></tr>', "wide xwide")]
