@@ -628,4 +628,3 @@ def test_compare_batch_diagnostic_child_failure_keeps_batch_status_ok(tmp_path):
     (row,) = meta["diagnostics_children"]
     assert row["label"] == bad.label and row["status"] == "failed" and row["reason"]
     assert meta["diagnostic"] == [bad.label] and meta["compare"] == [] and meta["reference"] == {}
-

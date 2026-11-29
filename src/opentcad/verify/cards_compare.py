@@ -5,7 +5,8 @@
 
 S4-4(카드 하나): batch.json `reference` 맵의 레이블마다 그 기준 폴더(`<sweep>.iv.csv`, `fields.npz`, `mesh.npz`, 할 일 2 꼴)와 자식 결과를
 S2-1…S2-3 방법으로 비교한다(`tests/stage2/s2_compare.py`와 같은 허용 1e-6): S2-1 단자 전류 `In`·`Ip`의 점별 상대차(|I_O| < 1e6 × I_floor인 값은
-§0.4 제외), S2-2 모든 영역 전위의 절대차(V), S2-3 반도체 영역 n·p의 상대차. 기준 폴더는 절대 경로 `path_abs`로 찾는다.
+§0.4 제외; 반도체 접촉이 모두 같은 전압인 점은 비교 대상이 아니고, 남은 점 중 값이 하나 이상 비교된 점이 80% 이상이어야 한다),
+S2-2 모든 영역 전위의 절대차(V), S2-3 반도체 영역 n·p의 상대차. 기준 폴더는 절대 경로 `path_abs`로 찾는다.
 S4-5(모델마다 카드 하나, id `S4-5:<모델>`): 켰을 때 칸의 부호, 비 = delta/어림이 0.3–3, 바뀌지 않을 곳이 한도 안.
 
 판정하지 못하면(자식 실패, 필드·행 없음, 값 null, 어림 함수 없음) passed False와 까닭이다(검토 r4 B1). passed None(해당 없음)은
@@ -48,6 +49,7 @@ BGN_BIAS = 0.5  # B-13 `i_fwd_rel`의 anode 전압
 
 TOL_S4_4 = 1e-6  # S2-1(상대)·S2-2(V)·S2-3(상대)와 같다
 THRESHOLD_FACTOR = 1e6  # §0.4: |I_O| < 1e6 × I_floor인 전류는 비교하지 않는다
+COVERAGE_MIN = 0.8  # S2-1(`tests/stage2/s2_compare.py` COVERAGE_MIN): 비교 대상 점 중 전류 값이 하나 이상 비교된 점의 비율
 RATIO_RANGE = (0.3, 3.0)  # S4-5: 어림의 0.3–3배
 
 S4_4 = ("S4-4", "모델 끔: 이전 결과와 같음(S2-1…S2-3)", 1.0, "허용 대비")
@@ -139,8 +141,12 @@ def _noise_floor(columns: dict[str, np.ndarray]) -> float:
 # S4-4 ---------------------------------------------------------------------------------------
 
 
-def _compare_currents(ref: dict[str, np.ndarray], new: dict[str, np.ndarray]) -> dict:
-    """S2-1: 점·전극마다 전자·정공 전류 상대차 e_k의 최댓값(문턱 아래와 기준이 0인 값은 뺀다)."""
+def compare_currents(ref: dict[str, np.ndarray], new: dict[str, np.ndarray], semiconductor_contacts: set[str]) -> dict:
+    """S2-1(`tests/stage2/s2_compare.py` `s2_1`과 같은 규칙, tests를 import하지 않고 다시 쓴다).
+
+    점·전극마다 전자·정공 전류 상대차 e_k의 최댓값(문턱 아래와 기준이 0인 값은 뺀다). 반도체 접촉이 모두 같은 전압인 점은 전류가 이론상 0이라
+    비교 대상이 아니다. 덮개 `coverage` = (남은 점 중 값이 하나 이상 비교된 점) / (남은 점), `covered`는 `coverage` ≥ 0.8이다.
+    """
     if ref.keys() != new.keys():
         raise _Unjudged("I–V 열이 기준과 다르다")
     if not (np.array_equal(ref["point"], new["point"]) and all(
@@ -149,11 +155,17 @@ def _compare_currents(ref: dict[str, np.ndarray], new: dict[str, np.ndarray]) ->
     if not all(np.all(np.isfinite(column)) for column in (*ref.values(), *new.values())):
         raise _Unjudged("I–V에 유한하지 않은 값이 있다")
     threshold = THRESHOLD_FACTOR * max(_noise_floor(ref), _noise_floor(new))
+    contacts = [name[2:] for name in ref if name.startswith("V_")]
+    semiconductor = [c for c in contacts if c in semiconductor_contacts]
+    volts = np.stack([ref[f"V_{c}"] for c in semiconductor]) if semiconductor else np.zeros((0, len(ref["point"])))
+    kept = np.any(volts != volts[:1], axis=0) if semiconductor else np.zeros(len(ref["point"]), dtype=bool)
+    comparable = np.zeros_like(kept)
     e_max, where, n_compared = 0.0, None, 0
-    for contact in (name[2:] for name in ref if name.startswith("V_")):
+    for contact in contacts:
         for carrier in ("In", "Ip"):
             old, now = ref[f"{carrier}_{contact}"], new[f"{carrier}_{contact}"]
-            used = (np.abs(old) >= threshold) & (old != 0.0)
+            used = kept & (np.abs(old) >= threshold) & (old != 0.0)
+            comparable |= used
             n_compared += int(used.sum())
             if used.any():
                 error = np.abs(now[used] - old[used]) / np.abs(old[used])
@@ -161,8 +173,13 @@ def _compare_currents(ref: dict[str, np.ndarray], new: dict[str, np.ndarray]) ->
                 if error[k] > e_max or where is None:
                     e_max, where = float(error[k]), {"point": int(ref["point"][used][k]), "contact": contact, "carrier": carrier}
     if n_compared == 0:
-        raise _Unjudged("비교한 전류 값이 없다(모두 문턱 1e6 × I_floor 아래)")
-    return {"e_max": e_max, "where": where, "n_compared": n_compared, "threshold": threshold}
+        raise _Unjudged("비교한 전류 값이 없다(반도체 접촉이 모두 같은 전압이거나 모두 문턱 1e6 × I_floor 아래)")
+    n_points = int(kept.sum())
+    n_points_compared = int(comparable.sum())
+    coverage = n_points_compared / n_points
+    return {"e_max": e_max, "where": where, "n_compared": n_compared, "threshold": threshold, "n_points": n_points,
+            "n_points_excluded": int(len(kept) - n_points), "n_points_compared": n_points_compared, "coverage": coverage,
+            "coverage_min": COVERAGE_MIN, "covered": coverage >= COVERAGE_MIN}
 
 
 def _compare_fields(ref_dir: Path, run, solve: str) -> dict:
@@ -232,10 +249,17 @@ def _s4_4_label(batch_dir: Path, meta: dict, label: str, reference: dict) -> dic
         ref_dir = Path(reference["path_abs"])
     except (KeyError, TypeError):
         raise _Unjudged("batch.json reference에 path_abs가 없다") from None
-    currents = _compare_currents(_read_iv(ref_dir / f"{solve}.iv.csv"), run.sweeps[solve].columns)
+    semiconductor = {name for name, per_region in run.mesh.contacts.items()
+                     if any(MATERIAL_CLASS.get(run.mesh.regions[region].material) == "semiconductor" for region in per_region)}
+    currents = compare_currents(_read_iv(ref_dir / f"{solve}.iv.csv"), run.sweeps[solve].columns, semiconductor)
     fields = _compare_fields(ref_dir, run, solve)
     worst = max(currents["e_max"] / TOL_S4_4, fields["psi_max_v"] / TOL_S4_4, fields["carrier_rel_max"] / TOL_S4_4)
-    return {"passed": worst <= 1.0, "value": worst, "path": reference.get("path"), "s2_1": currents, "s2_2_s2_3": fields}
+    label = {"passed": worst <= 1.0 and currents["covered"], "value": worst, "path": reference.get("path"), "s2_1": currents,
+             "s2_2_s2_3": fields}
+    if not currents["covered"]:
+        label["reason"] = (f"S2-1 비교 덮개 부족: 비교 대상 {currents['n_points']}점 중 {currents['n_points_compared']}점만 비교됨"
+                           f"({currents['coverage']:.1%} < {COVERAGE_MIN:.0%})")
+    return label
 
 
 def _unjudged(card_id: str, title: str, limit: float, unit: str, reason: str) -> Card:
@@ -255,7 +279,7 @@ def _card_s4_4(batch_dir: Path, meta: dict) -> Card:
         except _Unjudged as exc:
             labels[label] = {"passed": False, "reason": str(exc)}
             unjudged[label] = str(exc)
-    details: dict = {"tolerance": TOL_S4_4, "threshold_factor": THRESHOLD_FACTOR, "labels": labels}
+    details: dict = {"tolerance": TOL_S4_4, "threshold_factor": THRESHOLD_FACTOR, "coverage_min": COVERAGE_MIN, "labels": labels}
     if unjudged:
         details["reason"] = "판정 못 함: " + "; ".join(f"{label}: {reason}" for label, reason in unjudged.items())
         return Card(card_id, title, False, None, limit, unit, details)

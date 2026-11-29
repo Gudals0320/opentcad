@@ -17,7 +17,7 @@ import pytest
 from _batch_synth import make_batch
 
 from opentcad.results import RunWriter, load_batch_meta, write_batch_extraction, write_batch_meta
-from opentcad.verify import run_cards_batch, run_cards_compare, write_verify_batch, write_verify_compare
+from opentcad.verify import cards_compare, run_cards_batch, run_cards_compare, write_verify_batch, write_verify_compare
 from opentcad.verify.cards_compare import DG_DIODE_RANGE, ESTIMATES, II_DIODE_RANGE, VTH_L0P50_LIN
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "models"
@@ -260,6 +260,41 @@ def test_S4_4_terminal_current_relative_error_limit_1e_6(tmp_path, e, passed, ki
     card = _s44(_compare4(tmp_path, lambda s: _scale(s, e, kind=kind)))
     assert card.passed is passed, card.details
     assert card.value == pytest.approx(e / 1e-6, rel=1e-6)
+
+
+def test_S4_4_fails_when_fewer_than_80_percent_of_points_are_comparable(tmp_path):
+    """S2-1 덮개: 최대 상대차가 1e-6 아래여도 비교된 점이 80% 미만이면 실패한다(점 0은 열평형 같은 점이라 제외)."""
+    def edit(state):
+        state["In"]["anode"][0] = 3e-12  # I_floor 3e-12 -> 문턱 3e-6: 점 1(In 1e-6, Ip 2e-7)은 비교 못 하고 점 2(In 4e-6)는 비교한다
+
+    card = _s44(_compare4(tmp_path, edit))
+    assert card.passed is False, card.details
+    label = card.details["labels"]["pn.forward"]
+    s2_1 = label["s2_1"]
+    assert s2_1["e_max"] == 0.0 and card.value == 0.0
+    assert (s2_1["n_points"], s2_1["n_points_excluded"], s2_1["n_points_compared"], s2_1["coverage"]) == (2, 1, 1, 0.5)
+    assert "덮개" in label["reason"]
+
+
+def _iv_columns(n_small: int) -> dict[str, np.ndarray]:
+    """7점 I–V. 점 0·1은 반도체 접촉(anode·cathode)이 같은 전압(점 1은 gate만 1 V)이라 제외 대상, 점 2…6이 5점이고 그 뒤쪽 n_small점의 전류는 문턱(1e-6) 아래다."""
+    zero = np.zeros(7)
+    in_anode = np.full(7, 1e-3)
+    in_anode[:2] = (1e-12, 0.0)
+    in_anode[7 - n_small:] = 1e-9
+    return {"point": np.arange(7.0), "V_anode": np.array([0.0, 0.0, 0.2, 0.3, 0.4, 0.5, 0.6]), "V_cathode": zero,
+            "V_gate": np.array([0.0, 1.0, 0.2, 0.3, 0.4, 0.5, 0.6]), "In_anode": in_anode, "Ip_anode": zero, "I_anode": in_anode,
+            "In_cathode": -in_anode, "Ip_cathode": zero, "I_cathode": -in_anode, "In_gate": zero, "Ip_gate": zero, "I_gate": zero}
+
+
+@pytest.mark.parametrize(("n_small", "coverage", "covered"), [(0, 1.0, True), (1, 0.8, True), (2, 0.6, False)])
+def test_compare_currents_coverage_is_80_percent_of_points_without_equal_semiconductor_voltage(n_small, coverage, covered):
+    """제외는 반도체 접촉(anode·cathode)이 같은 전압인 점만이다(gate는 보지 않는다). 점 1을 세면 6점 중 4점(0.667)이라 경계가 어긋난다."""
+    ref = _iv_columns(n_small)
+    result = cards_compare.compare_currents(ref, {name: column.copy() for name, column in ref.items()}, {"anode", "cathode"})
+    assert (result["n_points"], result["n_points_excluded"]) == (5, 2)
+    assert result["coverage"] == pytest.approx(coverage) and result["covered"] is covered
+    assert result["e_max"] == 0.0
 
 
 @pytest.mark.parametrize(("region", "quantity"), [("si", "Potential"), ("ox", "Potential")])
