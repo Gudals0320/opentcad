@@ -5,10 +5,12 @@ children:
   - diode-n20-bgn.yaml
   - diode-n20-fd.yaml
   - diode-off.yaml
+  - diode-ii.yaml
   - diode-dg.yaml
   - mos-L0p50-vsoff.yaml
   - mos-L0p50-vs.yaml
   - mos-L0p50-off.yaml
+  - mos-L0p50-ii.yaml
   - mos-L2p00-off.yaml
   - mos-L2p00-dg.yaml
 compare:
@@ -16,6 +18,8 @@ compare:
   - {model: statistics.fermi_dirac, "off": diode-n20-off.forward, "on": diode-n20-fd.forward}
   - {model: velocity_saturation.philips_fulljac, "off": mos-L0p50-vsoff.sat, "on": mos-L0p50-vs.sat}
   - {model: velocity_saturation.philips_fulljac, "off": mos-L0p50-vsoff.lin, "on": mos-L0p50-vs.lin, invariant: true}
+  - {model: impact_ionization.vanoverstraeten, "off": mos-L0p50-off.sat, "on": mos-L0p50-ii.sat}
+  - {model: impact_ionization.vanoverstraeten, "off": diode-off.forward, "on": diode-ii.forward, invariant: true}
   - {model: density_gradient.electron, "off": mos-L2p00-off.idvg, "on": mos-L2p00-dg.idvg}
   - {model: density_gradient.electron, "off": diode-off.forward, "on": diode-dg.forward, invariant: true}
 reference:

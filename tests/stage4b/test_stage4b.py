@@ -16,6 +16,7 @@ pytestmark = pytest.mark.slow
 BGN = "bandgap_narrowing.slotboom"
 FD = "statistics.fermi_dirac"
 VS = "velocity_saturation.philips_fulljac"
+II = "impact_ionization.vanoverstraeten"
 DG = "density_gradient.electron"
 
 REFERENCE_LABELS = {
@@ -84,6 +85,21 @@ def test_S4_5_fd_vbi_increase(comparison_cards):
 def test_S4_5_fd_neutral_psi_unchanged(comparison_cards):
     check = model_check(comparison_cards, FD, "psi_p_neutral")
     assert 0 <= check["delta"] <= 1e-3, check
+
+
+def test_S4_5_ii_body_current(comparison_cards):
+    check = model_check(comparison_cards, II, "ib_rel")
+    assert check["delta"] > 0 and 0.3 <= check["ratio"] <= 3, check
+
+
+def test_S4_5_ii_drain_increase(comparison_cards):
+    check = model_check(comparison_cards, II, "id_rel")
+    assert check["delta"] > 0, check
+
+
+def test_S4_5_ii_diode_unchanged(comparison_cards):
+    check = model_check(comparison_cards, II, "diode_max_rel")
+    assert 0 <= check["delta"] <= 0.01, check
 
 
 def test_S4_5_dg_vth_increase(comparison_cards):
