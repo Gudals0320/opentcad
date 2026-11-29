@@ -4,21 +4,33 @@
 Liu 참고값(ΔV_th·DIBL)만 카드와 같은 함수(`verify.analytic.liu_inputs`·`liu_reference`)로 L마다 자식 run.json에서 계산한다.
 그림은 SVG base64 data URI <img>이고 JS·외부 링크·외부 파일이 없다. 스타일·배지·카드 행·그림 상자는 `report.html`을 다시 쓴다.
 같은 입력이면 바이트가 같다(시각·경로·호스트를 넣지 않는다). 계산할 수 없는 칸은 "해당 없음"과 까닭이고, 그릴 수 없는 그림은 비우고 "그림 없음: 까닭"이다.
+
+모델 비교 배치(batch-extract.json kind `model_compare`, 계획 B-15)는 같은 머리·카드·자식 절에 L 절 대신 모델마다 한 절(겹친 곡선, 차이 표, 바뀌지 않을 곳,
+그 모델 카드, 점별 Newton 반복)과 진단 자식 표를 쓴다. 4a 배치의 출력 바이트는 그대로다.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from string import Template
 from urllib.parse import quote
 
-from opentcad.report import figures_batch
+import numpy as np
+
+from opentcad.physics.params import MATERIAL_CLASS
+from opentcad.report import figures_batch, figures_compare
 from opentcad.report.figures_batch import LengthPoint, blank, gate_curve
+from opentcad.report.figures_compare import Curve, PointCounts
 from opentcad.report.html import (
     CSS,
     MOSFET_CSS,
+    STATUS_LABEL,
     SWEEP_STATUS,
     VERIFY_SCHEMA_VERSION,
     _badge,
@@ -28,11 +40,13 @@ from opentcad.report.html import (
     _num,
 )
 from opentcad.results import ResultsError, Run, load_batch_meta, load_run
-from opentcad.results.batch import LENGTH_RTOL
-from opentcad.results.extraction import LINEAR_DRAIN_VOLTAGE
+from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND
+from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fixed_bias_rows
 from opentcad.verify.analytic import liu_inputs, liu_reference
+from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS
 
 UM_PER_CM = 1e4
+NM_PER_CM = 1e7
 
 # 10열 L 표는 머리글을 줄바꿈해 960 px 폭에 담고, 좁은 화면에서는 html.py와 같은 인라인 overflow-x 상자 안에서 가로로 민다.
 BATCH_CSS = "table.xwide{min-width:44rem}\ntable.xwide thead th{white-space:normal}\n"
@@ -48,7 +62,8 @@ SERIES_CAPTIONS = {
 
 LIU_FIGURES = ("dvth_vs_l", "dibl_vs_l")
 
-PAGE = Template("""<!doctype html>
+# 4a 배치 페이지와 모델 비교 페이지가 머리·카드 절·자식 절을 함께 쓴다(붙인 글은 4a 페이지 원문과 같다).
+_PAGE_HEAD = """<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
@@ -74,7 +89,9 @@ $cards
 </table>
 </div>
 </section>
-<section id="lengths">
+"""
+
+_PAGE_LENGTHS = """<section id="lengths">
 <h2>L 표</h2>
 <div style="overflow-x:auto">
 <table class="wide xwide">
@@ -97,7 +114,9 @@ $figures
 $idvg
 </div>
 </section>
-<section id="children">
+"""
+
+_PAGE_CHILDREN = """<section id="children">
 <h2>자식 실행</h2>
 <div style="overflow-x:auto">
 <table class="wide">
@@ -111,7 +130,36 @@ $children
 </main>
 </body>
 </html>
-""")
+"""
+
+PAGE = Template(_PAGE_HEAD + _PAGE_LENGTHS + _PAGE_CHILDREN)
+
+_PAGE_MODELS = """<section id="reference">
+<h2>기준 비교(S4-4)</h2>
+<div style="overflow-x:auto">
+<table class="wide xwide">
+<thead><tr><th>레이블</th><th>판정</th><th>허용 대비</th><th>S2-1 e_max</th><th>덮개</th><th>S2-2 ψ (V)</th><th>S2-3 상대차</th><th>까닭</th></tr></thead>
+<tbody>
+$reference
+</tbody>
+</table>
+</div>
+</section>
+$models
+<section id="diagnostics">
+<h2>진단 자식</h2>
+<div style="overflow-x:auto">
+<table class="wide">
+<thead><tr><th>레이블</th><th>상태</th><th>마지막 수렴점</th><th>실패 까닭</th></tr></thead>
+<tbody>
+$diagnostics
+</tbody>
+</table>
+</div>
+</section>
+"""
+
+COMPARE_PAGE = Template(_PAGE_HEAD + _PAGE_MODELS + _PAGE_CHILDREN)
 
 
 def _read_json(path: Path) -> dict:
@@ -304,7 +352,8 @@ def _child_row(batch_dir: Path, child: dict, extract_rows: dict[str, dict]) -> s
 
 
 def _summary(meta: dict, cards: list[dict]) -> tuple[str, str]:
-    children = meta["children"]
+    children = [c for c in meta["children"] if not c.get("diagnostic")]  # 진단 자식(B-12)의 실패는 자식 성공에 넣지 않는다(표시는 진단 자식 표)
+    diagnostic = [c for c in meta["children"] if c.get("diagnostic")]
     ok = sum(1 for c in children if c["status"] == "ok")
     warnings = sum(1 for c in cards if c["passed"] is False and c.get("severity", "error") == "warning")
     failed = sum(1 for c in cards if c["passed"] is False) - warnings
@@ -315,13 +364,454 @@ def _summary(meta: dict, cards: list[dict]) -> tuple[str, str]:
         ("pass" if passed == len(cards) else "", f"{passed} / {len(cards)}", "카드 통과"),
         ("fail" if failed else "", str(failed), "카드 실패"),
         ("", str(sum(1 for c in cards if c["passed"] is None)), "해당 없음"),
+        *([("", f"{sum(1 for c in diagnostic if c['status'] == 'ok')} / {len(diagnostic)}", "진단 자식 성공")] if diagnostic else []),
     ]
     stats = "".join(f'<div class="stat {kind}"><b>{_esc(value)}</b><span>{label}</span></div>' for kind, value, label in tiles)
     return stats, f'배치 · mesh-check {"예" if meta.get("mesh_check") else "아니오"}'
 
 
+# 모델 비교(B-12·B-15) ---------------------------------------------------------------------
+
+IMPACT_IONIZATION = "impact_ionization.vanoverstraeten"
+DENSITY_GRADIENT = "density_gradient.electron"
+INTERFACE_WINDOW_CM = 5e-6  # 계면 근처 n(y) 단면이 보이는 깊이(50 nm)
+NODE_TOLERANCE_CM = 1e-12  # y = 0 계면 노드와 같은 x 열을 가르는 좌표 허용치(results.batch의 계면 노드 규칙과 같다)
+# 좋은 화면에서 h2가 넘치지 않게(모델 이름이 길다)하고 소절 제목 크기를 정한다. 모델 비교 페이지에만 더해 4a 페이지 바이트를 지킨다.
+COMPARE_CSS = "h2{overflow-wrap:anywhere}\nh3{margin:var(--s4) 0 var(--s2);font-size:var(--fs-m)}\n"
+TURN_ON_ORDER = ("켜는 순서: 열평형(모든 전극 0 V) → 고정 바이어스 drain을 0 V에서 목표까지 ramp → gate 스윕. "
+                 "끈 자식도 같은 바이어스 경로다.")
+
+
+class _Unreadable(Exception):
+    """그림에 쓸 값을 읽을 수 없다(까닭이 글이다)."""
+
+
+_READ_ERRORS = (ResultsError, _Unreadable, KeyError, IndexError, StopIteration, ValueError)
+
+
+def _read_reason(exc: Exception) -> str:
+    if isinstance(exc, ResultsError):
+        return exc.reason
+    if isinstance(exc, KeyError):
+        return f"결과에 필요한 키가 없다: {exc.args[0]}"
+    return str(exc) if isinstance(exc, _Unreadable) else f"{type(exc).__name__}: {exc}"
+
+
+def _decl(run: Run, solve: str) -> dict:
+    return next(d for d in run.meta["sweeps"] if d["name"] == solve)
+
+
+def _sweep_curve(run: Run, solve: str, role: str | None = None) -> Curve:
+    """스윕의 (스윕 전극 전압, 전류). role이 None이면 스윕 전극 자신의 전류(다이오드, 0 V 열평형 점은 뺀다), 아니면 MOSFET의 그 역할 전극 전류다. 고정 바이어스 행만이다."""
+    decl = _decl(run, solve)
+    columns = run.sweeps[solve].columns
+    rows = fixed_bias_rows(columns, decl.get("bias") or {})
+    voltage = columns[f"V_{decl['contact']}"]
+    if role is None:
+        rows &= np.abs(voltage) > BIAS_TOLERANCE  # 열평형 점의 전류는 잡음 수준이라 로그 축을 늘린다
+    contact = decl["contact"] if role is None else run.device["roles"][role]
+    return Curve(voltage[rows], columns[f"I_{contact}"][rows])
+
+
+def _equilibrium_potential(run: Run, solve: str) -> Curve:
+    """점 0(열평형)의 반도체 영역 ψ(x). x는 µm이다."""
+    region = next(name for name, r in run.mesh.regions.items() if MATERIAL_CLASS.get(r.material) == "semiconductor")
+    x = run.mesh.regions[region].coords[:, 0]
+    order = np.argsort(x, kind="stable")
+    return Curve(x[order] * UM_PER_CM, run.fields(solve, 0).node[region]["Potential"][order])
+
+
+def _interface_profile(run: Run, solve: str) -> Curve:
+    """마지막 점에서 계면 채널 가운데 노드의 x 열을 따라 계면에서 INTERFACE_WINDOW_CM 까지의 n(y). y는 nm다.
+
+    계면 채널 가운데 노드는 results.batch `n_interface_ratio`가 쓰는 규칙(y = 0이고 x가 게이트 영역 가운데에 가장 가까운 노드)이다.
+    """
+    device = run.device
+    region = device["semiconductor_region"]
+    gate_x = run.mesh.regions[device["gate_region"]].coords[:, 0]
+    middle = (float(np.min(gate_x)) + float(np.max(gate_x))) / 2
+    coords = run.mesh.regions[region].coords
+    channel = np.flatnonzero(np.abs(coords[:, 1]) <= NODE_TOLERANCE_CM)
+    if channel.size == 0:
+        raise _Unreadable("y = 0인 계면 채널 노드가 없다")
+    x0 = coords[channel[np.argmin(np.abs(coords[channel, 0] - middle))], 0]
+    column = np.flatnonzero((np.abs(coords[:, 0] - x0) <= NODE_TOLERANCE_CM) & (coords[:, 1] <= INTERFACE_WINDOW_CM))
+    if column.size < 2:
+        raise _Unreadable(f"계면 열에 {INTERFACE_WINDOW_CM * NM_PER_CM:g} nm 안의 노드가 둘 미만이다")
+    column = column[np.argsort(coords[column, 1], kind="stable")]
+    decl = _decl(run, solve)
+    columns = run.sweeps[solve].columns
+    point = int(columns["point"][fixed_bias_rows(columns, decl.get("bias") or {})][-1])
+    electrons = run.fields(solve, point).node[region]["Electrons"]
+    return Curve(coords[column, 1] * NM_PER_CM, electrons[column])
+
+
+def _point_counts(run: Run, solve: str) -> PointCounts:
+    """요청 점마다 마지막 시도의 반복 수와 그 점의 시도 수(solver_log.csv 총계 행)."""
+    log = run.solver_log()
+    rows = np.flatnonzero((log["sweep"] == solve) & (log["region"] == "") & (log["point"] >= 0))
+    if rows.size == 0:
+        raise _Unreadable("solver_log.csv에 이 스윕의 점 기록이 없다")
+    last: dict[int, int] = {}
+    attempts: dict[int, int] = {}
+    for r in rows:
+        point = int(log["point"][r])
+        last[point] = int(log["iterations"][r])
+        attempts[point] = attempts.get(point, 0) + 1
+    points = sorted(last)
+    return PointCounts(np.array(points), np.array([last[k] for k in points]), np.array([attempts[k] for k in points]))
+
+
+@dataclass(frozen=True)
+class _FigureSpec:
+    """쌓 그림 하나: 자식 한쪽에서 곡선을 읽는 함수와 그리는 함수, HTML alt·설명."""
+
+    getter: Callable[[Run, str], Curve]
+    draw: Callable[[Curve | None, Curve | None], bytes]
+    alt: str
+    caption: str
+
+
+_ID_VG_LIN = _FigureSpec(
+    partial(_sweep_curve, role="drain"),
+    partial(figures_compare.overlay, xlabel="$V_g$ (V)", ylabel="$I_d$ (A/cm)", title="Id-Vg (linear)"),
+    "I_d–V_g 켜·끈 겹친 그래프", "I_d–V_g(선형 축).")
+_ID_VG_LOG = _FigureSpec(
+    partial(_sweep_curve, role="drain"),
+    partial(figures_compare.overlay, xlabel="$V_g$ (V)", ylabel="$|I_d|$ (A/cm)", title="Id-Vg (log)", log_y=True),
+    "|I_d|–V_g 켜·끈 겹친 로그 그래프", "|I_d|–V_g(로그 축).")
+_IBODY_VG = _FigureSpec(
+    partial(_sweep_curve, role="body"),
+    partial(figures_compare.overlay, xlabel="$V_g$ (V)", ylabel="$|I_{body}|$ (A/cm)", title="Ibody-Vg (log)", log_y=True),
+    "|I_body|–V_g 켜·끈 겹친 로그 그래프", "|I_body|–V_g(로그 축).")
+_IV_LOG = _FigureSpec(
+    _sweep_curve,
+    partial(figures_compare.overlay, xlabel="$V$ (V)", ylabel="$|I|$ (A/cm$^2$)", title="I-V (log)", log_y=True),
+    "|I|–V 켜·끈 겹친 로그 그래프", "스윕 전극 전류 |I|–V(로그 축).")
+_PSI_X = _FigureSpec(
+    _equilibrium_potential,
+    partial(figures_compare.overlay, xlabel="$x$ ($\\mu$m)", ylabel="$\\psi$ (V)", title="equilibrium"),
+    "열평형 전위 켜·끈 겹친 그래프", "열평형 전위 ψ(x). x는 µm.")
+_INTERFACE_N = _FigureSpec(
+    _interface_profile,
+    partial(figures_compare.overlay, xlabel="$y$ (nm)", ylabel="$n$ (cm$^{-3}$)", title="n(y) at interface column", log_y=True),
+    "계면 근처 n(y) 켜·끈 겹친 로그 그래프",
+    f"마지막 점에서 계면 채널 가운데 노드 열의 n(y)(계면에서 {INTERFACE_WINDOW_CM * NM_PER_CM:g} nm 까지, 로그 축).")
+
+# (모델, invariant) -> 그 쌍의 그림. 해당하는 쌍 종류는 B-12 표와 같다(충돌 이온화 쌍은 sat만 있다).
+FIGURE_SPECS: dict[tuple[str, bool], tuple[_FigureSpec, ...]] = {
+    (VS, False): (_ID_VG_LIN,),
+    (VS, True): (_ID_VG_LIN,),
+    (BGN, False): (_IV_LOG,),
+    (FD, False): (_PSI_X,),
+    (IMPACT_IONIZATION, False): (_ID_VG_LOG, _IBODY_VG),
+    (IMPACT_IONIZATION, True): (_IV_LOG,),
+    (DENSITY_GRADIENT, False): (_ID_VG_LOG, _INTERFACE_N),
+    (DENSITY_GRADIENT, True): (_IV_LOG,),
+}
+
+
+def _compare_run(batch_dir: Path, children: dict[str, dict], label: str) -> tuple[Run | None, str | None]:
+    """비교 자식 하나의 (run, 못 읽은 까닭)."""
+    child = children.get(label)
+    if child is None:
+        return None, f"{label}: 자식이 없다"
+    if child["status"] != "ok":
+        return None, _failure(child)
+    run = _load_child(batch_dir, child["path"])
+    return (run, None) if run is not None else (None, f"{label}: run.json을 읽을 수 없다")
+
+
+def _bias_text(runs: dict[str, tuple[Run | None, str | None]], solves: dict[str, str | None]) -> str:
+    """스윕 선언의 고정 바이어스 문장(읽을 수 있는 첫 자식 기준). 고정 바이어스가 없으면 빈 글이다."""
+    for side in ("off", "on"):
+        run = runs[side][0]
+        if run is None:
+            continue
+        try:
+            bias = _decl(run, solves[side]).get("bias") or {}
+        except _READ_ERRORS:
+            continue
+        return " 고정 바이어스 " + ", ".join(f"V_{c} = {v:g} V" for c, v in bias.items()) + "." if bias else ""
+    return ""
+
+
+def _entry_figures(runs: dict[str, tuple[Run | None, str | None]], solves: dict[str, str | None], entry: dict) -> list[str]:
+    """compare 항목 하나의 겹친 곡선 그림. 못 읽은 쪽은 그리지 않고 그 까닭을 그림 아래에 적는다(둘 다 없으면 그림이 빈다)."""
+    figures = []
+    bias = _bias_text(runs, solves)
+    for spec in FIGURE_SPECS.get((entry["model"], bool(entry.get("invariant"))), ()):
+        curves: dict[str, Curve | None] = {}
+        reasons = []
+        for side in ("off", "on"):
+            run, why = runs[side]
+            curves[side] = None
+            if run is not None:
+                try:
+                    curves[side] = spec.getter(run, solves[side])
+                except _READ_ERRORS as exc:
+                    why = f"{entry[side]}: {_read_reason(exc)}"
+            if why:
+                reasons.append(why)
+        caption = f"{entry['off']} → {entry['on']}: {spec.caption}{bias} 끈 점·실선, 켬 x·파선."
+        figures.append(_figure(spec.draw(curves["off"], curves["on"]), (spec.alt, caption), "; ".join(reasons)))
+    return figures
+
+
+def _cell(value: object, suffix: str = "") -> str:
+    number = _finite(value)
+    return f'<td class="num">{_num(number)}{suffix if number is not None else ""}</td>'
+
+
+def _newton_row(entry: dict, side: str, run: Run | None, counts: PointCounts | None, why: str | None) -> str:
+    error = None if run is None else (run.meta.get("solver_settings") or {}).get("relative_error")
+    head = (f'<tr><th scope="row">{_esc(entry["off"])} → {_esc(entry["on"])}</th><td>{side} {_esc(entry[side])}</td>'
+            f"{_cell(error)}")
+    if counts is None:
+        return f'{head}<td colspan="5">{_esc(why or "-")}</td></tr>'
+    return (f"{head}{_cell(len(counts.point))}{_cell(int(counts.iterations.max()))}"
+            f"{_cell(float(counts.iterations.mean()))}{_cell(int(counts.attempts.sum()))}"
+            f"{_cell(int((counts.attempts > 1).sum()))}</tr>")
+
+
+def _newton(runs: dict[str, tuple[Run | None, str | None]], solves: dict[str, str | None], entry: dict) -> tuple[str, str]:
+    """compare 항목 하나의 점별 Newton 반복 수 그림과 요약 표 행(끈·켬 두 줄)."""
+    counts: dict[str, PointCounts | None] = {}
+    reasons, rows = [], []
+    for side in ("off", "on"):
+        run, why = runs[side]
+        counts[side] = None
+        if run is not None:
+            try:
+                counts[side] = _point_counts(run, solves[side])
+            except _READ_ERRORS as exc:
+                why = f"{entry[side]}: {_read_reason(exc)}"
+        if why:
+            reasons.append(why)
+        rows.append(_newton_row(entry, side, run, counts[side], why))
+    caption = (f"{entry['off']} → {entry['on']}: 점별 마지막 시도의 Newton 반복 수. 끈 점·실선, 켬 x·파선, "
+               "속 빈 원은 시도가 둘 이상인 점.")
+    figure = _figure(figures_compare.iterations(counts["off"], counts["on"]), ("점별 Newton 반복 수 그래프", caption), "; ".join(reasons))
+    return figure, "\n".join(rows)
+
+
+def _find_check(card: dict | None, row: dict) -> dict | None:
+    for check in ((card or {}).get("details") or {}).get("checks") or []:
+        if (check.get("quantity"), check.get("off"), check.get("on")) == (row.get("quantity"), row.get("off"), row.get("on")):
+            return check
+    return None
+
+
+def _judge_cell(check: dict | None, row: dict) -> str:
+    reason = (check or {}).get("reason") or row.get("reason")
+    if check is None:
+        return f'<td>{_badge("na", "해당 없음")}<small>{_esc(reason or "카드에 이 양의 판정이 없다")}</small></td>'
+    kind, label = STATUS_LABEL[bool(check.get("passed"))]
+    return f'<td>{_badge(kind, label)}{f"<small>{_esc(reason)}</small>" if reason else ""}</td>'
+
+
+def _pair_cell(row: dict) -> str:
+    return f"<td>{_esc(row.get('off'))} → {_esc(row.get('on'))}</td>"
+
+
+def _ratio_row(row: dict, check: dict | None) -> str:
+    suffix = " V" if row.get("unit") == "V" else ""
+    check = check or {}
+    sign = "-" if "sign" not in check else f"{'+' if check['sign'] > 0 else '-'} {'맞음' if check.get('sign_ok') else '어긋남'}"
+    return (f'<tr><th scope="row">{_esc(row.get("quantity"))}</th>{_pair_cell(row)}{_cell(row.get("off_value"))}'
+            f'{_cell(row.get("on_value"))}{_cell(row.get("delta"), suffix)}{_cell(check.get("estimate"))}'
+            f'{_cell(check.get("ratio"))}<td>{sign}</td>{_judge_cell(check or None, row)}</tr>')
+
+
+def _unchanged_row(row: dict, check: dict | None) -> str:
+    suffix = " V" if row.get("unit") == "V" else ""
+    return (f'<tr><th scope="row">{_esc(row.get("quantity"))}</th>{_pair_cell(row)}{_cell(row.get("off_value"))}'
+            f'{_cell(row.get("on_value"))}{_cell(row.get("delta"), suffix)}{_cell((check or {}).get("limit"), suffix)}'
+            f"{_judge_cell(check, row)}</tr>")
+
+
+def _table(head: str, body: str, css_class: str = "wide") -> str:
+    return (f'<div style="overflow-x:auto">\n<table class="{css_class}">\n<thead><tr>{head}</tr></thead>\n<tbody>\n{body}\n</tbody>\n'
+            "</table>\n</div>")
+
+
+def _headers(*names: str) -> str:
+    return "".join(f"<th>{name}</th>" for name in names)
+
+
+def _cards_table(cards: list[dict]) -> str:
+    head = _headers("ID", "제목", "판정", "값", "허용", "I_floor", "제외한 점")
+    return _table(head, "\n".join(_card_row(c) for c in cards))
+
+
+def _stem(child: dict) -> str:
+    return child["label"].removesuffix(f".{child['solve']}")
+
+
+def _diode_pairs(children: dict[str, dict], entry: dict) -> list[tuple[str, str]]:
+    """스윕만 다른 같은 쌍(순방향 쌍과 그 구조의 다른 스윕 레이블 쌍, 예: 역방향)을 순서대로 돌려준다."""
+    pairs = [(entry["off"], entry["on"])]
+    off, on = children.get(entry["off"]), children.get(entry["on"])
+    if off is None or on is None:
+        return pairs
+    for other in children.values():
+        if _stem(other) == _stem(off) and other["solve"] != off["solve"]:
+            twin = children.get(f"{_stem(on)}.{other['solve']}")
+            if twin is not None:
+                pairs.append((other["label"], twin["label"]))
+    return pairs
+
+
+def _anode_points(run: Run, solve: str) -> dict[int, tuple[float, float]]:
+    columns = run.sweeps[solve].columns
+    contact = _decl(run, solve)["contact"]
+    return {int(p): (float(v), float(i)) for p, v, i in zip(columns["point"], columns[f"V_{contact}"], columns[f"I_{contact}"], strict=True)}
+
+
+def _diode_diagnostic(batch_dir: Path, children: dict[str, dict], entries: list[dict]) -> str:
+    """density gradient 절의 1단계 다이오드 스윕 점별 차 진단 표(판정은 DG_DIODE_RANGE만). 실패한 켬 스윕은 마지막 수렴점까지만 보이고 실패 행이 따른다."""
+    lo, hi = DG_DIODE_RANGE
+    body = []
+    for entry in entries:
+        if not entry.get("invariant"):
+            continue
+        for off_label, on_label in _diode_pairs(children, entry):
+            runs = {}
+            for side, label in (("off", off_label), ("on", on_label)):
+                child = children.get(label)
+                runs[side] = None if child is None else _load_child(batch_dir, child["path"])
+            if runs["off"] is None or runs["on"] is None:
+                missing = [label for label, side in ((off_label, "off"), (on_label, "on")) if runs[side] is None]
+                body.append(f'<tr class="fail"><th scope="row">{_esc(on_label)}</th><td colspan="5">결과를 읽을 수 없다: {_esc(", ".join(missing))}</td></tr>')
+                continue
+            try:
+                off = _anode_points(runs["off"], children[off_label]["solve"])
+                on = _anode_points(runs["on"], children[on_label]["solve"])
+            except _READ_ERRORS as exc:
+                body.append(f'<tr class="fail"><th scope="row">{_esc(on_label)}</th><td colspan="5">{_esc(_read_reason(exc))}</td></tr>')
+                continue
+            for point in sorted(off):
+                volts, i_off = off[point]
+                if abs(volts) <= BIAS_TOLERANCE:
+                    continue  # 열평형 점은 비교 대상이 아니다(B-13 다이오드 최대차와 같은 규칙)
+                i_on = on.get(point, (None, None))[1]
+                relative = None if i_on is None or i_off == 0.0 else abs(i_on / i_off - 1.0)
+                in_range = "예" if lo - BIAS_TOLERANCE <= volts <= hi + BIAS_TOLERANCE else ""
+                body.append(f'<tr><th scope="row">{_esc(on_label)}</th>{_cell(volts)}{_cell(i_off)}'
+                            f'{_cell(i_on) if i_on is not None else "<td>수렴 안 함</td>"}{_cell(relative)}<td>{in_range}</td></tr>')
+            if children[on_label]["status"] != "ok":
+                reason = children[on_label].get("reason") or "-"
+                body.append(f'<tr class="fail"><td colspan="6">{_esc(_failure(children[on_label]))}: {_esc(reason)}</td></tr>')
+    if not body:
+        return ""
+    head = _headers("켬 스윕", "V (V)", "I 끈", "I 켬", "|켬/끈 − 1|", f"판정 범위({lo:g}–{hi:g} V)")
+    return "<h3>다이오드 점별 차(진단)</h3>\n" + _table(head, "\n".join(body))
+
+
+def _is_mosfet_entry(entry: dict) -> bool:
+    return entry["model"] == VS or (entry["model"] in (IMPACT_IONIZATION, DENSITY_GRADIENT) and not entry.get("invariant"))
+
+
+def _model_section(batch_dir: Path, children: dict[str, dict], model: str, entries: list[dict], rows: list[dict],
+                   card: dict | None) -> str:
+    """모델 하나의 절: 겹친 곡선, 차이 표, 바뀌지 않을 곳, 그 모델 카드, 점별 Newton 반복."""
+    figures, newton_figures, newton_rows = [], [], []
+    for entry in entries:
+        runs = {side: _compare_run(batch_dir, children, entry[side]) for side in ("off", "on")}
+        solves = {side: (children.get(entry[side]) or {}).get("solve") for side in ("off", "on")}
+        figures += _entry_figures(runs, solves, entry)
+        figure, newton = _newton(runs, solves, entry)
+        newton_figures.append(figure)
+        newton_rows.append(newton)
+    diff, unchanged = [], []
+    for row in rows:
+        check = _find_check(card, row)
+        if (check or {}).get("kind") == "unchanged" or (check is None and row.get("invariant")):
+            unchanged.append(_unchanged_row(row, check))
+        else:
+            diff.append(_ratio_row(row, check))
+    parts = [f'<section id="model-{re.sub(r"[^A-Za-z0-9]+", "-", model)}">', f"<h2>{_esc(model)}</h2>"]
+    if any(_is_mosfet_entry(e) for e in entries):
+        parts.append(f'<p class="sub">{TURN_ON_ORDER}</p>')
+    parts += ["<h3>겹친 곡선</h3>", f'<div class="figs">\n{chr(10).join(figures)}\n</div>']
+    parts += ["<h3>차이 표</h3>", _table(_headers("양", "쌍", "끈", "켬", "차이", "어림", "비", "부호", "판정"),
+                                        "\n".join(diff) or '<tr><td colspan="9">판정하는 양이 없다</td></tr>', "wide xwide")]
+    if unchanged:
+        parts += ["<h3>바뀌지 않을 곳</h3>",
+                  _table(_headers("양", "쌍", "끈", "켬", "값", "한도", "판정"), "\n".join(unchanged), "wide xwide")]
+    parts += ["<h3>카드</h3>", _cards_table([card]) if card else '<p class="note">카드 없음</p>']
+    parts += ["<h3>점별 Newton 반복</h3>", f'<div class="figs">\n{chr(10).join(newton_figures)}\n</div>',
+              _table(_headers("쌍", "자식", "relative_error", "점", "반복 최대", "반복 평균", "시도 합", "재시도 점"), "\n".join(newton_rows), "wide xwide")]
+    if model == DENSITY_GRADIENT:
+        parts.append(_diode_diagnostic(batch_dir, children, entries))
+    parts.append("</section>")
+    return "\n".join(part for part in parts if part)
+
+
+def _reference_rows(card: dict | None) -> str:
+    """S4-4 카드 세부에서 기준 폴더 레이블마다 한 줄(판정·허용 대비 값·S2-1 덮개·S2-2·S2-3 최대차)."""
+    details = (card or {}).get("details") or {}
+    labels = details.get("labels")
+    if not labels:
+        return f'<tr><td colspan="8">{_esc(details.get("reason") or "목록에 reference가 없다")}</td></tr>'
+    out = []
+    for label, info in labels.items():
+        s21, fields = info.get("s2_1") or {}, info.get("s2_2_s2_3") or {}
+        kind, text = STATUS_LABEL[bool(info.get("passed"))]
+        coverage = (f"{s21['n_points_compared']}/{s21['n_points']} ({s21['coverage']:.1%})"
+                    if {"n_points_compared", "n_points", "coverage"} <= s21.keys() else "-")
+        out.append(f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(label)}</th><td>{_badge(kind, text)}</td>'
+                   f'{_cell(info.get("value"))}{_cell(s21.get("e_max"))}<td>{_esc(coverage)}</td>'
+                   f'{_cell(fields.get("psi_max_v"))}{_cell(fields.get("carrier_rel_max"))}<td>{_esc(info.get("reason") or "-")}</td></tr>')
+    return "\n".join(out)
+
+
+def _diagnostic_rows(meta: dict) -> str:
+    """batch.json `diagnostics_children`(레이블, 상태, 마지막 수렴점, 까닭)의 표 행."""
+    out = []
+    for row in meta.get("diagnostics_children") or []:
+        kind, label = SWEEP_STATUS.get(row["status"], ("na", row["status"]))
+        last = "-"
+        if row.get("n_converged") is not None:
+            last = f"{row['n_converged']}/{row['n_requested']}점"
+            if row.get("last_converged_bias") is not None:
+                last += f", V = {row['last_converged_bias']:g} V"
+        out.append(f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(row["label"])}</th>'
+                   f'<td>{_badge(kind, label)}</td><td>{_esc(last)}</td><td>{_esc(row.get("reason") or "-")}</td></tr>')
+    return "\n".join(out) or '<tr><td colspan="4">진단 자식이 없다</td></tr>'
+
+
+def _compare_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) -> str:
+    children = {c["label"]: c for c in meta["children"]}
+    entries = [e for e in meta.get("compare") or [] if isinstance(e, dict)]
+    models = list(dict.fromkeys(e["model"] for e in entries))
+    rows = [r for r in extract.get("comparisons") or [] if isinstance(r, dict)]
+    by_id = {c["id"]: c for c in cards}
+    section_cards = {f"S4-5:{model}" for model in models}
+    sections = [
+        _model_section(batch_dir, children, model, [e for e in entries if e["model"] == model],
+                       [r for r in rows if r.get("model") == model], by_id.get(f"S4-5:{model}"))
+        for model in models
+    ]
+    stats, _ = _summary(meta, cards)
+    return COMPARE_PAGE.substitute(
+        title=_esc(meta["name"]), css=CSS + MOSFET_CSS + BATCH_CSS + COMPARE_CSS,
+        subtitle=f"모델 비교 배치 · 모델 {len(models)}개", stats=stats,
+        cards="\n".join(_card_row(c) for c in cards if c["id"] not in section_cards),
+        reference=_reference_rows(by_id.get("S4-4")), models="\n".join(sections), diagnostics=_diagnostic_rows(meta),
+        children="\n".join(_child_row(batch_dir, c, {}) for c in meta["children"]),
+    )
+
+
+def _write_report(batch_dir: Path, page: str) -> Path:
+    path = batch_dir / "report.html"
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(page)
+    return path
+
+
 def build_batch_report(batch_dir: Path) -> Path:
-    """batch_dir/report.html을 쓰고 경로를 돌려준다. batch.json·batch-extract.json·verify.json이 있어야 한다."""
+    """batch_dir/report.html을 쓰고 경로를 돌려준다. batch.json·batch-extract.json·verify.json이 있어야 한다(모델 비교 배치는 비교 추출이 있어야 한다)."""
     batch_dir = Path(batch_dir)
     meta = load_batch_meta(batch_dir)
     extract = _read_json(batch_dir / "batch-extract.json")
@@ -330,6 +820,8 @@ def build_batch_report(batch_dir: Path) -> Path:
         raise ValueError(f"{batch_dir / 'verify.json'}: 지원하지 않는 schema_version {verify.get('schema_version')!r}"
                          f"(지원: {VERIFY_SCHEMA_VERSION})")
     cards = verify["cards"]
+    if extract.get("kind") == MODEL_COMPARE_KIND:
+        return _write_report(batch_dir, _compare_page(batch_dir, meta, extract, cards))
     children = {c["label"]: c for c in meta["children"]}
     points, liu_why = _points(batch_dir, children, extract)
     v_dd = _finite(extract.get("v_dd"))
@@ -351,7 +843,4 @@ def build_batch_report(batch_dir: Path) -> Path:
         or '<p class="note">그림 없음: L 표가 비었다</p>',
         children="\n".join(_child_row(batch_dir, c, extract_rows) for c in meta["children"]),
     )
-    path = batch_dir / "report.html"
-    with path.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(page)
-    return path
+    return _write_report(batch_dir, page)

@@ -27,10 +27,12 @@ from _batch_synth import write_child_run
 
 from opentcad import batch, pipeline
 from opentcad.batch import run_batch
-from opentcad.results import load_batch_meta
+from opentcad.report import build_batch_report
+from opentcad.results import load_batch_meta, write_comparison_extraction
 from opentcad.structure import BatchChild, StructureError, load_batch, split_by_solve, validate_structure
 from opentcad.structure.mesh import axis_nodes, bisect, snap
-from opentcad.verify import Card
+from opentcad.verify import Card, run_cards_compare, write_verify_compare
+from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
 
 TESTS = Path(__file__).resolve().parent
 STAGE4 = TESTS / "data" / "stage4"
@@ -593,15 +595,24 @@ def compare_list(root: Path) -> Path:
     return listing
 
 
-@pytest.mark.slow  # 배치 DEVSIM 시험(위 모듈 머리 설명의 시험 예산): 1D 다이오드 자식 둘
-def test_compare_batch_judges_s4_4_against_baseline_from_any_working_directory(tmp_path, monkeypatch):
-    listing = compare_list(tmp_path / "lists")
-    elsewhere = tmp_path / "elsewhere"
+@pytest.fixture(scope="module")
+def compare_run(tmp_path_factory):
+    """비교 목록 배치를 한 번만 돌린다(1D 다이오드 자식 둘, jobs 2·threads 1). (그 루트 폴더, BatchResult)."""
+    root = tmp_path_factory.mktemp("compare")
+    listing = compare_list(root / "lists")
+    elsewhere = root / "elsewhere"
     elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)  # 목록 폴더 밖에서 읽고 돌린다(검토 r10 B2)
-    spec = load_batch(listing)
-    result = run_batch(spec.children, tmp_path / "out", name=spec.name, jobs=2, threads=1, source_text=spec.source_text,
-                       compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(elsewhere)  # 목록 폴더 밖에서 읽고 돌린다(검토 r10 B2)
+        spec = load_batch(listing)
+        result = run_batch(spec.children, root / "out", name=spec.name, jobs=2, threads=1, source_text=spec.source_text,
+                           compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic)
+    return root, result
+
+
+@pytest.mark.slow  # 배치 DEVSIM 시험(위 모듈 머리 설명의 시험 예산): 1D 다이오드 자식 둘
+def test_compare_batch_judges_s4_4_against_baseline_from_any_working_directory(compare_run):
+    tmp_path, result = compare_run
     meta = load_batch_meta(result.dir)
     assert meta["status"] == "ok" and [c["label"] for c in meta["children"]] == ["diode-n20-off.forward", "diode-n20-bgn.forward"]
     assert meta["compare"] == [{"model": BGN, "off": "diode-n20-off.forward", "on": "diode-n20-bgn.forward", "invariant": False}]
@@ -614,6 +625,33 @@ def test_compare_batch_judges_s4_4_against_baseline_from_any_working_directory(t
     extract = json.loads((result.dir / "batch-extract.json").read_text(encoding="utf-8"))
     assert extract["kind"] == "model_compare" and [r["quantity"] for r in extract["comparisons"]] == ["i_fwd_rel"]
     assert "Q1" not in (result.dir / "verify.json").read_text(encoding="utf-8")
+
+
+def repost(batch_dir: Path) -> list[Card]:
+    """배치 후처리(``run_batch``가 자식을 거둔 뒤 하는 비교 추출·카드·리포트)만 batch.json이 가리키는 디스크 상태에서 다시 한다."""
+    write_comparison_extraction(batch_dir, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
+    cards = run_cards_compare(batch_dir)
+    write_verify_compare(batch_dir, cards)
+    build_batch_report(batch_dir)
+    return cards
+
+
+@pytest.mark.slow  # compare_run과 같은 배치 DEVSIM 시험
+def test_compare_batch_exit_code_is_0_when_sound_and_4_when_the_off_child_loses_its_last_point(compare_run, tmp_path):
+    _, result = compare_run
+    assert result.exit_code == 0 and result.report == result.dir / "report.html"
+    page = result.report.read_text(encoding="utf-8")  # 실제 자식 결과로 만든 비교 리포트: 모델 절과 점별 Newton 반복 그림
+    assert 'id="model-bandgap-narrowing-slotboom"' in page and 'id="lengths"' not in page
+    assert "그림 없음" not in page and page.count("<img ") == 2
+    copy = Path(shutil.copytree(result.dir, tmp_path / "copy"))
+    off = copy / "diode-n20-off.forward"
+    fields = off / json.loads((off / "run.json").read_text(encoding="utf-8"))["sweeps"][0]["fields_dir"]
+    sorted(fields.glob("*.npz"))[-1].unlink()  # 끔 자식의 마지막 점 필드
+    cards = repost(copy)
+    s4_4 = next(card for card in cards if card.id == "S4-4")
+    assert s4_4.passed is False and "필드" in s4_4.details["reason"]  # 판정하지 못하면 통과가 아니라 실패다
+    assert batch.exit_code(load_batch_meta(copy), cards) == pipeline.EXIT_CARD == 4
+    assert (copy / "report.html").is_file() and "실패" in (copy / "report.html").read_text(encoding="utf-8")
 
 
 @pytest.mark.slow
