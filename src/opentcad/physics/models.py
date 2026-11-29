@@ -221,7 +221,7 @@ def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
     position = {spec.name: i for i, spec in known}
     usable = {name for name in position if dimension in MODELS[name].dimensions}  # 못 쓰는 모델은 R7이 이미 말했다
     if ELEMENT_CURRENT in usable:  # R8
-        for name in usable & EDGE_ONLY:
+        for name in (n for n in MODELS if n in usable and n in EDGE_ONLY):  # 카탈로그 순서(집합 순회는 해시 시드에 기댄다)
             issues.append(
                 (
                     f"{max(position[name], position[ELEMENT_CURRENT])}",
@@ -229,7 +229,7 @@ def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
                 )
             )
     if DENSITY_GRADIENT in usable:  # R9
-        for name in usable & BOLTZMANN_ONLY:
+        for name in (n for n in MODELS if n in usable and n in BOLTZMANN_ONLY):  # 카탈로그 순서
             issues.append(
                 (
                     f"{max(position[name], position[DENSITY_GRADIENT])}",

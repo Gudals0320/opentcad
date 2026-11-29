@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -339,3 +341,26 @@ def test_R8_fulljac과_edge_전용_모델은_함께_거부되고_fulljac_자체�
     assert check(fulljac, 2) == []
     issues = check([*fulljac, "fake.edge_only"], 2)
     assert [(loc, "fake.edge_only" in message) for loc, message in issues] == [("5", True)]
+
+
+def test_R8_R9_거부_순서는_카탈로그_순서이고_해시_시드와_무관하다():
+    """집합 순회 순서에 기대면 PYTHONHASHSEED마다 문구 순서가 달라진다. 하위 프로세스 둘이 같은 순서를 내고 그 순서가 MODELS 순서다."""
+    code = (
+        "import json\n"
+        "from opentcad.physics import models\n"
+        "edge = [name for name in models.MODELS if name in models.EDGE_ONLY]\n"
+        "base = ['poisson', 'continuity', 'mobility.constant']\n"
+        "print(json.dumps([models.check([*base, 'continuity.electron_element', *edge], 2), models.check([*base, *edge], 2)]))\n"
+    )
+    outputs = []
+    for seed in ("1", "2"):
+        done = subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env={**os.environ, "PYTHONHASHSEED": seed})
+        outputs.append(json.loads(done.stdout))
+    assert outputs[0] == outputs[1]
+    r8, r9 = outputs[0][0], outputs[0][1]
+    catalog = list(models.MODELS)
+    edge = [name for name in catalog if name in models.EDGE_ONLY]
+    assert [m.split("'")[1] for _, m in r8 if "continuity.electron_element" in m] == edge  # R8: 요소 전류와 함께 쓸 수 없는 모델이 카탈로그 순서로
+    partners = [name for name in catalog if name in models.BOLTZMANN_ONLY]
+    assert [m.split("'")[3] for _, m in r9] == partners  # R9: density_gradient와 함께 쓸 수 없는 상대가 카탈로그 순서로
