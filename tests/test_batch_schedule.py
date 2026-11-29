@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from opentcad import batch
+from opentcad import batch, engine
 from opentcad.batch import run_batch
 from opentcad.engine import load_devsim
 from opentcad.results import load_batch_meta
@@ -121,11 +121,24 @@ def test_batch_json_parallel_records_policy_and_first_wave_threads(
     children = tiny_children(4)
     fake_nodes(monkeypatch, children, [10, 20, 30, 40])
     monkeypatch.setattr(batch, "core_budget", lambda: 12)
+    monkeypatch.setattr(engine, "core_budget", lambda: 12)  # default_threads는 engine의 예산을 읽는다
     seen = capture_pool(monkeypatch)
     result = run_batch(children, tmp_path, name="policy", jobs=jobs, threads=threads)
     parallel = load_batch_meta(result.dir)["parallel"]
     assert (parallel["jobs"], parallel["threads"], parallel["threads_policy"]) == (jobs, start, policy)
     assert [(call[1], call[2]) for call in seen] == [(jobs, pool_threads)]
+
+
+def test_batch_json_threads_is_default_threads_not_largest_first_wave_share(tmp_path, monkeypatch):
+    # B=12, jobs=5, 같은 비용: default_threads(5) = 2다. 나머지 2개의 +1 몫(3)은 자식의 배분값에만 쓰이고 batch.json에는 안 쓴다(B-20 (d))
+    children = tiny_children(5)
+    fake_nodes(monkeypatch, children, [10] * 5)
+    monkeypatch.setattr(batch, "core_budget", lambda: 12)
+    monkeypatch.setattr(engine, "core_budget", lambda: 12)
+    capture_pool(monkeypatch)
+    result = run_batch(children, tmp_path, name="threads-default", jobs=5)
+    assert load_batch_meta(result.dir)["parallel"]["threads"] == engine.default_threads(5) == 2
+    assert batch.thread_distribution([10] * 5, 12) == [3, 3, 2, 2, 2]
 
 
 # 풀의 동적 재분배(가짜 spawn 컨텍스트) -----------------------------------------------------------
@@ -275,13 +288,13 @@ def test_child_reads_shared_value_before_every_solve_and_records_changes(tmp_pat
     assert set(parallel_of(fixed)) == {"threads", "mkl_num_threads", "jobs"}  # 공유 값이 없으면 thread_changes 키도 없다
 
     applied.clear()
-    script = Script(1, 1, 2, 2, 2, 9, 0, 3)  # 9와 0은 1–6 밖이라 무시한다
+    script = Script(1, 1, 2, 2, 2, 9, 0, 3)  # 9와 0은 1–6 밖이라 시작 값 1을 쓴다(9에서 2 -> 1, 0에서는 그대로)
     dynamic = run_structure(structure, tmp_path / "dynamic", source_text="", threads=1, thread_value=script)
     parallel = parallel_of(dynamic)
     assert parallel["threads"] == 1  # 시작 값은 그대로 남는다
     # solve 3은 점 0(0 V 복원)이고, 한 점에 solve 하나씩 풀리므로 solve 8은 점 5다
-    assert parallel["thread_changes"] == [[3, 0, 2], [8, 5, 3]]
-    assert applied == [1, 2, 3, 1]
+    assert parallel["thread_changes"] == [[3, 0, 2], [6, 3, 1], [8, 5, 3]]
+    assert applied == [1, 2, 1, 3, 1]
     assert script.reads >= 8  # solve마다 한 번씩 읽는다
     fixed_bytes, dynamic_bytes = e4_bytes(fixed), e4_bytes(dynamic)
     assert {"mesh.npz", "solver_log.csv", "forward.iv.csv"} <= set(fixed_bytes)
@@ -295,6 +308,25 @@ def test_child_keeps_start_value_when_shared_value_is_unreadable_or_out_of_range
     assert (parallel["threads"], parallel["thread_changes"]) == (2, [])  # 동적 실행이라 키는 있고 기록은 비어 있다
 
 
+def test_child_returns_to_start_value_when_shared_value_turns_invalid_after_a_change(tmp_path, monkeypatch):
+    ds = load_devsim()
+    applied = []
+    real_set_parameter = ds.set_parameter
+
+    def spy(**kwargs):
+        if kwargs["name"] == "threads_available":
+            applied.append(kwargs["value"])
+        return real_set_parameter(**kwargs)
+
+    monkeypatch.setattr(ds, "set_parameter", spy)
+    script = Script(4, 99, 99, OSError("읽지 못함"), 99)  # 4를 적용한 뒤 범위 밖·읽기 실패는 시작 값 2로 돌아간다(B-20 (c))
+    run = run_structure(short_diode("shared-return"), tmp_path / "return", source_text="", threads=2, thread_value=script)
+    parallel = parallel_of(run)
+    assert parallel["threads"] == 2
+    assert [change[2] for change in parallel["thread_changes"]] == [4, 2]
+    assert applied == [2, 4, 2, 1]  # 시작 값, 4, 시작 값으로 복귀(한 번만), 끝의 되돌림
+
+
 # 배치 E-4 불변(tiny 배치, DEVSIM) ------------------------------------------------------------------
 
 
@@ -302,6 +334,7 @@ def test_tiny_batch_bytes_equal_between_fixed_threads_and_dynamic(tmp_path, monk
     spec = load_batch(TINY_BATCH)
     fixed = run_batch(spec.children, tmp_path / "fixed", name="fixed", jobs=2, threads=1, source_text=spec.source_text)
     monkeypatch.setattr(batch, "core_budget", lambda: 4)  # 둘이 도는 동안 2, 하나 남으면 4
+    monkeypatch.setattr(engine, "core_budget", lambda: 4)  # batch.json threads = default_threads(2)
     dynamic = run_batch(spec.children, tmp_path / "dynamic", name="dynamic", jobs=2, source_text=spec.source_text)
     assert fixed.exit_code == dynamic.exit_code == 0
     fixed_meta, dynamic_meta = load_batch_meta(fixed.dir), load_batch_meta(dynamic.dir)

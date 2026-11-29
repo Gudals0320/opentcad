@@ -151,7 +151,7 @@ class _Run:
         self.ds = ds
         self.parallel = parallel
         self.thread_value = thread_value
-        self.threads = parallel.get("threads")  # 지금 DEVSIM에 적용한 스레드 수(``parallel["threads"]``는 시작 값으로 남는다)
+        self.start_threads = self.threads = parallel.get("threads")  # 시작 값. ``threads``는 지금 DEVSIM에 적용한 값이다
         self.solves = 0
         self._unrecorded_change: list | None = None
         self.structure = structure
@@ -441,17 +441,21 @@ class _Run:
     def _sync_threads(self) -> None:
         """solve 직전에 부모가 고친 공유 스레드 수를 읽어 달라졌으면 ``threads_available``만 바꾼다(B-20 (b)·(c)).
 
-        MKL 스레드는 1 그대로다. 공유 값이 없거나 읽지 못하거나 1–``MAX_MODEL_THREADS`` 밖이면 지금 값을 그대로 쓴다.
+        MKL 스레드는 1 그대로다. 공유 값을 읽지 못하거나 1–``MAX_MODEL_THREADS`` 밖이면 시작 값을 쓴다(이미 바꿨다면 시작 값으로 돌아간다).
         바꾼 기록의 점 번호는 이 solve의 시도를 적는 ``_record``가 채운다.
         """
         self.solves += 1
         if self.thread_value is None:
             return
+        value = self.start_threads
         try:
-            value = int(self.thread_value.value)
+            shared = int(self.thread_value.value)
         except (OSError, ValueError):
-            return
-        if value == self.threads or not 1 <= value <= MAX_MODEL_THREADS:
+            pass
+        else:
+            if 1 <= shared <= MAX_MODEL_THREADS:
+                value = shared
+        if value == self.threads:
             return
         self.ds.set_parameter(name="threads_available", value=value)
         self.threads = value

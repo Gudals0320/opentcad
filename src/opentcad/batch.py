@@ -40,7 +40,7 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from opentcad import pipeline
-from opentcad.engine import MAX_MODEL_THREADS, THREADS_RANGE, core_budget
+from opentcad.engine import MAX_MODEL_THREADS, THREADS_RANGE, core_budget, default_threads
 from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.pipeline import EXIT_CARD, EXIT_INTERNAL, EXIT_SWEEP, MESH_HALF
 from opentcad.report import build_batch_report
@@ -461,7 +461,7 @@ def run_batch(
 
     ``jobs``가 None이면 작업 수·코어 예산·메모리 한도·mesh-check 상한 중 최솟값이다(E-1, B-16). 명시한 ``jobs``는 유지하고
     메모리 예산을 넘으면 경고만 낸다. ``threads``가 None이면 자식 스레드를 동적으로 나누고(``thread_distribution``, B-20)
-    batch.json ``parallel.threads``는 첫 묶음 가운데 가장 큰 자식의 시작 값이다. 작업은 어림 비용이 큰 것부터 띄운다(LPT).
+    batch.json ``parallel.threads``는 ``default_threads(jobs)``다(남는 코어의 +1 몫은 자식의 배분값에만 쓴다, B-20 (d)). 작업은 어림 비용이 큰 것부터 띄운다(LPT).
     ``mesh_check``이면 L이 가장 짧은 MOSFET 자식마다 mesh-half를 먼저 돌린다. ``source_text``는 목록 파일 원문이고
     있으면 ``input.yaml``로 남긴다. 자식 실패는 다른 자식을 멈추지 않고 batch.json과 종료 코드에 남는다.
     ``compare``·``reference``·``diagnostic``(``BatchSpec``의 같은 이름 필드, 기본은 4a 호출)가 하나라도 있으면 모델 비교 배치다:
@@ -498,7 +498,7 @@ def run_batch(
     _check_parallel(jobs, threads)
     dynamic = threads is None
     if dynamic:
-        threads = thread_distribution([task.nodes for task in schedule[:jobs]], cores)[0]
+        threads = default_threads(jobs)
 
     start = time.monotonic()
     prepare_batch_dir(batch_dir)

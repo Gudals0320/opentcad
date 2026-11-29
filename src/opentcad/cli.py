@@ -353,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     batch_cmd.add_argument("--out", default="runs", help="결과를 쓸 폴더(기본 runs). 결과는 <폴더>/<목록 name>에 쓴다")
     batch_cmd.add_argument("--jobs", type=_jobs, default=None, help="동시에 돌릴 자식 프로세스 수(1 이상, 기본은 작업 수와 코어 예산 중 작은 값)")
     batch_cmd.add_argument(
-        "--threads", type=_threads, default=None, help="자식마다 DEVSIM 모델 평가 스레드 수(1–64, 기본은 코어 예산을 jobs로 나눈 값, 최대 6)"
+        "--threads", type=_threads, default=None, help="자식마다 DEVSIM 모델 평가 스레드 수(1–64, 기본은 돌고 있는 자식끼리 코어 예산을 나눠 띄울 때·끝날 때마다 다시 정하는 동적 배분, 자식마다 1–6)"
     )
     batch_cmd.add_argument(
         "--mesh-check", action="store_true", help="L이 가장 짧은 MOSFET 자식마다 메쉬 간격을 반으로 줄인 하위 실행을 더해 S4-3을 판정"
