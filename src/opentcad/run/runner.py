@@ -24,6 +24,7 @@ from pathlib import Path
 
 from opentcad.engine import (
     EXTENDED_PARAMETERS,
+    MAX_MODEL_THREADS,
     configure_threads,
     default_threads,
     engine_info,
@@ -59,12 +60,15 @@ def run_structure(
     prepare: bool = True,
     threads: int | None = None,
     jobs: int = 1,
+    thread_value=None,
 ) -> Path:
     """구조를 풀어 ``out_dir``에 공통 형식 결과를 쓰고 그 경로를 돌려준다.
 
     ``prepare``가 참이면 ``prepare_out_dir``로 폴더를 준비한다(거짓이면 호출자가 이미 준비했다).
     ``threads``는 DEVSIM 모델 평가 스레드 수(None이면 ``default_threads(jobs)``), ``jobs``는 이 실행이 속한 동시 실행 수로
     run.json ``parallel``에 남긴다(E-1·E-3). 스레드 수는 결과 바이트를 바꾸지 않는다(E-4).
+    ``thread_value``(``.value``를 가진 공유 값, 배치 부모가 고친다)가 있으면 solve마다 직전에 읽어 스레드 수를 바꾸고
+    바꾼 기록을 run.json ``parallel.thread_changes``에 남긴다(B-20). ``threads``는 그 시작 값이고 공유 값이 없으면 키도 없다.
     ``mesh``가 ``bisect``이면 2D 축 노드를 이분한 반분 메쉬로 푼다(D-22), ``role``은 run.json role이다.
     스윕이 실패해도 예외 없이 run.json status failed로 돌아온다. 예외가 나면 run.json에 failed와 까닭을
     남기고 다시 던진다.
@@ -80,7 +84,11 @@ def run_structure(
             ds.reset_devsim()
             set_precision(ds, True)
             parallel = {**configure_threads(ds, threads), "jobs": jobs}
-            _Run(ds, structure, out_dir, source_text, mesh=mesh, role=role, parallel=parallel).execute()
+            if thread_value is not None:
+                parallel["thread_changes"] = []
+            _Run(
+                ds, structure, out_dir, source_text, mesh=mesh, role=role, parallel=parallel, thread_value=thread_value
+            ).execute()
         finally:
             set_precision(ds, False)
             ds.set_parameter(name="threads_available", value=1)
@@ -138,9 +146,14 @@ class _Run:
         mesh: str,
         role: str,
         parallel: dict,
+        thread_value=None,
     ) -> None:
         self.ds = ds
         self.parallel = parallel
+        self.thread_value = thread_value
+        self.threads = parallel.get("threads")  # 지금 DEVSIM에 적용한 스레드 수(``parallel["threads"]``는 시작 값으로 남는다)
+        self.solves = 0
+        self._unrecorded_change: list | None = None
         self.structure = structure
         self.out_dir = out_dir
         self.source_text = source_text
@@ -303,7 +316,7 @@ class _Run:
         """소자를 새로 만들고 열평형을 다시 푼다(``self.state``가 None이면 실패)."""
         self.ds.reset_devsim()
         set_precision(self.ds, True)
-        configure_threads(self.ds, self.parallel["threads"])
+        configure_threads(self.ds, self.threads)
         self.info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh)
         self.state = self._equilibrate()
 
@@ -401,12 +414,33 @@ class _Run:
     def _guarded(self, solve: Callable[[], SolveOutcome]) -> SolveOutcome:
         """solve 하나를 NaN 해로부터 지킨다(B-11): 해를 보관하고 풀어, 수렴이라 했는데 해가 유한하지 않으면
         보관한 해로 되돌리고 미수렴으로 바꾼다(반복 수·오차는 DEVSIM 값 그대로). 보관·검사는 읽기뿐이다."""
+        self._sync_threads()
         before = extract.solution_values(self.ds, self.info)
         outcome = solve()
         if outcome.converged and not extract.solution_finite(self.ds, self.info):
             extract.restore_solution(self.ds, self.info, before)
             return replace(outcome, converged=False)
         return outcome
+
+    def _sync_threads(self) -> None:
+        """solve 직전에 부모가 고친 공유 스레드 수를 읽어 달라졌으면 ``threads_available``만 바꾼다(B-20 (b)·(c)).
+
+        MKL 스레드는 1 그대로다. 공유 값이 없거나 읽지 못하거나 1–``MAX_MODEL_THREADS`` 밖이면 지금 값을 그대로 쓴다.
+        바꾼 기록의 점 번호는 이 solve의 시도를 적는 ``_record``가 채운다.
+        """
+        self.solves += 1
+        if self.thread_value is None:
+            return
+        try:
+            value = int(self.thread_value.value)
+        except (OSError, ValueError):
+            return
+        if value == self.threads or not 1 <= value <= MAX_MODEL_THREADS:
+            return
+        self.ds.set_parameter(name="threads_available", value=value)
+        self.threads = value
+        self._unrecorded_change = [self.solves, None, value]
+        self.parallel["thread_changes"].append(self._unrecorded_change)
 
     def _solve(self, maximum_iterations: int) -> SolveOutcome:
         return self._guarded(
@@ -424,6 +458,9 @@ class _Run:
         self, sweep: str, point: int | None, contact: str | None, bias: float, step: float | None, outcome: SolveOutcome
     ) -> None:
         """시도 하나를 solver_log에 쓴다: 총계 행 하나와 (영역, 방정식)마다 마지막 반복의 오차 행."""
+        if self._unrecorded_change is not None:
+            self._unrecorded_change[1] = point
+            self._unrecorded_change = None
         attempt = self._attempts[sweep] = self._attempts.get(sweep, 0) + 1
         base = {"sweep": sweep, "attempt": attempt, "point": point, "contact": contact, "bias": bias, "step": step}
         self.writer.log_attempt(**base, converged=outcome.converged, iterations=outcome.iterations)

@@ -42,7 +42,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `current_method` | `"contact_current"`(DEVSIM) 또는 `"recombination_integral"`(참조 솔버) |
 | `precision` | `{extended_solver, extended_model, extended_equation}`(없으면 null) |
 | `solver_settings` | 수렴 허용치·반복 상한·최소 스텝 등 자유 dict(없으면 null) |
-| `parallel` | `{threads, mkl_num_threads, jobs}`. DEVSIM 모델 평가 스레드 수, 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
+| `parallel` | `{threads, mkl_num_threads, jobs[, thread_changes]}`. DEVSIM 모델 평가 스레드 수(시작 값), 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. `thread_changes`는 배치가 스레드를 동적으로 나눠 준 실행(batch.json `parallel.threads_policy`가 `"dynamic"`)에만 있고, solve 직전에 공유 값이 달라져 스레드 수를 바꾼 기록 `[solve 차례 번호, 그 solve의 바이어스 점 번호 또는 null, 새 값]`의 목록이다(차례 번호는 열평형 solve부터 센 1부터의 모든 solve, 점 번호는 solver_log.csv의 point 칸과 같아 열평형과 반분 중간 시도는 null, 바뀐 적이 없으면 빈 목록). 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
 | `temperature` | K |
 | `parameters` | `{재료: {이름: {value, unit, source}}}`. 실제로 쓴 값과 출처 |
 | `structure` | 검증된 구조의 내부 단위 dump |
@@ -209,7 +209,8 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 | `name` | 배치 이름 |
 | `status` | `"running"`(시작 때), `"ok"`, `"failed"`. 모든 자식이 ok이고 mesh_half가 있으면 그것도 ok일 때만 ok |
 | `mesh_check` | `--mesh-check`로 돌렸는가 |
-| `parallel` | `{jobs, threads, core_budget, memory_jobs}`. 동시 실행 설정과 코어·메모리 예산. 기록용 |
+| `parallel` | `{jobs, threads, threads_policy, core_budget, memory_jobs}`. 동시 실행 설정과 코어·메모리 예산. 기록용 |
+| `parallel.threads_policy` | `"fixed"`(`--threads`·API `threads`를 주어 모든 자식이 그 값) 또는 `"dynamic"`(주지 않아 부모가 자식 스레드 수를 다시 나눔, 아래). `threads`는 고정이면 준 값, 동적이면 첫 묶음(`min(jobs, 작업 수)`개) 가운데 가장 큰 자식의 시작 값 |
 | `parallel.memory_jobs` | `{available_gib, reserve_gib, task_estimates_gib, jobs_mem, cap, chosen}`. 시작 때 가용 물리 메모리, 예약 4 GiB, 실행 작업 목록 순서(mesh-half 먼저)의 어림값, 메모리 한도, mesh-check 상한(6, 일반 배치는 null), 실제 선택한 `jobs` |
 | `children` | 목록 파일 순서(끝난 순서가 아니다)의 `[{label, path, structure, solve, status, exit_code, reason, mesh_half}]` |
 | `provenance` | `{created, wall_time_s, host, versions}` |
@@ -223,6 +224,15 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다. 어림이 큰 작업부터 더해 가용량에서 4 GiB를 뺀 예산을 넘지 않는 개수를
 `jobs_mem`으로 기록한다(최소 1). 기본 `jobs`는 작업 수·코어 예산·`jobs_mem`·mesh-check 상한(해당할 때)의 최솟값이다.
 `--jobs`를 명시하면 그대로 실행하되 어림 합계가 예산을 넘으면 stdout에 경고 한 줄을 쓴다.
+
+`parallel.threads_policy`: 작업은 어림 비용 c = 반도체 영역 노드 수(반분 작업은 반분 메쉬)가 큰 것부터 띄운다(같으면 mesh-half 먼저, 그다음 목록 순서).
+`children`·결과 파일은 이 순서와 무관하게 목록 순서다. 동적일 때 돌고 있는 자식 n개의 스레드는 코어 예산 B(`core_budget`)로
+t = min(6, max(1, ⌊B / n⌋)), 남는 R = B − n·t > 0이면 c가 큰 자식부터 R개에 +1(6을 넘지 않게)이다. n ≤ B이면 합이 B 이하이고
+n > B(명시 `--jobs`가 B보다 클 때)는 모두 1이다. 자식을 띄울 때(새 자식을 넣어 한 번에)와 자식이 끝날 때마다 다시 나누고,
+자식은 solve 직전에 부모가 고친 공유 값(`multiprocessing.Value`, 결과 폴더에 파일이 남지 않는다)을 읽어 `threads_available`만 바꾼다.
+근거는 docs/experiments/devsim-parallel.md: `threads_available`은 결과 바이트를 바꾸지 않고 1에서 6 스레드까지 약 1.6–1.75배에서 포화하며,
+처리량은 프로세스 수가 스레드 수보다 우세하다. 그래서 대기열이 비기 전의 빈 코어는 이득이 작고, 대기열이 빈 뒤 꼬리에 남은 자식(LPT에서는 큰 자식:
+DG L 2 µm 켬 4179 s, mesh-check 반분 2616 s)에게 코어를 몰아 줄 때 이득이 크다. 스레드 수는 E-4 대상 파일에 쓰지 않는다.
 
 ### batch-extract.json
 
@@ -255,7 +265,7 @@ L 행: L(상대 1e-9로 같은 값을 묶음) 내림차순으로 `{L, labels: {l
 `extract.json`과 배치의 `batch-extract.json`, `verify.json`이다(npz도 파일 바이트로 비교한다). 시각·호스트·경과 시간·병렬 설정이 든
 `run.json`, `batch.json`, `engine.log`, `report.html`은 대상이 아니다. 그래서 batch-extract.json에는 시각·호스트·절대 경로를 쓰지 않는다.
 
-batch.json의 `parallel`은 배치 전체의 동시 실행 설정이고, 자식 `run.json`의 `parallel`(`{threads, mkl_num_threads, jobs}`)은 그 자식이 돌 때의
+batch.json의 `parallel`은 배치 전체의 동시 실행 설정이고, 자식 `run.json`의 `parallel`(`{threads, mkl_num_threads, jobs[, thread_changes]}`)은 그 자식이 돌 때의
 설정이다. 둘 다 기록용이며 시험·카드는 판정에 쓰지 않는다. 단일 실행 형식 키의 뜻은 바뀌지 않는다.
 
 ### 모델 비교

@@ -106,7 +106,8 @@ def test_tiny_batch_runs_two_children_through_process_pool(tmp_path):
     assert result.exit_code == 0
     meta = load_batch_meta(result.dir)
     assert meta == result.meta and meta["status"] == "ok" and meta["parallel"]["jobs"] == 2
-    assert [c["label"] for c in meta["children"]] == ["tiny-L0p50.idvg", "tiny-L0p35.idvg"]  # 목록 순서
+    assert (meta["parallel"]["threads"], meta["parallel"]["threads_policy"]) == (1, "fixed")  # threads를 줬으니 고정(B-20)
+    assert [c["label"] for c in meta["children"]] == ["tiny-L0p50.idvg", "tiny-L0p35.idvg"]  # 목록 순서(LPT 시작 순서와 무관)
     for entry in meta["children"]:
         assert (entry["status"], entry["exit_code"], entry["reason"]) == ("ok", 0, None)
         assert (result.dir / entry["path"] / "run.json").is_file()

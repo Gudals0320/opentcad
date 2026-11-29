@@ -45,19 +45,29 @@ def exit_code(run_status: str, cards: list[Card], mesh_half_failed: bool = False
 
 
 def child_main(
-    source_text: str, out_dir: Path, *, mesh: str, role: str, threads: int, jobs: int, error_file: Path
+    source_text: str,
+    out_dir: Path,
+    *,
+    mesh: str,
+    role: str,
+    threads: int,
+    jobs: int,
+    error_file: Path,
+    thread_value=None,
 ) -> None:
     """하위 프로세스 본체(spawn이 import하므로 모듈 수준). ``source_text``를 읽어 ``out_dir``에 풀고 폴더는 만들지 않는다.
 
     ``out_dir``는 호출자가 미리 만든 빈 폴더다(``prepare=False``). 실패하면 까닭 한 줄을 ``error_file``에 쓰고 exit code 1로
     끝난다(DEVSIM 예외가 pickle되지 않아도 까닭이 남는다). 스윕 미수렴은 예외 없이 run.json status failed로 닫히므로
-    그것도 같은 파일에 쓴다(D-23).
+    그것도 같은 파일에 쓴다(D-23). ``thread_value``는 배치 부모가 스레드를 동적으로 나눌 때 넘기는 공유 값(``multiprocessing.Value``)이고
+    ``threads``는 그 시작 값이다(B-20). 직접 실행은 None이다.
     """
     out_dir = Path(out_dir)
     try:
         structure = validate_structure(yaml.safe_load(source_text), out_dir.name)
         run_structure(
-            structure, out_dir, source_text=source_text, prepare=False, mesh=mesh, role=role, threads=threads, jobs=jobs
+            structure, out_dir, source_text=source_text, prepare=False, mesh=mesh, role=role, threads=threads, jobs=jobs,
+            thread_value=thread_value,
         )
         meta = load_run(out_dir).meta
     except Exception as e:

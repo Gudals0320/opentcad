@@ -11,6 +11,8 @@
 ``model_compare``), 배치 카드를 S4-4·S4-5(``run_cards_compare``)로 바꾼다. 4a L 추출과 S4-1…S4-3은 만들지 않는다.
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
+작업은 큰 것부터 띄우고(LPT) ``threads``를 주지 않으면 돌고 있는 자식의 스레드 수를 띄울 때·끝날 때마다 공유 값으로 다시 나눠
+준다(B-20, ``thread_distribution``). 결과 파일과 batch.json ``children``은 이 시작 순서와 상관없이 목록 순서다.
 DEVSIM은 자식 프로세스에서만 부르고 부모는 결과 파일만 읽는다(스레드 금지). 자식 폴더는 보통 실행 그대로이고 배치 정보를
 넣지 않는다. 출력 파일은 끝난 순서와 상관없이 목록 순서로 쓴다. 종료 코드는 ``exit_code``(E-14)가 정한다.
 """
@@ -32,12 +34,13 @@ from datetime import datetime, timezone
 from importlib import metadata
 from itertools import chain, pairwise
 from multiprocessing.connection import wait
+from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
 from opentcad import pipeline
-from opentcad.engine import THREADS_RANGE, core_budget, default_threads
+from opentcad.engine import MAX_MODEL_THREADS, THREADS_RANGE, core_budget
 from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.pipeline import EXIT_CARD, EXIT_INTERNAL, EXIT_SWEEP, MESH_HALF
 from opentcad.report import build_batch_report
@@ -67,6 +70,30 @@ MEMORY_B_GIB_PER_KNODE = 0.055
 # 4a 실측: 동시 12에서 private 합계 27.0 GB·가용 4.15 GB, 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다.
 MEMORY_RESERVE_GIB = 4.0
 MESH_CHECK_JOBS_CAP = 6
+
+# B-20 배치 스케줄. (1) 시작 순서는 LPT(longest processing time first)다: 작업의 어림 비용 c = 반도체 영역 노드 수(반분 작업은 반분
+# 메쉬)가 큰 것부터 띄워, 대기열이 빈 뒤 꼬리에 큰 자식이 혼자 남는 일을 피한다. (2) ``threads``를 주지 않으면 돌고 있는 자식 n개의
+# 스레드를 자식을 띄울 때와 끝날 때마다 ``thread_distribution``으로 다시 나눠 준다. 근거(docs/experiments/devsim-parallel.md): ``threads_available``은
+# 결과 바이트를 바꾸지 않고 1→6 스레드에서 약 1.6–1.75배에 포화하고(19행), 처리량은 프로세스 수가 스레드 수보다 우세하다(31행). 그래서 대기열이
+# 차 있는 동안 빈 코어는 이득이 작고, 대기열이 비어 꼬리에 남은 자식(LPT에서는 큰 자식: DG L 2 µm 켬 4179 s, mesh-check 반분
+# 2616 s)에게 몰아 줄 때 이득이 크다. 메모리 ``jobs`` 규칙(B-16)은 그대로고 ``jobs``는 바꾸지 않는다.
+
+
+def thread_distribution(costs: Sequence[int], budget: int) -> list[int]:
+    """돌고 있는 자식 n = ``len(costs)``개(n ≥ 1)의 스레드 수를 코어 예산 ``budget`` B에서 나눠 준다(B-20 (b)).
+
+    기본 t = min(6, max(1, ⌊B / n⌋)), 남는 R = B − n·t > 0이고 t < 6이면 어림 비용 ``costs``가 큰 자식부터 R개에 +1
+    (비용이 같으면 앞선 자식이 먼저)이다. n ≤ B이면 합 ≤ B이고 자식마다 1–6이며 하나가 남으면 min(6, B)다.
+    n > B(명시 ``--jobs``가 코어 예산보다 클 때)는 모두 1이고, 합이 B를 넘는 유일한 경우다(예전 ``default_threads``와 같다).
+    """
+    n = len(costs)
+    share = min(MAX_MODEL_THREADS, max(1, budget // n))
+    shares = [share] * n
+    spare = budget - n * share
+    if spare > 0 and share < MAX_MODEL_THREADS:  # share = ⌊B / n⌋이므로 spare < n
+        for i in sorted(range(n), key=lambda i: -costs[i])[:spare]:  # 안정 정렬: 비용이 같으면 앞선 자식이 먼저
+            shares[i] += 1
+    return shares
 
 
 def task_memory_gib(nodes: int) -> float:
@@ -166,13 +193,15 @@ class _Task:
     mesh: str
     role: str
     error_file: Path
+    nodes: int = 0  # 어림 비용: 반도체 영역 노드 수(메모리 어림·LPT·스레드 배분이 같이 쓴다)
     exitcode: int | None = None
+    shared: Synchronized | None = None  # 동적 스레드 배분의 공유 값(풀이 띄울 때 만든다)
 
 
 def memory_jobs(tasks: Sequence[_Task], mesh_check: bool) -> dict:
     """시작 전 가용 메모리와 큰 작업부터의 합계로 메모리 한도를 정한다(B-16)."""
     available = available_memory_gib()
-    estimates = [task_memory_gib(_semiconductor_nodes(task.structure, task.mesh)) for task in tasks]
+    estimates = [task_memory_gib(task.nodes) for task in tasks]
     used, fits = 0.0, 0
     for estimate in sorted(estimates, reverse=True):
         used += estimate
@@ -228,9 +257,11 @@ def _check_children(children: Sequence[BatchChild], name: str) -> None:
         raise ValueError("; ".join(problems))
 
 
-def _check_parallel(jobs: int, threads: int) -> None:
+def _check_parallel(jobs: int, threads: int | None) -> None:
     if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
         raise ValueError(f"jobs는 1 이상 정수여야 한다: {jobs!r}")
+    if threads is None:  # 동적 배분
+        return
     low, high = THREADS_RANGE
     if isinstance(threads, bool) or not isinstance(threads, int) or not low <= threads <= high:
         raise ValueError(f"threads는 {low}-{high} 정수여야 한다: {threads!r}")
@@ -283,27 +314,45 @@ def _entry(child: BatchChild, mesh_half: bool, diagnostic: bool = False) -> dict
     }
 
 
-def _run_pool(tasks: list[_Task], jobs: int, threads: int) -> None:
-    """작업을 목록 순서로 최대 ``jobs``개씩 spawn 프로세스로 돌린다. 빈자리는 ``connection.wait``로 기다린다(폴링 없음).
+def _share_threads(context, group: Sequence[_Task]) -> None:
+    """돌고 있는 자식과 곧 띄울 자식(``group``, 띄운 순서)의 스레드 몫을 다시 정해 공유 값에 쓴다. 새 자식의 값은 여기서 만든다."""
+    shares = thread_distribution([task.nodes for task in group], core_budget())
+    for task, share in zip(group, shares, strict=True):
+        if task.shared is None:
+            task.shared = context.Value("i", share)
+        elif task.shared.value != share:
+            task.shared.value = share
+
+
+def _run_pool(tasks: list[_Task], jobs: int, threads: int | None) -> None:
+    """작업을 주어진 순서로 최대 ``jobs``개씩 spawn 프로세스로 돌린다. 빈자리는 ``connection.wait``로 기다린다(폴링 없음).
 
     끝난 작업의 ``exitcode``를 채운다. 예외(KeyboardInterrupt 포함)가 나면 살아 있는 프로세스를 terminate·join하고 다시 던진다.
+    ``threads``가 정수면 모든 자식이 그 값이고(고정), None이면 매 반복에서 자식을 띄우기 전과 자식이 끝난 뒤에
+    ``_share_threads``로 공유 값을 다시 나눠 준다(동적, B-20). 한 번에 띄우는 자식들은 모두 넣어 한 번에 정해서,
+    하나씩 띄우며 앞선 자식의 값을 다시 낮추지 않는다.
     """
     context = multiprocessing.get_context("spawn")
     pending = list(tasks)
     running: dict[int, tuple[multiprocessing.Process, _Task]] = {}
     try:
         while pending or running:
-            while pending and len(running) < jobs:
-                task = pending.pop(0)
+            starting = []
+            while pending and len(running) + len(starting) < jobs:
+                starting.append(pending.pop(0))
+            if threads is None:
+                _share_threads(context, [task for _, task in running.values()] + starting)
+            for task in starting:
                 process = context.Process(
                     target=pipeline.child_main,
                     args=(task.source_text, task.out_dir),
                     kwargs={
                         "mesh": task.mesh,
                         "role": task.role,
-                        "threads": threads,
+                        "threads": task.shared.value if threads is None else threads,
                         "jobs": jobs,
                         "error_file": task.error_file,
+                        "thread_value": task.shared,
                     },
                 )
                 process.start()
@@ -410,8 +459,9 @@ def run_batch(
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
-    ``jobs``가 None이면 작업 수·코어 예산·메모리 한도·mesh-check 상한 중 최솟값, ``threads``가 None이면
-    ``default_threads(jobs)``다(E-1, B-16). 명시한 ``jobs``는 유지하고 메모리 예산을 넘으면 경고만 낸다.
+    ``jobs``가 None이면 작업 수·코어 예산·메모리 한도·mesh-check 상한 중 최솟값이다(E-1, B-16). 명시한 ``jobs``는 유지하고
+    메모리 예산을 넘으면 경고만 낸다. ``threads``가 None이면 자식 스레드를 동적으로 나누고(``thread_distribution``, B-20)
+    batch.json ``parallel.threads``는 첫 묶음 가운데 가장 큰 자식의 시작 값이다. 작업은 어림 비용이 큰 것부터 띄운다(LPT).
     ``mesh_check``이면 L이 가장 짧은 MOSFET 자식마다 mesh-half를 먼저 돌린다. ``source_text``는 목록 파일 원문이고
     있으면 ``input.yaml``로 남긴다. 자식 실패는 다른 자식을 멈추지 않고 batch.json과 종료 코드에 남는다.
     ``compare``·``reference``·``diagnostic``(``BatchSpec``의 같은 이름 필드, 기본은 4a 호출)가 하나라도 있으면 모델 비교 배치다:
@@ -428,25 +478,27 @@ def run_batch(
     batch_dir = (Path(out_dir) / name).resolve()
     tasks = [  # mesh-half가 가장 길어 먼저 띄운다(E-8)
         _Task(child.label, child.source_text, child.structure, batch_dir / child.label / MESH_HALF, "bisect", MESH_HALF,
-              batch_dir / child.label / f"{MESH_HALF}.error.txt")
+              batch_dir / child.label / f"{MESH_HALF}.error.txt", _semiconductor_nodes(child.structure, "bisect"))
         for child in children
         if child.label in targets
     ]
     tasks += [
         _Task(child.label, child.source_text, child.structure, batch_dir / child.label, "base", "primary",
-              batch_dir / f"{child.label}.error.txt")
+              batch_dir / f"{child.label}.error.txt", _semiconductor_nodes(child.structure, "base"))
         for child in children
     ]
     cores = core_budget()
     memory = memory_jobs(tasks, mesh_check)
+    schedule = sorted(tasks, key=lambda task: -task.nodes)  # LPT: 안정 정렬이라 같은 비용은 지금 순서(mesh-half 먼저, 목록 순서)
     explicit_jobs = jobs is not None
     if jobs is None:
         jobs = min(len(tasks), cores, memory["jobs_mem"])
         if memory["cap"] is not None:
             jobs = min(jobs, memory["cap"])
-    if threads is None:
-        threads = default_threads(jobs)
     _check_parallel(jobs, threads)
+    dynamic = threads is None
+    if dynamic:
+        threads = thread_distribution([task.nodes for task in schedule[:jobs]], cores)[0]
 
     start = time.monotonic()
     prepare_batch_dir(batch_dir)
@@ -469,7 +521,10 @@ def run_batch(
         "name": name,
         "status": "running",
         "mesh_check": mesh_check,
-        "parallel": {"jobs": jobs, "threads": threads, "core_budget": cores, "memory_jobs": memory},
+        "parallel": {
+            "jobs": jobs, "threads": threads, "threads_policy": "dynamic" if dynamic else "fixed",
+            "core_budget": cores, "memory_jobs": memory,
+        },
         "children": [_entry(child, child.label in targets, child.label in diagnostic) for child in children],
         "provenance": _provenance(),
     }
@@ -479,7 +534,7 @@ def run_batch(
         meta["diagnostic"] = list(diagnostic)
     write_batch_meta(batch_dir, meta)
     try:
-        _run_pool(tasks, jobs, threads)
+        _run_pool(schedule, jobs, None if dynamic else threads)
     except BaseException as exc:
         meta.update(status="failed", diagnostics=[f"배치 실행 중단: {type(exc).__name__}: {exc}"])
         write_batch_meta(batch_dir, meta)
