@@ -528,6 +528,22 @@ def test_거부_2D_사례(edits, expected):
         assert re.search("[가-힣]", issue.message), issue
 
 
+VSAT_MODELS = [*B2["physics"]["models"], "continuity.electron_element"]
+
+
+@pytest.mark.parametrize("vsat", ["velocity_saturation.philips", "velocity_saturation.philips_fulljac"])
+def test_포화_속도_덮어쓰기는_philips와_fulljac_어느_쪽이든_받는다(vsat):
+    # fulljac은 같은 모델의 완전 Jacobian 판이라 파라미터 소유자가 philips다(models.parameter_models).
+    edits = {"physics.models": [*VSAT_MODELS, vsat], "physics.params": {"Si": {"vsat_e": "1e7 cm/s"}}}
+    assert validate_structure(apply_edits(B2, edits), "t.yaml").physics.models[-1] == vsat
+
+
+def test_포화_속도_덮어쓰기는_philips도_fulljac도_꺼져_있으면_거부한다():
+    edits = {"physics.models": VSAT_MODELS, "physics.params": {"Si": {"vsat_e": "1e7 cm/s"}}}
+    issues = issues_of(apply_edits(B2, edits))
+    assert [(i.loc, "모델 'velocity_saturation.philips'이 꺼져 있어 쓰이지 않는다" in i.message) for i in issues] == [("physics.params.Si.vsat_e", True)]
+
+
 def test_3D는_아직_지원하지_않음_한_줄만():
     issues = issues_of(apply_edits(B2, {"dimension": 3}))
     assert [(i.loc, "3D는 아직 지원하지 않음" in i.message) for i in issues] == [("dimension", True)]

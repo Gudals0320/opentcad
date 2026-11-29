@@ -1,6 +1,6 @@
 """velocity_saturation.philips_fulljac 시험(velocity_saturation.md 7절): 빠진 Eparallel 도함수 6개가 Jacobian을 맞추고 해는 같다.
 
-작은 2D 소자(tests/_equiv.devices_2d, 0.1 µm 막대, donor 1e17 균일)를 `assemble`이 조립해 풀고, 그 해에서 전자 연속 방정식 잔차의
+작은 2D 소자(tests/_equiv.devices_2d, 0.1 µm 막대, donor는 대각 기울기 1e17 → 3e17)를 `assemble`이 조립해 풀고, 그 해에서 전자 연속 방정식 잔차의
 중앙 차분과 조립 Jacobian(`get_matrix_and_rhs`)을 비교한다. 막대에 걸린 전압의 전계가 크고 전류가 전계와 같은 방향이라
 속도 포화가 실제로 걸린다(p–n 꼴은 전자 확산 전류가 전계와 반대라 걸리지 않는다). 어림 함수와 카탈로그 규칙 시험은 각각
 test_cards_compare.py·test_physics_catalog.py에 있다.
