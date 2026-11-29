@@ -469,6 +469,14 @@ def _point_counts(run: Run, solve: str) -> PointCounts:
     return PointCounts(np.array(points), np.array([last[k] for k in points]), np.array([attempts[k] for k in points]))
 
 
+def _point_biases(run: Run, solve: str) -> dict[int, float]:
+    """요청 점 번호 -> 그 점의 스윕 전극 전압(고정 바이어스 행만)."""
+    decl = _decl(run, solve)
+    columns = run.sweeps[solve].columns
+    rows = fixed_bias_rows(columns, decl.get("bias") or {})
+    return {int(p): float(v) for p, v in zip(columns["point"][rows], columns[f"V_{decl['contact']}"][rows], strict=True)}
+
+
 @dataclass(frozen=True)
 class _FigureSpec:
     """쌓 그림 하나: 자식 한쪽에서 곡선을 읽는 함수와 그리는 함수, HTML alt·설명."""
@@ -581,25 +589,40 @@ def _newton_row(entry: dict, side: str, run: Run | None, counts: PointCounts | N
             f"{_cell(int((counts.attempts > 1).sum()))}</tr>")
 
 
-def _newton(runs: dict[str, tuple[Run | None, str | None]], solves: dict[str, str | None], entry: dict) -> tuple[str, str]:
-    """compare 항목 하나의 점별 Newton 반복 수 그림과 요약 표 행(끈·켬 두 줄)."""
+def _point_table(entry: dict, counts: dict[str, PointCounts | None], biases: dict[str, dict[int, float]]) -> str:
+    """compare 항목 하나의 점별 표: 점마다 스윕 전극 전압과 끈·켬의 마지막 시도 반복 수·시도 수. 못 읽은 쪽 칸은 "-"다."""
+    found = {side: {} if c is None else {int(p): (int(i), int(a)) for p, i, a in zip(c.point, c.iterations, c.attempts, strict=True)}
+             for side, c in counts.items()}
+    volts = {**biases["on"], **biases["off"]}
+    rows = [f'<tr><th scope="row">{point}</th>{_cell(volts.get(point))}'
+            + "".join(_cell(v) for side in ("off", "on") for v in found[side].get(point, (None, None))) + "</tr>"
+            for point in sorted(found["off"].keys() | found["on"].keys())]
+    if not rows:
+        return ""
+    head = _headers("점", "V (V)", "끈 반복", "끈 시도", "켬 반복", "켬 시도")
+    return f'<p class="sub">{_esc(entry["off"])} → {_esc(entry["on"])}: 점마다 마지막 시도의 반복 수와 그 점의 시도 수</p>\n' + _table(head, "\n".join(rows))
+
+
+def _newton(runs: dict[str, tuple[Run | None, str | None]], solves: dict[str, str | None], entry: dict) -> tuple[str, str, str]:
+    """compare 항목 하나의 점별 Newton 반복 수 그림, 요약 표 행(끈·켬 두 줄), 점별 표."""
     counts: dict[str, PointCounts | None] = {}
+    biases: dict[str, dict[int, float]] = {}
     reasons, rows = [], []
     for side in ("off", "on"):
         run, why = runs[side]
-        counts[side] = None
+        counts[side], biases[side] = None, {}
         if run is not None:
             try:
-                counts[side] = _point_counts(run, solves[side])
+                counts[side], biases[side] = _point_counts(run, solves[side]), _point_biases(run, solves[side])
             except _READ_ERRORS as exc:
-                why = f"{entry[side]}: {_read_reason(exc)}"
+                counts[side], why = None, f"{entry[side]}: {_read_reason(exc)}"
         if why:
             reasons.append(why)
         rows.append(_newton_row(entry, side, run, counts[side], why))
     caption = (f"{entry['off']} → {entry['on']}: 점별 마지막 시도의 Newton 반복 수. 끈 점·실선, 켬 x·파선, "
                "속 빈 원은 시도가 둘 이상인 점.")
     figure = _figure(figures_compare.iterations(counts["off"], counts["on"]), ("점별 Newton 반복 수 그래프", caption), "; ".join(reasons))
-    return figure, "\n".join(rows)
+    return figure, "\n".join(rows), _point_table(entry, counts, biases)
 
 
 def _find_check(card: dict | None, row: dict) -> dict | None:
@@ -722,14 +745,15 @@ def _is_mosfet_entry(entry: dict) -> bool:
 def _model_section(batch_dir: Path, children: dict[str, dict], model: str, entries: list[dict], rows: list[dict],
                    card: dict | None) -> str:
     """모델 하나의 절: 겹친 곡선, 차이 표, 바뀌지 않을 곳, 그 모델 카드, 점별 Newton 반복."""
-    figures, newton_figures, newton_rows = [], [], []
+    figures, newton_figures, newton_rows, point_tables = [], [], [], []
     for entry in entries:
         runs = {side: _compare_run(batch_dir, children, entry[side]) for side in ("off", "on")}
         solves = {side: (children.get(entry[side]) or {}).get("solve") for side in ("off", "on")}
         figures += _entry_figures(runs, solves, entry)
-        figure, newton = _newton(runs, solves, entry)
+        figure, newton, point_table = _newton(runs, solves, entry)
         newton_figures.append(figure)
         newton_rows.append(newton)
+        point_tables.append(point_table)
     diff, unchanged = [], []
     for row in rows:
         check = _find_check(card, row)
@@ -748,7 +772,8 @@ def _model_section(batch_dir: Path, children: dict[str, dict], model: str, entri
                   _table(_headers("양", "쌍", "끈", "켬", "값", "한도", "판정"), "\n".join(unchanged), "wide xwide")]
     parts += ["<h3>카드</h3>", _cards_table([card]) if card else '<p class="note">카드 없음</p>']
     parts += ["<h3>점별 Newton 반복</h3>", f'<div class="figs">\n{chr(10).join(newton_figures)}\n</div>',
-              _table(_headers("쌍", "자식", "relative_error", "점", "반복 최대", "반복 평균", "시도 합", "재시도 점"), "\n".join(newton_rows), "wide xwide")]
+              _table(_headers("쌍", "자식", "relative_error", "점", "반복 최대", "반복 평균", "시도 합", "재시도 점"), "\n".join(newton_rows), "wide xwide"),
+              *point_tables]
     if model == DENSITY_GRADIENT:
         parts.append(_diode_diagnostic(batch_dir, children, entries))
     parts.append("</section>")

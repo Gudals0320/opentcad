@@ -401,6 +401,45 @@ def test_overlay_and_iteration_figures_draw_what_they_are_given():
                 figures_compare.iterations(retried, None)}) == 3
 
 
+def _producer_log(run_dir: Path, failures: tuple[int, int], last: tuple[int, int]) -> Path:
+    """실제 생산자(sweep.ramp, RunWriter.log_attempt)가 forward 스윕(목표 0.1, 0.2 V)에 쓴 solver_log.csv 경로.
+
+    목표마다 실패 f번 뒤 2**f번 성공해야 목표에 닿으므로 시도 수는 f + 2**f(f = 1이면 3, 2이면 6)이고 마지막 시도의 반복 수는 last다."""
+    meta = {"name": "synthetic", "solver": "devsim", "role": "primary", "dimension": 1, "units": {"length": "cm"},
+            "current_method": "contact_current",
+            "sweeps": [{"name": "forward", "contact": "anode", "from": 0.0, "to": 0.2, "step": 0.1, "n_requested": 3}]}
+    writer = RunWriter(run_dir, meta)
+    script = [outcome for f, final in zip(failures, last, strict=True)
+              for outcome in (*[SolveOutcome(False, 100)] * f, *[SolveOutcome(True, 2)] * (2**f - 1), SolveOutcome(True, final))]
+    outcomes, attempts = iter(script), 0
+
+    def log(point, bias, step, outcome):
+        nonlocal attempts
+        attempts += 1
+        writer.log_attempt(sweep="forward", attempt=attempts, point=point, contact="anode", bias=bias, step=step,
+                           converged=outcome.converged, iterations=outcome.iterations)
+
+    sweep.ramp(lambda bias: next(outcomes), 0.0, [0.1, 0.2], min_step=1e-6, max_retries=3, log=log,
+               on_point=lambda point, bias: None)
+    return run_dir / "solver_log.csv"
+
+
+def test_per_point_newton_table_shows_each_points_last_iterations_and_attempts_for_off_and_on(tmp_path):
+    """시도 수 [3, 6]과 [6, 3]은 마지막 반복 수가 같아도 서로 다른 리포트여야 하고, 점마다 한 줄이 그 값을 보인다."""
+    off_last, on_last = (9, 7), (8, 6)
+    sections = {}
+    for name, (off_failures, on_failures) in {"a": ((1, 2), (2, 1)), "b": ((2, 1), (1, 2))}.items():
+        batch = _build_compare(tmp_path / name, ("bgn",))
+        for side, failures, last in (("off", off_failures, off_last), ("on", on_failures, on_last)):
+            shutil.copyfile(_producer_log(tmp_path / f"log-{name}-{side}", failures, last), batch / f"bgn-{side}" / "solver_log.csv")
+        sections[name] = _model_html(build_batch_report(batch).read_text(encoding="utf-8"), "bandgap_narrowing.slotboom")
+    assert sections["a"] != sections["b"]
+    row = r'<tr><th scope="row">(\d+)</th>' + r'<td class="num">([^<]*)</td>' * 5 + "</tr>"
+    # 점, 스윕 전극 전압, 끈 마지막 반복·시도, 켬 마지막 반복·시도
+    assert re.findall(row, sections["a"]) == [("1", "0.1", "9", "3", "8", "6"), ("2", "0.2", "7", "6", "6", "3")]
+    assert re.findall(row, sections["b"]) == [("1", "0.1", "9", "6", "8", "3"), ("2", "0.2", "7", "3", "6", "6")]
+
+
 @pytest.mark.parametrize("fixed_bias", [False, True])
 def test_point_counts_count_halving_attempts_with_a_blank_point_cell(tmp_path, fixed_bias):
     """실제 생산자(sweep.ramp, RunWriter.log_attempt)가 쓴 로그: 반분 중간 시도(point 빈 칸)는 다음 요청 점의 시도로 센다.
