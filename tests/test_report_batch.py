@@ -518,3 +518,21 @@ def test_ii_section_shows_the_hu_diagnostic_row_without_touching_extract_or_veri
     assert "ii-diode" not in row  # invariant 쌍에는 행이 없다
     for name in ("batch-extract.json", "verify.json"):
         assert "Hu" not in (batch / name).read_text(encoding="utf-8")
+
+def test_fulljac_section_has_the_same_content_as_the_philips_section(tmp_path):
+    """B-19: fulljac은 philips와 같은 모델이라 절의 그림(겹친 곡선 포함)·표·카드·바이어스 경로(drain ramp)가 같다."""
+    philips, fulljac = "velocity_saturation.philips", "velocity_saturation.philips_fulljac"
+    sections = {}
+    for model in (philips, fulljac):
+        batch = make_comparison_batch(tmp_path / model, ("vs", "vs-lin"))
+        meta = json.loads((batch / "batch.json").read_text(encoding="utf-8"))
+        for entry in meta["compare"]:
+            entry["model"] = model
+        (batch / "batch.json").write_text(json.dumps(meta), encoding="utf-8")
+        write_comparison_extraction(batch, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
+        write_verify_compare(batch, run_cards_compare(batch))
+        sections[model] = _model_html(build_batch_report(batch).read_text(encoding="utf-8"), model)
+    assert len(re.findall(r"<img ", sections[fulljac])) == MODEL_FIGURES[philips]
+    assert TURN_ON_ORDER in sections[fulljac]
+    renamed = sections[fulljac].replace(fulljac, philips).replace(re.sub(r"[^A-Za-z0-9]+", "-", fulljac), re.sub(r"[^A-Za-z0-9]+", "-", philips))
+    assert renamed == sections[philips]

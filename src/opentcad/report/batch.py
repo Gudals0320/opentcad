@@ -45,7 +45,7 @@ from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND
 from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fixed_bias_rows
 from opentcad.structure import load_structure
 from opentcad.verify.analytic import liu_inputs, liu_reference
-from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VTH_L0P50_LIN
+from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VS_FULLJAC, VTH_L0P50_LIN
 
 UM_PER_CM = 1e4
 NM_PER_CM = 1e7
@@ -519,6 +519,8 @@ _INTERFACE_N = _FigureSpec(
 FIGURE_SPECS: dict[tuple[str, bool], tuple[_FigureSpec, ...]] = {
     (VS, False): (_ID_VG_LIN,),
     (VS, True): (_ID_VG_LIN,),
+    (VS_FULLJAC, False): (_ID_VG_LIN,),  # 같은 모델의 완전 Jacobian 판(B-19): philips 절과 내용이 같다
+    (VS_FULLJAC, True): (_ID_VG_LIN,),
     (BGN, False): (_IV_LOG,),
     (FD, False): (_PSI_X,),
     (IMPACT_IONIZATION, False): (_ID_VG_LOG, _IBODY_VG),
@@ -741,7 +743,7 @@ def _diode_diagnostic(batch_dir: Path, children: dict[str, dict], entries: list[
 
 
 def _is_mosfet_entry(entry: dict) -> bool:
-    return entry["model"] == VS or (entry["model"] in (IMPACT_IONIZATION, DENSITY_GRADIENT) and not entry.get("invariant"))
+    return entry["model"] in (VS, VS_FULLJAC) or (entry["model"] in (IMPACT_IONIZATION, DENSITY_GRADIENT) and not entry.get("invariant"))
 
 
 def _sweep_path(run: Run, solve: str) -> str:
