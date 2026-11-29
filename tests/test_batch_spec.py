@@ -5,12 +5,16 @@ devsim 없이 돈다. 거부 사례는 위치(``children.<i>`` 등)와 문구의
 
 from __future__ import annotations
 
+import copy
 import shutil
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
 import yaml
 
+from opentcad import cli
+from opentcad.physics import models
 from opentcad.structure import (
     Structure,
     StructureError,
@@ -142,6 +146,32 @@ def test_rejects_structure_without_solve(tmp_path):
     _assert_issue(_reject(path), "children.0", "solve가 없는 구조는 배치 자식이 될 수 없다")
 
 
+def test_rejects_absolute_child_path(tmp_path):
+    # 절대 경로 항목은 목록 파일 폴더 밖을 가리키므로 거부한다. 파일이 실제로 있어도 같다.
+    child = tmp_path / "mosfet2d-L2p00.yaml"
+    shutil.copy(SHORT / "mosfet2d-L2p00.yaml", child)
+    path = _write(tmp_path, f"batch_version: 1\nname: x\nchildren:\n  - {child.as_posix()}\n", children=())
+    assert _reject(path) == [("children.0", "절대 경로는 쓸 수 없다(목록 파일 폴더 기준 상대 경로)")]
+
+
+def test_child_file_is_read_once(tmp_path, monkeypatch):
+    # 두 번째 읽기에서 다른 내용(solve 없음)을 주면 두 번 읽던 코드는 KeyError였다. 한 번만 읽으면 정상이다.
+    path = _write(tmp_path, GOOD_CHILDREN.join(["batch_version: 1\nname: x\n", ""]))
+    child = (tmp_path / "mosfet2d-L2p00.yaml").resolve()
+    original, reads = Path.read_text, []
+
+    def read_text(self, *args, **kwargs):
+        text = original(self, *args, **kwargs)
+        if self.resolve() != child:
+            return text
+        reads.append(text)
+        return text if len(reads) == 1 else "name: swapped\n"
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    spec = load_batch(path)
+    assert len(reads) == 1 and [c.label for c in spec.children] == ["mosfet-2d-L2p00.idvg", "mosfet-2d-L2p00.idvg-sat"]
+
+
 def test_rejection_keeps_every_child_problem(tmp_path):
     # 한 자식의 문제와 다른 자식 파일 없음이 한 번에 나온다.
     path = _write(tmp_path, "batch_version: 1\nname: x\nchildren:\n  - nothere.yaml\n  - nope.yaml\n")
@@ -158,6 +188,7 @@ def test_example_batch_children_in_order(spec):
     assert [c.label for c in spec.children] == LABELS
     assert all(isinstance(c, BatchChild) for c in spec.children)
     assert BATCH_VERSION == 1
+    assert (spec.compare, spec.reference, spec.diagnostic) == ((), {}, ())
 
 
 def test_example_children_one_solve_with_expected_L_and_bias(spec):
@@ -227,3 +258,299 @@ def test_is_batch_file(tmp_path):
     assert not is_batch_file(tmp_path / "list.yaml")
     (tmp_path / "dup.yaml").write_text("batch_version: 1\nbatch_version: 1\n", encoding="utf-8")
     assert is_batch_file(tmp_path / "dup.yaml")  # 중복 키 거부는 load_batch의 일이다
+
+
+# --- (f) 모델 비교 목록 -----------------------------------------------------
+
+MODEL_INPUTS = ROOT / "examples" / "models"
+BGN = "bandgap_narrowing.slotboom"
+FD = "statistics.fermi_dirac"
+II = "impact_ionization.vanoverstraeten"
+DG = "density_gradient.electron"
+VS = "velocity_saturation.philips"
+
+
+def _put_yaml(path, data):
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return path
+
+
+@lru_cache
+def _model_input(example):
+    return yaml.safe_load((MODEL_INPUTS / f"{example}.yaml").read_text(encoding="utf-8"))
+
+
+def _pair(batch, tmp_path, example, model, tag, *, invariant=False):
+    off = copy.deepcopy(_model_input(example))
+    on = copy.deepcopy(off)
+    if model == VS:
+        on["physics"]["models"].append(models.ELEMENT_CURRENT)
+    on["physics"]["models"].append(model)
+    for key, raw in (("off", off), ("on", on)):
+        raw["name"] = f"{tag}-{key}"
+        batch["children"].append(_put_yaml(tmp_path / f"{tag}-{key}.yaml", raw).name)
+    sweep = off["solve"][0]["name"]
+    entry = {"model": model, "off": f"{tag}-off.{sweep}", "on": f"{tag}-on.{sweep}"}
+    if invariant:
+        entry["invariant"] = True
+    batch["compare"].append(entry)
+    return off, on
+
+
+def _compare_batch():
+    return {"batch_version": 1, "name": "model-compare", "children": [], "compare": []}
+
+
+@pytest.fixture
+def bgn_batch(tmp_path):
+    batch = _compare_batch()
+    off, on = _pair(batch, tmp_path, "diode-n20-off", BGN, "n20")
+    return batch, off, on
+
+
+def test_compare_loads_entries_reference_and_diagnostic(bgn_batch, tmp_path, monkeypatch):
+    from opentcad.structure import CompareEntry, ReferenceDir
+
+    batch, _, _ = bgn_batch
+    extra = yaml.safe_load((MODEL_INPUTS / "diode-off.yaml").read_text(encoding="utf-8"))
+    batch["children"].append(_put_yaml(tmp_path / "diode.yaml", extra).name)
+    for label in ("forward", "primary"):
+        (tmp_path / label).mkdir()
+        (tmp_path / label / "forward.iv.csv").touch()
+    batch["reference"] = {"diode-off.forward": "./forward", "n20-off.forward": "primary"}
+    batch["diagnostic"] = ["diode-off.reverse"]
+    extra["name"] = "ordinary"
+    batch["children"].append(_put_yaml(tmp_path / "ordinary.yaml", extra).name)
+    path = _put_yaml(tmp_path / "batch.yaml", batch)
+    monkeypatch.chdir(tmp_path.parent)
+    spec = load_batch(Path(tmp_path.name) / path.name)
+    assert spec.compare == (CompareEntry(BGN, "n20-off.forward", "n20-on.forward", False),)
+    assert list(spec.reference.items()) == [
+        ("diode-off.forward", ReferenceDir("./forward", tmp_path / "forward")),
+        ("n20-off.forward", ReferenceDir("primary", tmp_path / "primary")),
+    ]
+    assert spec.diagnostic == ("diode-off.reverse",)
+    assert [child.label for child in spec.children[-2:]] == ["ordinary.forward", "ordinary.reverse"]
+    assert spec.source_text == path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("edit", "word"), [
+    ({"typo": True}, "모르는 키"),
+    ({"model": "srh"}, "확장 모델"),
+    ({"off": "missing.forward"}, "없는 자식"),
+    ({"on": "missing.forward"}, "없는 자식"),
+    ({"on": "n20-off.forward"}, "같은 레이블"),
+    ({"invariant": True}, "invariant"),
+    ({"invariant": "true"}, "invariant"),
+])
+def test_compare_rejects_bad_entry(tmp_path, bgn_batch, edit, word):
+    batch, _, _ = bgn_batch
+    batch["compare"][0].update(edit)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", word)
+
+
+@pytest.mark.parametrize(("section", "value"), [("compare", []), ("compare", {}), ("reference", []), ("diagnostic", {})])
+def test_compare_rejects_bad_section_shape(tmp_path, bgn_batch, section, value):
+    batch, _, _ = bgn_batch
+    batch[section] = value
+    assert any(loc == section for loc, _ in _reject(_put_yaml(tmp_path / "batch.yaml", batch)))
+
+
+def test_compare_rejects_different_structure(tmp_path, bgn_batch):
+    batch, _, on = bgn_batch
+    on["mesh"]["x"][0]["spacing"] = "20 nm"
+    _put_yaml(tmp_path / "n20-on.yaml", on)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", "구조가 다르다")
+
+
+def test_compare_rejects_model_removed_from_on_in_check(tmp_path, bgn_batch, capsys):
+    batch, _, on = bgn_batch
+    on["physics"]["models"].remove("srh")
+    _put_yaml(tmp_path / "n20-on.yaml", on)
+    path = _put_yaml(tmp_path / "batch.yaml", batch)
+    assert cli.main(["check", str(path)]) == 1
+    stdout, stderr = capsys.readouterr()
+    assert stdout == ""
+    assert f"{path}: compare.0: " in stderr
+    assert "off 모델 집합" in stderr
+
+
+def test_compare_rejects_extended_off(tmp_path, bgn_batch):
+    batch, off, _ = bgn_batch
+    off["physics"]["models"].append(BGN)
+    _put_yaml(tmp_path / "n20-off.yaml", off)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", "off에 확장 모델")
+
+
+@pytest.mark.parametrize(("label", "path", "word"), [
+    ("missing.forward", "ref", "없는 자식"),
+    ("n20-on.forward", "ref", "확장 모델"),
+    ("n20-off.forward", "gone", "폴더"),
+    ("n20-off.forward", "ref", "forward.iv.csv"),
+    ("n20-off.forward", "absolute", "상대 경로"),
+    ("n20-off.forward", "", "상대 경로"),
+])
+def test_compare_rejects_reference(tmp_path, bgn_batch, label, path, word):
+    batch, _, _ = bgn_batch
+    (tmp_path / "ref").mkdir()
+    (tmp_path / "ref" / "reverse.iv.csv").touch()
+    batch["reference"] = {label: str(tmp_path / "ref") if path == "absolute" else path}
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), f"reference.{label}", word)
+
+
+@pytest.mark.parametrize(("label", "word"), [
+    ("missing.forward", "없는 자식"),
+    ("n20-off.forward", "compare"),
+    ("n20-on.forward", "compare"),
+    ("diode-off.reverse", "reference"),
+])
+def test_compare_rejects_diagnostic(tmp_path, bgn_batch, label, word):
+    batch, _, _ = bgn_batch
+    shutil.copy(MODEL_INPUTS / "diode-off.yaml", tmp_path)
+    batch["children"].append("diode-off.yaml")
+    (tmp_path / "ref").mkdir()
+    (tmp_path / "ref" / "reverse.iv.csv").touch()
+    batch["reference"] = {"diode-off.reverse": "ref"}
+    batch["diagnostic"] = [label]
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "diagnostic.0", word)
+
+
+@pytest.mark.parametrize("model", [BGN, FD])
+def test_compare_rejects_wrong_n20_doping(tmp_path, monkeypatch, model):
+    if model == FD:
+        monkeypatch.setitem(models.MODELS, FD, models.ModelSpec(FD, "", "", None, requires=("continuity",)))
+        monkeypatch.setattr(models, "EXTENDED", (*models.EXTENDED, FD))
+    batch = _compare_batch()
+    _pair(batch, tmp_path, "diode-off", model, "d")
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", "도핑")
+
+
+def test_compare_rejects_bgn_when_half_volt_is_between_requests(tmp_path, bgn_batch):
+    batch, off, on = bgn_batch
+    for key, raw in (("off", off), ("on", on)):
+        raw["solve"][0]["sweep"]["step"] = "0.2 V"
+        _put_yaml(tmp_path / f"n20-{key}.yaml", raw)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", "격자에 0.5 V")
+
+
+@pytest.fixture
+def ii_dg_catalog(monkeypatch):
+    for model in (II, DG):
+        monkeypatch.setitem(models.MODELS, model, models.ModelSpec(model, "", "", None, requires=("continuity",)))
+    monkeypatch.setattr(models, "EXTENDED", (*models.EXTENDED, II, DG))
+
+
+def _mosfet_pairs(tmp_path, model, *, end=None, flags=(None, None), bias=None, contact=None, step=None, with_diode=False):
+    batch = _compare_batch()
+    example = {VS: "mos-L0p50-vsoff", II: "mos-L0p50-off", DG: "mos-L2p00-off"}[model]
+    off, on = _pair(batch, tmp_path, example, model, "m")
+    for side, data, flag in zip(("off", "on"), (off, on), flags):
+        for solve in data["solve"]:
+            if model == VS:
+                solve["extract_vth_ss"] = False
+            if flag is not None and (model != VS or solve["name"] == "sat"):
+                solve["extract_vth_ss"] = flag
+            if end is not None:
+                solve["sweep"]["segments"][-1]["to"] = end
+            if step is not None:
+                solve["sweep"]["segments"][-1]["step"] = step
+            if bias is not None:
+                solve["bias"]["drain"] = bias
+            if contact is not None:
+                solve["sweep"]["contact"] = contact
+        _put_yaml(tmp_path / f"m-{side}.yaml", data)
+    if model == VS:
+        batch["compare"][0] = {"model": VS, "off": "m-off.sat", "on": "m-on.sat"}
+        batch["compare"].append({"model": VS, "off": "m-off.lin", "on": "m-on.lin", "invariant": True})
+    elif with_diode:
+        _pair(batch, tmp_path, "diode-off", model, "d", invariant=True)
+    return batch
+
+
+@pytest.mark.parametrize(("model", "end", "flags", "word"), [
+    (DG, "1.5 V", (None, None), "마지막 요청 V_g = 2.5 V"),
+    (II, "1.6 V", (False, False), "마지막 요청 V_g = 1.5 V"),
+    (DG, None, (False, None), "extract_vth_ss: true"),
+    (DG, None, (None, False), "extract_vth_ss: true"),
+    (II, None, (True, False), "extract_vth_ss: false"),  # 예제 mos-L0p50-off는 이미 false라 기본값(true) 쪽은 True로 적는다
+    (II, None, (False, True), "extract_vth_ss: false"),
+    (VS, None, (True, False), "extract_vth_ss: false"),
+    (VS, None, (False, True), "extract_vth_ss: false"),
+])
+def test_compare_rejects_bad_main_endpoint_or_extraction(tmp_path, ii_dg_catalog, model, end, flags, word):
+    batch = _mosfet_pairs(tmp_path, model, end=end, flags=flags)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", word)
+
+
+@pytest.mark.parametrize("side", ["off", "on"])
+def test_compare_rejects_vs_lin_with_default_extraction(tmp_path, side):
+    batch = _mosfet_pairs(tmp_path, VS)
+    path = tmp_path / f"m-{side}.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del raw["solve"][0]["extract_vth_ss"]
+    _put_yaml(path, raw)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.1", "extract_vth_ss: false")
+
+
+@pytest.mark.parametrize(("model", "change", "word"), [
+    (DG, {"bias": "0.1 V"}, "고정 V_d = 0.05 V"),
+    (DG, {"step": "20 mV"}, "10 mV"),
+    (II, {"bias": "0.05 V"}, "고정 V_d = 1.5 V"),
+    (II, {"contact": "body"}, "gate 스윕"),
+    (VS, {"end": "1.4 V"}, "격자에 1.5 V"),
+    (VS, {"end": "1.6 V", "step": "0.2 V"}, "격자에 1.5 V"),
+])
+def test_compare_rejects_wrong_mosfet_sweep(tmp_path, ii_dg_catalog, model, change, word):
+    flags = (None, None) if model == DG else (False, False)
+    batch = _mosfet_pairs(tmp_path, model, flags=flags, **change)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", word)
+
+
+def test_compare_rejects_wrong_mosfet_length(tmp_path, ii_dg_catalog):
+    batch = _compare_batch()
+    off, on = _pair(batch, tmp_path, "mos-L0p50-off", DG, "m")
+    for side, data in (("off", off), ("on", on)):
+        del data["solve"][0]["extract_vth_ss"]  # 예제 mos-L0p50-off는 false다. DG는 true(기본값)여야 L 검사까지 닿는다
+        _put_yaml(tmp_path / f"m-{side}.yaml", data)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", "L = 2")
+
+
+@pytest.mark.parametrize(("edit", "word"), [
+    ({"doping": True}, "도핑"),
+    ({"length": True}, "1 µm"),
+    ({"to": "0.5 V"}, "0.3–0.6 V"),
+    ({"contact": "cathode", "to": "0.8 V"}, "anode"),
+])
+def test_compare_rejects_wrong_invariant_diode(tmp_path, ii_dg_catalog, edit, word):
+    batch = _compare_batch()
+    _pair(batch, tmp_path, "diode-off", DG, "d", invariant=True)
+    for name in ("d-off.yaml", "d-on.yaml"):
+        path = tmp_path / name
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if "doping" in edit:
+            raw["doping"][1]["conc"] = 1e20
+        if "length" in edit:
+            for value in (raw["mesh"]["x"][-1], raw["contacts"][-1]):
+                value[next(k for k in ("at", "x") if k in value)] = "1.1 um"
+            raw["doping"][1]["x"][-1] = raw["regions"][0]["x"][-1] = "1.1 um"
+        raw["solve"][0]["sweep"].update({key: edit[key] for key in ("to", "contact") if key in edit})
+        _put_yaml(path, raw)
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", word)
+
+
+@pytest.mark.parametrize("model", [VS, II, DG])
+def test_compare_accepts_both_rows(tmp_path, ii_dg_catalog, model):
+    flags = (None, None) if model == DG else (False, False)
+    batch = _mosfet_pairs(tmp_path, model, flags=flags, with_diode=True)
+    path = _put_yaml(tmp_path / "batch.yaml", batch)
+    assert [(e.model, e.invariant) for e in load_batch(path).compare] == [(model, False), (model, True)]
+
+
+@pytest.mark.parametrize("model", [VS, II, DG])
+@pytest.mark.parametrize("missing", [False, True])
+def test_compare_requires_both_rows(tmp_path, ii_dg_catalog, model, missing):
+    flags = (None, None) if model == DG else (False, False)
+    batch = _mosfet_pairs(tmp_path, model, flags=flags, with_diode=True)
+    del batch["compare"][int(missing)]
+    word = f"{model}의 필수 비교 쌍이 빠졌다: {str(missing).lower()}"
+    _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare", word)

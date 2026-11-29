@@ -1,4 +1,4 @@
-"""모델 카탈로그(physics/models.py) 시험: 표, 진입 함수, 파라미터 이름, 조합 규칙 R1–R7(devsim 없이)."""
+"""모델 카탈로그(physics/models.py) 시험: 표, 진입 함수, 파라미터 이름, 조합 규칙 R1–R9(devsim 없이)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from opentcad.physics import models
 from opentcad.physics.models import (
@@ -20,6 +21,7 @@ from opentcad.physics.models import (
 )
 
 PHYSICS_DIR = Path(models.__file__).parent
+N20_SMALL = Path(__file__).resolve().parent / "data" / "stage4b" / "n20-small.yaml"
 
 # (이름, requires, group, dimensions, note)
 TABLE = [
@@ -37,6 +39,8 @@ TABLE = [
         "philips_surface.md",
     ),
     ("velocity_saturation.philips", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
+    ("bandgap_narrowing.slotboom", ("continuity",), None, {1, 2}, "bandgap_narrowing.md"),
+    ("statistics.fermi_dirac", ("continuity",), None, {1, 2}, "fermi_dirac.md"),
 ]
 
 KLA_2D = [
@@ -50,7 +54,7 @@ KLA_2D = [
 ]
 
 
-def test_모델_8개의_이름_순서_의존_배타_차원이_표와_같다():
+def test_모델_표의_이름_순서_의존_배타_차원이_같다():
     assert list(MODELS) == [row[0] for row in TABLE]
     for name, requires, group, dimensions, note in TABLE:
         spec = MODELS[name]
@@ -93,6 +97,8 @@ def test_모델별_파라미터_이름_개수():
     assert len(parameters("mobility.klaassen")) == 31
     assert len(parameters("mobility.philips_surface")) == 16
     assert len(parameters("velocity_saturation.philips")) == 2
+    assert parameters("bandgap_narrowing.slotboom") == ("bgn_V0", "bgn_N0", "bgn_C")
+    assert parameters("statistics.fermi_dirac") == ("N_c", "N_v")
     assert "r5" in parameters("mobility.klaassen") and "vsat_e" in parameters("velocity_saturation.philips")
     assert parameters("poisson") == parameters("mobility.constant") == ()
     assert parameters("mobility.klaassen", "SiO2") == ()
@@ -175,3 +181,78 @@ def test_카탈로그를_import해도_devsim은_불려오지_않는다():
         "assert 'devsim' not in sys.modules, 'devsim을 import했다'\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)
+
+def _fake_rows(monkeypatch):
+    """규칙 논리만 보는 가짜 모델 행(카탈로그 표는 실제 행을 건드리지 않는다)."""
+    rows = {
+        "fake.edge_only": ModelSpec("fake.edge_only", "가짜 edge 전용", "x.md", None, requires=("continuity",)),
+        "fake.boltzmann_only": ModelSpec("fake.boltzmann_only", "가짜 Boltzmann 전용", "x.md", None, requires=("continuity",)),
+        models.DENSITY_GRADIENT: ModelSpec(models.DENSITY_GRADIENT, "가짜 DG", "x.md", None, requires=("continuity",)),
+    }
+    for name, spec in rows.items():
+        monkeypatch.setitem(MODELS, name, spec)
+    monkeypatch.setattr(models, "EDGE_ONLY", frozenset({"fake.edge_only"}))
+    monkeypatch.setattr(models, "BOLTZMANN_ONLY", frozenset({"fake.boltzmann_only"}))
+
+
+BASE_2D = ["poisson", "continuity", "mobility.constant"]
+
+
+def test_R8_edge_전용_모델은_요소_전류와_함께_거부된다(monkeypatch):
+    _fake_rows(monkeypatch)
+    issues = check([*BASE_2D, "continuity.electron_element", "fake.edge_only"], 2)
+    assert issues == [
+        ("4", "'fake.edge_only'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    # 위치는 뒤에 나온 모델의 번호다
+    assert [loc for loc, _ in check([*BASE_2D, "fake.edge_only", "continuity.electron_element"], 2)] == ["4"]
+
+
+def test_R8_요소_전류가_없거나_1D면_통과하고_R7만_말한다(monkeypatch):
+    _fake_rows(monkeypatch)
+    assert check([*BASE_2D, "fake.edge_only"], 2) == []
+    assert check([*BASE_2D, "fake.edge_only"], 1) == []
+    issues = check([*BASE_2D, "continuity.electron_element", "fake.edge_only"], 1)
+    assert [m for _, m in issues] == ["'continuity.electron_element'는 2D에서만 쓴다"]
+
+
+def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(monkeypatch):
+    _fake_rows(monkeypatch)
+    issues = check([*BASE_2D, models.DENSITY_GRADIENT, "fake.boltzmann_only"], 1)
+    assert issues == [("4", "'density_gradient.electron'는 'fake.boltzmann_only'과 함께 쓸 수 없다(Λ 식이 Boltzmann·n_i 기준이다)")]
+    assert check([*BASE_2D, "fake.boltzmann_only"], 1) == []  # DG가 없으면 통과
+    assert check([*BASE_2D, models.DENSITY_GRADIENT, "fake.edge_only"], 2) == []  # 허용 조합
+
+
+def test_R8_R9_이름_표와_확장_모델():
+    assert models.EDGE_ONLY == frozenset({"bandgap_narrowing.slotboom", "statistics.fermi_dirac"})
+    assert models.BOLTZMANN_ONLY == frozenset({"statistics.fermi_dirac"})
+    assert models.EXTENDED == ("velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac")
+
+
+def test_R8_실제_이름_FD는_요소_전류와_함께_거부되고_BGN_조합은_통과한다():
+    fd, bgn = models.FERMI_DIRAC, models.BANDGAP_NARROWING
+    assert check([*BASE_2D, fd, "continuity.electron_element"], 2) == [
+        ("4", f"'{fd}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    assert check([*BASE_2D, bgn, fd], 2) == [] and check([*BASE_2D[:2], "srh", "mobility.constant", fd], 1) == []
+
+
+def test_R8_실제_이름_BGN은_요소_전류와_함께_거부되고_1D_edge_전류와는_통과한다():
+    bgn = models.BANDGAP_NARROWING
+    assert check([*BASE_2D, "continuity.electron_element", bgn], 2) == [
+        ("4", f"'{bgn}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    assert check([*BASE_2D, bgn], 2) == [] and check([*BASE_2D[:2], "srh", "mobility.constant", bgn], 1) == []
+
+
+def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():
+    from opentcad.structure import StructureError, validate_structure
+
+    data = yaml.safe_load(N20_SMALL.read_text(encoding="utf-8"))
+    assert validate_structure(data, "t.yaml").physics.models[-1] == models.BANDGAP_NARROWING
+    data["doping"] = data["doping"][:1]  # acceptor만 남기면 [0.5 um, 1 um]에 도핑이 없다
+    with pytest.raises(StructureError) as exc:
+        validate_structure(data, "t.yaml")
+    assert [(i.loc, "ln N" in i.message and "[0.5 um, 1 um]" in i.message) for i in exc.value.issues] == [("doping", True)]
+

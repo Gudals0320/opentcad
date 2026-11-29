@@ -1,9 +1,14 @@
 """배치 실행: (레이블, 구조, 원문) 자식 목록을 프로세스 풀로 풀고 배치 추출·카드·리포트까지 만든다(계획 E-6…E-8·E-14).
 
+축 노드 수 산술은 ``structure.mesh``의 복제를 따른다(원본: DEVSIM 2.12.0, ``src/meshing/MeshUtil.cc``, Apache-2.0).
+
 ``run_batch``는 받은 자식을 나누지 않고 그대로 돌린다(나누기는 ``structure.batch.load_batch``의 일이다). 순서(E-8):
 폴더 준비 -> batch.json running -> 작업 풀(spawn, ``multiprocessing.connection.wait``) -> 자식마다 거두기·검증·리포트
 -> batch.json 마감(자식 status·까닭, 배치 status) -> batch-extract.json -> 배치 verify.json -> 배치 report.html
 -> batch.json ``provenance.wall_time_s`` 갱신.
+
+모델 비교 배치(``compare``·``reference``·``diagnostic``이 있는 목록, B-12)는 같은 순서에서 배치 추출을 ``extract_comparisons``(batch-extract.json
+``model_compare``), 배치 카드를 S4-4·S4-5(``run_cards_compare``)로 바꾼다. 4a L 추출과 S4-1…S4-3은 만들지 않는다.
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 DEVSIM은 자식 프로세스에서만 부르고 부모는 결과 파일만 읽는다(스레드 금지). 자식 폴더는 보통 실행 그대로이고 배치 정보를
@@ -12,15 +17,20 @@ DEVSIM은 자식 프로세스에서만 부르고 부모는 결과 파일만 읽�
 
 from __future__ import annotations
 
+import ctypes
+import json
 import math
 import multiprocessing
+import os
 import platform
 import shutil
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import metadata
+from itertools import chain, pairwise
 from multiprocessing.connection import wait
 from pathlib import Path
 
@@ -28,21 +38,115 @@ from pydantic import TypeAdapter, ValidationError
 
 from opentcad import pipeline
 from opentcad.engine import THREADS_RANGE, core_budget, default_threads
+from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.pipeline import EXIT_CARD, EXIT_INTERNAL, EXIT_SWEEP, MESH_HALF
 from opentcad.report import build_batch_report
-from opentcad.results import BATCH_KIND, ResultsError, load_run, write_batch_extraction, write_batch_meta
+from opentcad.results import (
+    BATCH_KIND,
+    ResultsError,
+    load_run,
+    write_batch_extraction,
+    write_batch_meta,
+    write_comparison_extraction,
+)
 from opentcad.results.batch import LENGTH_RTOL, load_batch_meta
-from opentcad.structure import BatchChild, mosfet_geometry
+from opentcad.run.runner import OutputDirExistsError
+from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
 from opentcad.structure.batch import _RESERVED_LABELS
-from opentcad.structure.schema import RunName
-from opentcad.verify import Card, run_cards_batch, write_verify_batch
+from opentcad.structure.mesh import TOLERANCE
+from opentcad.structure.schema import MeshLine, RunName
+from opentcad.verify import Card, run_cards_batch, run_cards_compare, write_verify_batch, write_verify_compare
+from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
 
 NOT_REGISTERED = "기준 실패로 등록 안 함"
+
+# B-16: extended·스레드 1 실측(Si 12835 노드 1.20 GB, 15385 노드 1.26–1.33 GB,
+# 반분 42419 노드 2.94 GB)의 맞춤은 0.45 GB + 0.059 GB × (노드 수/1000)이다.
+MEMORY_A_GIB = 0.42
+MEMORY_B_GIB_PER_KNODE = 0.055
+# 4a 실측: 동시 12에서 private 합계 27.0 GB·가용 4.15 GB, 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다.
+MEMORY_RESERVE_GIB = 4.0
+MESH_CHECK_JOBS_CAP = 6
+
+
+def task_memory_gib(nodes: int) -> float:
+    """반도체 영역 노드 수로 작업 하나의 메모리를 어림한다(B-16)."""
+    return MEMORY_A_GIB + MEMORY_B_GIB_PER_KNODE * (nodes / 1000)
+
+
+def available_memory_gib() -> float:
+    """현재 가용 물리 메모리를 GiB로 읽는다."""
+    if os.name == "nt":
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64),
+            ]
+
+        status = MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(status)
+        get_status = ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx
+        get_status.argtypes = [ctypes.POINTER(MemoryStatusEx)]
+        get_status.restype = wintypes.BOOL
+        if not get_status(ctypes.byref(status)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        available = status.ullAvailPhys
+    else:
+        available = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    return available / 2**30
+
+
+def _axis_positions(lines: Sequence[MeshLine]) -> Iterator[float]:
+    """검증된 축에서 structure.mesh의 식 (1)–(4)를 한 점씩 계산한다(좌표 배열 없음)."""
+    yield lines[0].at
+    for left, right in pairwise(lines):
+        xl, xh, sl, sh = left.at, right.at, left.spacing, right.spacing
+        variable = abs(sh - sl) / sh >= TOLERANCE
+        if variable and xl + sl > xh - sh:
+            yield xh
+            continue
+        ratio = (xh - xl - sl) / (xh - xl - sh) if variable else 1.0
+        x, i = xl, 0
+        while x < xh:
+            next_x = x + sl * ratio**i
+            if next_x > xh - TOLERANCE:
+                if variable and x < xh - sh:
+                    yield xh - sh
+                yield xh
+                break
+            yield next_x
+            x, i = next_x, i + 1
+
+
+def _axis_region_nodes(lines: Sequence[MeshLine], span: tuple[float, float], mesh: str) -> int:
+    nodes = _axis_positions(lines)
+    if mesh == "bisect":
+        # structure.mesh.bisect처럼 이웃 점 사이의 중점을 넣되 한 쌍씩만 본다.
+        nodes = chain((x for a, b in pairwise(nodes) for x in (a, (a + b) / 2)), (lines[-1].at,))
+    lo, hi = span
+    lower = upper = (math.inf, 0)
+    for i, x in enumerate(nodes):
+        # D-5 스냅: 양 끝에 가장 가까운 노드 번호를 찾아 닫힌 구간으로 센다.
+        lower = min(lower, (abs(x - lo), i))
+        upper = min(upper, (abs(x - hi), i))
+    return upper[1] - lower[1] + 1
+
+
+def _semiconductor_nodes(structure: Structure, mesh: str) -> int:
+    """지원하는 1D·2D 실행의 반도체 영역 노드 수를 축별로 센다."""
+    if structure.dimension == 1:
+        # 1D 조립은 첫째·마지막 메쉬 선을 영역의 양 끝으로 쓴다.
+        return sum(1 for _ in _axis_positions(structure.mesh.x))
+    region = next(r for r in structure.regions if MATERIAL_CLASS.get(r.material) == "semiconductor")
+    return _axis_region_nodes(structure.mesh.x, region.x, mesh) * _axis_region_nodes(structure.mesh.y, region.y, mesh)
 
 
 @dataclass(frozen=True)
 class BatchResult:
-    """끝난 배치: 배치 폴더, batch.json 내용, 배치 카드 S4-1…S4-3, 배치 리포트 경로(못 만들었으면 None), 종료 코드."""
+    """끝난 배치: 배치 폴더, batch.json 내용, 배치 카드(S4-1…S4-3, 모델 비교 배치는 S4-4·S4-5), 배치 리포트 경로(못 만들었으면 None), 종료 코드."""
 
     dir: Path
     meta: dict
@@ -57,11 +161,28 @@ class _Task:
 
     label: str
     source_text: str
+    structure: Structure
     out_dir: Path
     mesh: str
     role: str
     error_file: Path
     exitcode: int | None = None
+
+
+def memory_jobs(tasks: Sequence[_Task], mesh_check: bool) -> dict:
+    """시작 전 가용 메모리와 큰 작업부터의 합계로 메모리 한도를 정한다(B-16)."""
+    available = available_memory_gib()
+    estimates = [task_memory_gib(_semiconductor_nodes(task.structure, task.mesh)) for task in tasks]
+    used, fits = 0.0, 0
+    for estimate in sorted(estimates, reverse=True):
+        used += estimate
+        if used > available - MEMORY_RESERVE_GIB:
+            break
+        fits += 1
+    return {
+        "available_gib": available, "reserve_gib": MEMORY_RESERVE_GIB, "task_estimates_gib": estimates,
+        "jobs_mem": max(1, fits), "cap": MESH_CHECK_JOBS_CAP if mesh_check else None,
+    }
 
 
 def is_mosfet(child: BatchChild) -> bool:
@@ -73,8 +194,9 @@ def exit_code(batch_meta: dict, cards: Sequence[Card]) -> int:
 
     5 내부 오류(자식 수거·리포트 예외, 배치 단계 예외) > 3 기준 메쉬 자식 실패 > 4 카드 실패(배치 S4 카드 또는 자식
     exit_code 4) 또는 기준 자식이 모두 ok인데 mesh-half 실패 > 0. 경고 등급 카드는 실패해도 넣지 않는다.
+    진단 자식(``diagnostic``, B-12)은 모든 단계에서 뺀다. 그 실패는 batch.json ``diagnostics_children``과 리포트에만 남는다.
     """
-    children = batch_meta["children"]
+    children = [child for child in batch_meta["children"] if not child.get("diagnostic")]
     if batch_meta.get("diagnostics") or any(child.get("report_error") for child in children):
         return EXIT_INTERNAL
     if any(child["status"] != "ok" for child in children):
@@ -124,12 +246,12 @@ def mesh_targets(children: Sequence[BatchChild]) -> list[str]:
 
 
 def prepare_batch_dir(batch_dir: Path) -> None:
-    """배치 폴더를 준비한다. 이전 배치 결과(batch.json kind 일치)면 폴더째 지우고, 다른 내용이 있으면 FileExistsError다."""
+    """배치 폴더를 준비한다. 이전 배치 결과(batch.json kind 일치)면 폴더째 지우고, 다른 내용이 있으면 OutputDirExistsError(FileExistsError)다."""
     if batch_dir.exists() and any(batch_dir.iterdir()):
         try:
             load_batch_meta(batch_dir)
         except ResultsError:
-            raise FileExistsError(f"{batch_dir}에 이전 배치 결과가 아닌 파일이 있어 덮어쓰지 않는다") from None
+            raise OutputDirExistsError(f"{batch_dir}에 이전 배치 결과가 아닌 파일이 있어 덮어쓰지 않는다") from None
         shutil.rmtree(batch_dir)
     batch_dir.mkdir(parents=True, exist_ok=True)
 
@@ -145,7 +267,7 @@ def _provenance() -> dict:
     }
 
 
-def _entry(child: BatchChild, mesh_half: bool) -> dict:
+def _entry(child: BatchChild, mesh_half: bool, diagnostic: bool = False) -> dict:
     solve = child.structure.solve[0].name
     return {
         "label": child.label,
@@ -157,6 +279,7 @@ def _entry(child: BatchChild, mesh_half: bool) -> dict:
         "exit_code": None,
         "reason": None,
         "mesh_half": {"path": f"{child.label}/{MESH_HALF}", "status": "pending", "reason": None} if mesh_half else None,
+        **({"diagnostic": True} if diagnostic else {}),  # 진단 자식 표시(B-12)는 있을 때만 쓴다
     }
 
 
@@ -246,8 +369,30 @@ def collect_child(batch_dir: Path, entry: dict, exitcode: int | None, half_exitc
 
 
 def _status(children: list[dict]) -> str:
-    ok = all(c["status"] == "ok" and (c["mesh_half"] is None or c["mesh_half"]["status"] == "ok") for c in children)
+    required = [c for c in children if not c.get("diagnostic")]  # 진단 자식(B-12)의 실패는 배치 status에 넣지 않는다
+    ok = all(c["status"] == "ok" and (c["mesh_half"] is None or c["mesh_half"]["status"] == "ok") for c in required)
     return "ok" if ok else "failed"
+
+
+def diagnostics_children(batch_dir: Path, children: Sequence[dict]) -> list[dict]:
+    """진단 자식의 결과 요약(B-12, batch.json ``diagnostics_children``): 레이블, status, 수렴 점 수, 마지막 수렴 바이어스, 까닭.
+
+    스윕 수렴 정보는 자식 run.json에서 읽고 읽을 수 없으면 null이다. 마지막 수렴 바이어스는 스윕이 실패했을 때의 ``failure``에서 온다.
+    """
+    rows = []
+    for child in children:
+        if not child.get("diagnostic"):
+            continue
+        row = {"label": child["label"], "status": child["status"], "n_converged": None, "n_requested": None,
+               "last_converged_bias": None, "reason": child["reason"]}
+        try:
+            sweep = json.loads((batch_dir / child["path"] / "run.json").read_text(encoding="utf-8"))["sweeps"][0]
+            row.update(n_converged=sweep["n_converged"], n_requested=sweep["n_requested"],
+                       last_converged_bias=(sweep["failure"] or {}).get("last_converged_bias"))
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            pass
+        rows.append(row)
+    return rows
 
 
 def run_batch(
@@ -259,38 +404,58 @@ def run_batch(
     threads: int | None = None,
     mesh_check: bool = False,
     source_text: str | None = None,
+    compare: Sequence[CompareEntry] = (),
+    reference: Mapping[str, ReferenceDir] | None = None,
+    diagnostic: Sequence[str] = (),
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
-    ``jobs``가 None이면 ``min(작업 수, core_budget())``, ``threads``가 None이면 ``default_threads(jobs)``다(E-1).
+    ``jobs``가 None이면 작업 수·코어 예산·메모리 한도·mesh-check 상한 중 최솟값, ``threads``가 None이면
+    ``default_threads(jobs)``다(E-1, B-16). 명시한 ``jobs``는 유지하고 메모리 예산을 넘으면 경고만 낸다.
     ``mesh_check``이면 L이 가장 짧은 MOSFET 자식마다 mesh-half를 먼저 돌린다. ``source_text``는 목록 파일 원문이고
     있으면 ``input.yaml``로 남긴다. 자식 실패는 다른 자식을 멈추지 않고 batch.json과 종료 코드에 남는다.
-    이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 FileExistsError다(폴더를 건드리기 전).
+    ``compare``·``reference``·``diagnostic``(``BatchSpec``의 같은 이름 필드, 기본은 4a 호출)가 하나라도 있으면 모델 비교 배치다:
+    batch.json에 세 값을 남기고(``reference``는 목록에 쓴 경로 ``path``와 풀어 쓴 절대 경로 ``path_abs``, 검토 r10 B2) 배치 추출·카드는
+    비교 쪽(``extract_comparisons``, S4-4·S4-5)이다. 진단 자식은 종료 코드와 batch.json ``status``에서 빠진다.
+    이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
+    reference = dict(reference or {})
+    comparing = bool(compare or reference or diagnostic)
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
         raise ValueError("mesh_check는 MOSFET 자식이 있어야 한다")
     batch_dir = (Path(out_dir) / name).resolve()
     tasks = [  # mesh-half가 가장 길어 먼저 띄운다(E-8)
-        _Task(child.label, child.source_text, batch_dir / child.label / MESH_HALF, "bisect", MESH_HALF,
+        _Task(child.label, child.source_text, child.structure, batch_dir / child.label / MESH_HALF, "bisect", MESH_HALF,
               batch_dir / child.label / f"{MESH_HALF}.error.txt")
         for child in children
         if child.label in targets
     ]
     tasks += [
-        _Task(child.label, child.source_text, batch_dir / child.label, "base", "primary",
+        _Task(child.label, child.source_text, child.structure, batch_dir / child.label, "base", "primary",
               batch_dir / f"{child.label}.error.txt")
         for child in children
     ]
+    cores = core_budget()
+    memory = memory_jobs(tasks, mesh_check)
+    explicit_jobs = jobs is not None
     if jobs is None:
-        jobs = min(len(tasks), core_budget())
+        jobs = min(len(tasks), cores, memory["jobs_mem"])
+        if memory["cap"] is not None:
+            jobs = min(jobs, memory["cap"])
     if threads is None:
         threads = default_threads(jobs)
     _check_parallel(jobs, threads)
 
     start = time.monotonic()
     prepare_batch_dir(batch_dir)
+    if explicit_jobs:
+        estimate = sum(sorted(memory["task_estimates_gib"], reverse=True)[:jobs])
+        budget = memory["available_gib"] - memory["reserve_gib"]
+        if estimate > budget:
+            print(f"경고: jobs={jobs}의 메모리 어림 {estimate:.2f} GiB가 예산 {budget:.2f} GiB를 넘는다")
+    memory["chosen"] = jobs
     if source_text is not None:
         (batch_dir / "input.yaml").write_text(source_text, encoding="utf-8")
     for child in children:  # child_main은 prepare=False라서 폴더 만들기는 프로세스를 띄우는 쪽의 일이다
@@ -304,10 +469,14 @@ def run_batch(
         "name": name,
         "status": "running",
         "mesh_check": mesh_check,
-        "parallel": {"jobs": jobs, "threads": threads, "core_budget": core_budget()},
-        "children": [_entry(child, child.label in targets) for child in children],
+        "parallel": {"jobs": jobs, "threads": threads, "core_budget": cores, "memory_jobs": memory},
+        "children": [_entry(child, child.label in targets, child.label in diagnostic) for child in children],
         "provenance": _provenance(),
     }
+    if comparing:
+        meta["compare"] = [{"model": e.model, "off": e.off, "on": e.on, "invariant": e.invariant} for e in compare]
+        meta["reference"] = {label: {"path": ref.path, "path_abs": str(ref.resolved)} for label, ref in reference.items()}
+        meta["diagnostic"] = list(diagnostic)
     write_batch_meta(batch_dir, meta)
     try:
         _run_pool(tasks, jobs, threads)
@@ -322,14 +491,21 @@ def run_batch(
         for entry in meta["children"]
     ]
     meta["status"] = _status(meta["children"])
+    if comparing:
+        meta["diagnostics_children"] = diagnostics_children(batch_dir, meta["children"])
     write_batch_meta(batch_dir, meta)  # 추출·카드·리포트는 이 디스크 상태만 읽는다
 
     cards: list[Card] = []
     report = None
     try:
-        write_batch_extraction(batch_dir)
-        cards = run_cards_batch(batch_dir)
-        write_verify_batch(batch_dir, cards)
+        if comparing:
+            write_comparison_extraction(batch_dir, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
+            cards = run_cards_compare(batch_dir)
+            write_verify_compare(batch_dir, cards)
+        else:
+            write_batch_extraction(batch_dir)
+            cards = run_cards_batch(batch_dir)
+            write_verify_batch(batch_dir, cards)
         report = build_batch_report(batch_dir)
     except Exception as exc:
         meta["diagnostics"] = [f"배치 추출·카드·리포트 실패: {type(exc).__name__}: {' '.join(str(exc).split())}"]

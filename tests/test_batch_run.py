@@ -4,8 +4,9 @@
 다른 설정·실패 주입이 필요한 시험은 ``run_batch``를 ``tmp_path``에 따로 돌린다. 명령 시험은 subprocess로 실제 종료 코드를 본다.
 
 시험 예산(head 결정 2026-11-28): 배치 스모크에서 DEVSIM을 돌리는 시험((a)·(b)·(c)·(f) 재실행·(g)·(i)·(k)·(l))은 slow다
-(`uv run pytest -m slow -n 0`). 기본 묶음에는 작은 배치 스모크 하나(tests/data/stage4/tiny-batch.yaml, 자식 2개, jobs 2·threads 1,
-10 s 안)를 두어 프로세스 풀과 자식 수거 경로를 덮고, 목록 해석·형식·카드·리포트의 합성 자료 시험은 기본 묶음에 둔다.
+(`uv run pytest -m slow -n 0`). 기본 묶음에는 작은 L 배치 스모크(tests/data/stage4/tiny-batch.yaml, 자식 2개, 10 s 안)와
+1D 모델 비교 스모크(tests/data/stage4b/tiny-compare.yaml, 자식 3개, 8 s 안)를 둔다(둘 다 jobs 2·threads 1).
+목록 해석·형식·카드·리포트의 합성 자료 시험도 기본 묶음에 둔다.
 """
 
 from __future__ import annotations
@@ -27,9 +28,12 @@ from _batch_synth import write_child_run
 
 from opentcad import batch, pipeline
 from opentcad.batch import run_batch
-from opentcad.results import load_batch_meta
+from opentcad.report import build_batch_report
+from opentcad.results import load_batch_meta, write_comparison_extraction
 from opentcad.structure import BatchChild, StructureError, load_batch, split_by_solve, validate_structure
-from opentcad.verify import Card
+from opentcad.structure.mesh import axis_nodes, bisect, snap
+from opentcad.verify import Card, run_cards_compare, write_verify_compare
+from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
 
 TESTS = Path(__file__).resolve().parent
 STAGE4 = TESTS / "data" / "stage4"
@@ -109,6 +113,71 @@ def test_tiny_batch_runs_two_children_through_process_pool(tmp_path):
     for name in ("batch-extract.json", "verify.json", "report.html"):
         assert (result.dir / name).is_file(), name
     assert multiprocessing.active_children() == []  # 풀의 자식 프로세스가 남지 않는다
+
+
+# 배치 메모리 예산(B-16) -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("available", "mesh_check", "cores", "requested", "jobs_mem", "chosen", "warns"),
+    [
+        (16.0, True, 12, None, 7, 6, False),
+        (4.5, True, 12, None, 1, 1, False),
+        (16.0, True, 4, None, 7, 4, False),
+        (16.0, True, 12, 7, 7, 7, False),
+        (16.0, True, 12, 64, 7, 64, True),
+        (4.5, True, 12, 1, 1, 1, True),
+        (16.0, False, 12, None, 7, 7, False),
+    ],
+)
+def test_batch_memory_jobs(tmp_path, monkeypatch, capsys, available, mesh_check, cores, requested, jobs_mem, chosen, warns):
+    long, short = load_batch(TINY_BATCH).children
+    children = [dataclasses.replace(long if i < 8 else short, label=f"mem-{i}.idvg") for i in range(10)]
+    monkeypatch.setattr(batch, "available_memory_gib", lambda: available, raising=False)
+
+    def nodes(structure, mesh):
+        # 일반 배치에서는 큰 작업을 목록 뒤에 두어 내림차순으로 합산하는지 가린다.
+        return 42_000 if mesh == "bisect" or (not mesh_check and structure is short.structure) else 15_000
+
+    monkeypatch.setattr(batch, "_semiconductor_nodes", nodes, raising=False)
+    monkeypatch.setattr(batch, "core_budget", lambda: cores)
+    pool_jobs = []
+
+    def fake_pool(tasks, jobs, threads):
+        pool_jobs.append(jobs)
+        for task in tasks:
+            task.exitcode = 1  # 이 시험은 자식 계산 결과를 만들지 않는다
+
+    monkeypatch.setattr(batch, "_run_pool", fake_pool)
+    result = run_batch(children, tmp_path, name="memory", jobs=requested, threads=1, mesh_check=mesh_check)
+    parallel = load_batch_meta(result.dir)["parallel"]
+    assert pool_jobs == [chosen] and parallel["jobs"] == chosen
+    estimates = [2.73] * 2 + [1.245] * 10 if mesh_check else [1.245] * 8 + [2.73] * 2
+    assert parallel["memory_jobs"] == {
+        "available_gib": available, "reserve_gib": 4.0, "task_estimates_gib": pytest.approx(estimates),
+        "jobs_mem": jobs_mem, "cap": 6 if mesh_check else None, "chosen": chosen,
+    }
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert len(lines) == int(warns)
+    if warns:
+        assert lines[0].startswith("경고:") and f"jobs={requested}" in lines[0]
+
+
+@pytest.mark.parametrize(("path", "mesh"), [(EXAMPLE, "base"), (TINY_BATCH, "base"), (TINY_BATCH, "bisect")])
+def test_batch_memory_nodes_match_semiconductor_mesh(path, mesh, tmp_path):
+    listing = diode_list(tmp_path) if path == EXAMPLE else path
+    structure = load_batch(listing).children[0].structure
+    silicon = next(region for region in structure.regions if region.material == "Si")
+    count = 1
+    for axis in ("x", "y")[:structure.dimension]:
+        nodes = axis_nodes([(line.at, line.spacing) for line in getattr(structure.mesh, axis)])
+        if mesh == "bisect":
+            nodes = bisect(nodes)
+        lo, hi = (snap(value, nodes, 1e-12) for value in getattr(silicon, axis))
+        count *= sum(lo <= node <= hi for node in nodes)
+    assert batch._semiconductor_nodes(structure, mesh) == count
 
 
 # (a) 배치 스모크 ----------------------------------------------------------------------------
@@ -450,6 +519,34 @@ def test_batch_exit_code_diagnostics_is_internal_error():
     assert batch.exit_code({"children": [child()], "diagnostics": ["리포트 실패"]}, []) == 5
 
 
+def test_batch_exit_code_and_status_ignore_diagnostic_children():
+    """진단 자식(B-12 diagnostic)은 실패해도 종료 코드·batch.json status에 넣지 않는다. 진단이 아닌 자식 실패는 그대로 3이다."""
+    diagnostic_failed = [child(), child("failed", 3, diagnostic=True)]
+    assert batch.exit_code({"children": diagnostic_failed}, [card(True)]) == 0
+    assert batch._status(diagnostic_failed) == "ok"
+    assert batch.exit_code({"children": [child(), child(exit_code=4, diagnostic=True)]}, [card(True)]) == 0
+    assert batch.exit_code({"children": [child(), child("failed", 3)]}, [card(True)]) == 3
+    assert batch._status([child(), child("failed", 3)]) == "failed"
+    assert batch.exit_code({"children": diagnostic_failed}, [card(False)]) == 4  # 카드 실패는 진단 자식과 상관없이 4
+    assert batch._status([child(), child(half="failed")]) == "failed"  # 4a 상태 규칙은 그대로다
+
+
+def test_diagnostics_children_records_status_last_converged_point_and_reason(tmp_path):
+    ok = write_child_run(tmp_path / "ok", "ok", "primary", {"L": 0.5e-4, "v_d": 1.5, "vth": 0.9})
+    failed = write_child_run(tmp_path / "failed", "failed", "primary", {"L": 0.5e-4, "v_d": 1.5, "vth": 0.9}, failed=True)
+    children = [
+        {"label": "plain", "path": "ok", "status": "ok", "reason": None},
+        {"label": "d-ok", "path": ok.name, "status": "ok", "reason": None, "diagnostic": True},
+        {"label": "d-failed", "path": failed.name, "status": "failed", "reason": "수렴 실패(합성)", "diagnostic": True},
+    ]
+    rows = batch.diagnostics_children(tmp_path, children)
+    assert [row["label"] for row in rows] == ["d-ok", "d-failed"]
+    assert rows[0]["status"] == "ok" and rows[0]["reason"] is None
+    assert rows[1]["status"] == "failed" and rows[1]["reason"] == "수렴 실패(합성)"
+    assert rows[1]["last_converged_bias"] == 0.0 and rows[1]["n_converged"] == 1 and rows[1]["n_requested"] > 1
+    assert batch.diagnostics_children(tmp_path, children[:1]) == []
+
+
 # (g) --mesh-check 스모크 ----------------------------------------------------------------------
 
 
@@ -473,3 +570,112 @@ def test_mesh_check_smoke_registers_halves_for_shortest_l(tmp_path):
             assert entry["mesh_half"] is None and registered == [] and not (run_dir / "mesh-half").exists()
     s43 = cards_of(result.dir)["S4-3"]
     assert s43["passed"] is None and "L = 2 µm" in s43["details"]["reason"]
+
+
+# 모델 비교 배치(B-12·B-14) -------------------------------------------------------------------------
+
+EXAMPLES = TESTS.parent / "examples" / "models"
+BASELINE = TESTS / "data" / "stage4b_baseline"
+BGN = "bandgap_narrowing.slotboom"
+
+
+def test_tiny_compare_batch_runs_model_cards_without_reference(tmp_path):
+    spec = load_batch(TESTS / "data" / "stage4b" / "tiny-compare.yaml")
+    result = run_batch(spec.children, tmp_path, name=spec.name, jobs=2, threads=1, source_text=spec.source_text,
+                       compare=spec.compare, reference=spec.reference)
+    assert result.exit_code == 0, result.cards
+    cards = cards_of(result.dir)
+    assert list(cards) == ["S4-4", f"S4-5:{BGN}", "S4-5:statistics.fermi_dirac"]
+    assert cards["S4-4"]["passed"] is None and "reference" in cards["S4-4"]["details"]["reason"]
+    for card in list(cards.values())[1:]:
+        assert card["passed"] is True and card["value"] is not None, card
+
+
+def compare_list(root: Path) -> Path:
+    """tmp 목록 폴더에 diode-n20 끔·밴드갭 축소 켬 구조, 고정본 사본, 비교 목록(reference 상대 경로)을 만든다."""
+    root.mkdir()
+    off = (EXAMPLES / "diode-n20-off.yaml").read_text(encoding="utf-8")
+    assert SRH in off
+    (root / "diode-n20-off.yaml").write_text(off, encoding="utf-8")
+    on = off.replace(SRH, SRH[:-1] + f", {BGN}]").replace("name: diode-n20-off\n", "name: diode-n20-bgn\n")
+    (root / "diode-n20-bgn.yaml").write_text(on, encoding="utf-8")
+    shutil.copytree(BASELINE / "diode-n20-off.forward", root / "ref" / "diode-n20-off.forward")
+    listing = root / "compare.yaml"
+    listing.write_text(
+        "batch_version: 1\nname: models-compare\nchildren:\n  - diode-n20-off.yaml\n  - diode-n20-bgn.yaml\n"
+        f"compare:\n  - {{model: {BGN}, \"off\": diode-n20-off.forward, \"on\": diode-n20-bgn.forward}}\n"  # off·on은 YAML 1.1 불리언이라 따옴표
+        "reference:\n  diode-n20-off.forward: ref/diode-n20-off.forward\n", encoding="utf-8")
+    return listing
+
+
+@pytest.fixture(scope="module")
+def compare_run(tmp_path_factory):
+    """비교 목록 배치를 한 번만 돌린다(1D 다이오드 자식 둘, jobs 2·threads 1). (그 루트 폴더, BatchResult)."""
+    root = tmp_path_factory.mktemp("compare")
+    listing = compare_list(root / "lists")
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(elsewhere)  # 목록 폴더 밖에서 읽고 돌린다(검토 r10 B2)
+        spec = load_batch(listing)
+        result = run_batch(spec.children, root / "out", name=spec.name, jobs=2, threads=1, source_text=spec.source_text,
+                           compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic)
+    return root, result
+
+
+@pytest.mark.slow  # 배치 DEVSIM 시험(위 모듈 머리 설명의 시험 예산): 1D 다이오드 자식 둘
+def test_compare_batch_judges_s4_4_against_baseline_from_any_working_directory(compare_run):
+    tmp_path, result = compare_run
+    meta = load_batch_meta(result.dir)
+    assert meta["status"] == "ok" and [c["label"] for c in meta["children"]] == ["diode-n20-off.forward", "diode-n20-bgn.forward"]
+    assert meta["compare"] == [{"model": BGN, "off": "diode-n20-off.forward", "on": "diode-n20-bgn.forward", "invariant": False}]
+    ref = meta["reference"]["diode-n20-off.forward"]
+    assert ref["path"] == "ref/diode-n20-off.forward" and Path(ref["path_abs"]) == (tmp_path / "lists" / "ref" / "diode-n20-off.forward").resolve()
+    assert meta["diagnostic"] == []
+    cards = cards_of(result.dir)
+    assert list(cards) == ["S4-4", f"S4-5:{BGN}"]
+    assert cards["S4-4"]["passed"] is True and cards["S4-4"]["value"] == 0.0  # 끈 자식이 고정본과 같다
+    extract = json.loads((result.dir / "batch-extract.json").read_text(encoding="utf-8"))
+    assert extract["kind"] == "model_compare" and [r["quantity"] for r in extract["comparisons"]] == ["i_fwd_rel"]
+    assert "Q1" not in (result.dir / "verify.json").read_text(encoding="utf-8")
+
+
+def repost(batch_dir: Path) -> list[Card]:
+    """배치 후처리(``run_batch``가 자식을 거둔 뒤 하는 비교 추출·카드·리포트)만 batch.json이 가리키는 디스크 상태에서 다시 한다."""
+    write_comparison_extraction(batch_dir, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
+    cards = run_cards_compare(batch_dir)
+    write_verify_compare(batch_dir, cards)
+    build_batch_report(batch_dir)
+    return cards
+
+
+@pytest.mark.slow  # compare_run과 같은 배치 DEVSIM 시험
+def test_compare_batch_exit_code_is_0_when_sound_and_4_when_the_off_child_loses_its_last_point(compare_run, tmp_path):
+    _, result = compare_run
+    assert result.exit_code == 0 and result.report == result.dir / "report.html"
+    page = result.report.read_text(encoding="utf-8")  # 실제 자식 결과로 만든 비교 리포트: 모델 절과 점별 Newton 반복 그림
+    assert 'id="model-bandgap-narrowing-slotboom"' in page and 'id="lengths"' not in page
+    assert "그림 없음" not in page and page.count("<img ") == 2
+    copy = Path(shutil.copytree(result.dir, tmp_path / "copy"))
+    off = copy / "diode-n20-off.forward"
+    fields = off / json.loads((off / "run.json").read_text(encoding="utf-8"))["sweeps"][0]["fields_dir"]
+    sorted(fields.glob("*.npz"))[-1].unlink()  # 끔 자식의 마지막 점 필드
+    cards = repost(copy)
+    s4_4 = next(card for card in cards if card.id == "S4-4")
+    assert s4_4.passed is False and "필드" in s4_4.details["reason"]  # 판정하지 못하면 통과가 아니라 실패다
+    assert batch.exit_code(load_batch_meta(copy), cards) == pipeline.EXIT_CARD == 4
+    assert (copy / "report.html").is_file() and "실패" in (copy / "report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.slow
+def test_compare_batch_diagnostic_child_failure_keeps_batch_status_ok(tmp_path):
+    ok = next(child for child in load_batch(TINY_BATCH).children if child.label == "tiny-L0p50.idvg")
+    bad = failing_tiny_child()
+    result = run_batch([ok, bad], tmp_path, name="diag", jobs=2, threads=1, diagnostic=(bad.label,))
+    meta = load_batch_meta(result.dir)
+    flags = {c["label"]: c.get("diagnostic", False) for c in meta["children"]}
+    assert flags == {ok.label: False, bad.label: True}
+    assert meta["children"][1]["status"] == "failed" and meta["status"] == "ok"
+    (row,) = meta["diagnostics_children"]
+    assert row["label"] == bad.label and row["status"] == "failed" and row["reason"]
+    assert meta["diagnostic"] == [bad.label] and meta["compare"] == [] and meta["reference"] == {}

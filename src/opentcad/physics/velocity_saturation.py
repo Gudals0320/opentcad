@@ -27,3 +27,13 @@ def create_philips_vsat(
     )
     create_element_model_2d(ds, device, region, mu_sat, mu)
     create_element_model_derivative_2d(ds, device, region, mu_sat, mu, "Potential", "Electrons", "Holes")
+
+
+def estimate_ion_change(length: float, v_gt: float, mu: float, v_sat: float) -> float:
+    """S4-5 어림: 속도 포화를 켠 Ion의 상대 변화 I_vs/I_0 − 1(Taur–Ning, 노트 식 2). 순수 함수이고 devsim을 쓰지 않는다.
+
+    ``length``(cm)는 채널 길이, ``v_gt``(V)는 V_g − V_th, ``mu``(cm²/(V·s))는 상수 이동도, ``v_sat``(cm/s)는 포화 속도다.
+    E_c = 2 v_sat/μ이고 I_vs/I_0 = E_c L/(V_gt + E_c L)이므로 변화는 −V_gt/(V_gt + E_c L)(항상 음수)다.
+    """
+    e_c = 2.0 * v_sat / mu  # (식 2) 포화 전계
+    return -v_gt / (v_gt + e_c * length)  # (식 2)

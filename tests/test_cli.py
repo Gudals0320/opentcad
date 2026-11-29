@@ -343,6 +343,26 @@ def test_check_under_non_utf8_environment(tmp_path):
 # (i) 엔진 오류 -> 5 -----------------------------------------------------------------------
 
 
+def test_run_foreign_out_dir_exits_1(tmp_path, capsys):
+    # 출력 폴더 거부(OutputDirExistsError)는 입력 오류 1이다.
+    out_dir = tmp_path / "out" / "pn-diode-1d"
+    out_dir.mkdir(parents=True)
+    (out_dir / "keep.txt").write_text("x", encoding="utf-8")
+    assert cli.main(["run", str(EXAMPLE), "--out", str(tmp_path / "out")]) == 1
+    assert "덮어쓰지 않는다" in capsys.readouterr().err
+    assert (out_dir / "keep.txt").exists()
+
+
+def test_run_file_exists_error_inside_run_one_exits_5(tmp_path, monkeypatch, capsys):
+    # run_one 안의 다른 FileExistsError는 출력 폴더 거부가 아니라 내부 오류 5다.
+    def broken(*args, **kwargs):
+        raise FileExistsError("other")
+
+    monkeypatch.setattr(pipeline, "run_one", broken)
+    assert cli.main(["run", str(EXAMPLE), "--out", str(tmp_path)]) == 5
+    assert "내부 오류: FileExistsError" in capsys.readouterr().err
+
+
 def test_run_engine_error_exits_5(tmp_path, monkeypatch, capsys):
     def broken():
         raise EngineError("devsim이 없다")

@@ -13,8 +13,10 @@ from pathlib import Path
 
 import numpy as np
 
+from opentcad.physics.models import BANDGAP_NARROWING, FERMI_DIRAC
 from opentcad.physics.params import CONSTANTS
 from opentcad.results import ResultsError, Run, load_run
+from opentcad.structure import load_structure
 from opentcad.verify.analytic import builtin_potential, short_diode_current
 from opentcad.verify.card import SCHEMA_VERSION, Card, card_factory, not_applicable, unjudged
 from opentcad.verify.compare import (
@@ -38,6 +40,7 @@ CARDS: dict[str, tuple[str, float, str]] = {
     "S1-7": ("짧은 다이오드 해석식", 0.05, "상대"),
     "S1-8": ("같은 노드 비교", 1e-6, "상대"),
 }
+CONTACT_POTENTIAL_MODELS = (BANDGAP_NARROWING, FERMI_DIRAC)  # S1-2의 고전 접촉식 전제를 깨는 모델(B-15a)
 I_MIN = 9.6e-9  # S1-5 I_min(-0.1 V 전류), 허용치 = 1e-3 * I_MIN
 S1_7_WINDOW = (0.45, 0.65)  # V
 WINDOW_TOL = 1e-9  # V
@@ -138,7 +141,14 @@ def _contact_gap(run: Run, region: str, sweep: str, point: int, v_t: float, n_i:
 
 @_card("S1-2")
 def card_s1_2(d: Run, r: Run | None = None):
-    """D 열평형 점의 |ψ(끝) - ψ(0) - V_t ln(celec(N_끝) chole(N_0)/n_i^2)|. R의 같은 값은 진단으로 적는다."""
+    """D 열평형 점의 |ψ(끝) - ψ(0) - V_t ln(celec(N_끝) chole(N_0)/n_i^2)|. R의 같은 값은 진단으로 적는다.
+
+    밴드갭 축소나 Fermi-Dirac을 켜면 오믹 접촉 전위가 달라지므로(고전 접촉식 전제 밖) 해당 없음이다.
+    """
+    models = load_structure(d.path / "input.yaml").physics.models
+    shifted = [name for name in CONTACT_POTENTIAL_MODELS if name in models]
+    if shifted:
+        return None, None, {"reason": f"{', '.join(shifted)}이 오믹 접촉 전위를 바꾼다(고전 접촉식 전제 밖)"}
     region = single_region(d)
     points = _equilibrium_points(d)
     if not points:

@@ -24,10 +24,13 @@ from dataclasses import dataclass, field
 from types import ModuleType
 
 from opentcad.physics import (
+    bandgap_narrowing,
     contacts,
     continuity,
     current_direction,
+    effective_potential,
     element_continuity,
+    fermi_dirac,
     interfaces,
     klaassen,
     mobility_constant,
@@ -224,6 +227,19 @@ def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
     for interface in spec.interfaces:
         if interface.type == "semiconductor_semiconductor":
             interfaces.create_carrier_continuity(ds, device, interface.name)
+
+    if models.BANDGAP_NARROWING in on or models.FERMI_DIRAC in on:  # 유효 전위 전류: 위 continuity·srh·접촉 호출 뒤 같은 영역에서 다시 정의한다(effective_potential.md)
+        for region in semiconductors:
+            shifts = None
+            if models.BANDGAP_NARROWING in on:
+                shifts = bandgap_narrowing.create_bandgap_narrowing(ds, device, region)
+            if models.FERMI_DIRAC in on:  # 밴드갭 축소와 함께면 그 δ 위에 쌓는다(fermi_dirac.md 식 5)
+                shifts = fermi_dirac.create_fermi_dirac(ds, device, region, shifts)
+            effective_potential.create_currents(ds, device, region, shifts, mobility)
+            if "srh" in on:
+                effective_potential.create_srh(ds, device, region, shifts)
+        for contact in ohmic:
+            effective_potential.create_contact_models(ds, device, contact.name, shifts)
 
     if "continuity.electron_element" in on:
         current = element_continuity.CURRENT

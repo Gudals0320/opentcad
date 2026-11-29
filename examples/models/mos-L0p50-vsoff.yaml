@@ -1,0 +1,72 @@
+# 모델 비교 예제의 끔 쪽 2D n채널 MOSFET L 0.5 µm(기준 넷), 속도 포화 켬 쌍의 짝.
+# testing 조건: L 0.5 µm 4a 소자, solver max_iterations 100·relative_error 1e-10, lin(V_d 0.05 V)·sat(V_d 1.5 V) 각각 gate 0 → 1.5 V 0.1 V 간격. 열평형 → V_d ramp → gate 스윕 순서.
+# head 결정: Q-cost(격자 0.1 V·상한 100), Q-prec(속도 포화 쌍만 rel 1e-10), Q-ref(S4-4 기준 고정본). 형식 규칙은 examples/mosfet2d.yaml 머리.
+
+name: mos-L0p50-vsoff
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,    spacing: 10 nm}
+    - {at: 0.4 um,  spacing: 10 nm}
+    - {at: 0.5 um,  spacing: 10 nm}
+    - {at: 0.6 um,  spacing: 10 nm}
+    - {at: 0.9 um,  spacing: 10 nm}
+    - {at: 1 um,    spacing: 10 nm}
+    - {at: 1.1 um,  spacing: 10 nm}
+    - {at: 1.5 um,  spacing: 10 nm}
+  y:
+    - {at: -10 nm, spacing: 1 nm}
+    - {at: -1 nm,  spacing: 1 nm}
+    - {at: 0 nm,   spacing: 0.1 nm}
+    - {at: 91 nm,  spacing: 10 nm}
+    - {at: 0.1 um, spacing: 10 nm}
+    - {at: 0.2 um, spacing: 10 nm}
+    - {at: 1 um,   spacing: 50 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 1.5 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 1.1 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 1.5 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [1 um, 1.5 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 1.1 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [1.1 um, 1.5 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 1.5 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solver: {max_iterations: 100, relative_error: 1e-10}
+
+solve:
+  - name: lin
+    bias: {drain: 0.05 V}
+    extract_vth_ss: false
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 1.5 V, step: 100 mV}
+  - name: sat
+    bias: {drain: 1.5 V}
+    extract_vth_ss: false
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 1.5 V, step: 100 mV}

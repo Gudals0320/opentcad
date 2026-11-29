@@ -1,0 +1,35 @@
+# 모델 비교 예제의 끔 쪽 1D pn 다이오드(기준 넷), n 쪽 donor만 1e20.
+# testing 조건: n 1e20/p 1e17, anode 0 → 0.6 V(0.05 V). 밴드갭 축소·Fermi–Dirac 켬 구조와 같은 소자다.
+# head 결정: Q-ref: S4-4 축소 기준 고정본(tests/data/stage4b_baseline/diode-n20-off.*)을 만든 구조다.
+
+name: diode-n20-off
+dimension: 1
+temperature: 300 K
+
+mesh:
+  # 메쉬 선: 위치(at)와 그 위치의 격자 간격(spacing). 사이는 DEVSIM 내장 메셔가 잇는다.
+  x:
+    - {at: 0 um,   spacing: 10 nm}
+    - {at: 0.5 um, spacing: 1 nm}
+    - {at: 1 um,   spacing: 10 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 um, 1 um]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 0.5 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0.5 um, 1 um]}
+
+contacts:
+  - {name: anode,   type: ohmic, x: 0 um}
+  - {name: cathode, type: ohmic, x: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+  # 재료 기본값(physics 레이어의 파라미터 표)을 덮어쓴다.
+  params:
+    Si: {taun: 1e-7 s, taup: 1e-7 s}
+
+solve:
+  - name: forward
+    sweep: {contact: anode, from: 0 V, to: 0.6 V, step: 0.05 V}

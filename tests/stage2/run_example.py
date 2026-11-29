@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/: _equiv
 
 import _equiv  # noqa: E402
 import s2_drivers  # noqa: E402
-from opentcad.engine import load_devsim  # noqa: E402
+from opentcad.engine import configure_threads, load_devsim  # noqa: E402
 from s2_harness import Recorder, set_extended, write_payload, write_side  # noqa: E402
 
 FORBIDDEN_PREFIX = {"N": "devsim.python_packages", "O": "opentcad.physics"}
@@ -44,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ds = load_devsim()
     ds.reset_devsim()
+    configure_threads(ds, 1)
     set_extended(ds)
     setup = s2_drivers.SETUPS[args.example]
     backend = s2_drivers.BACKENDS[args.backend]()
@@ -55,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.assemble_only:
         write_payload(args.out, _equiv.snapshot(ds, setup.device))
     else:
+        rec.side["threads_available"] = ds.get_parameter(name="threads_available")  # B-16: 조립 전에 정한 값
         write_side(args.out, rec.side)
     return 0
 

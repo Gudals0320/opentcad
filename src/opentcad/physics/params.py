@@ -169,6 +169,34 @@ _PHILIPS_SURFACE = _klaassen_table(
     ],
 )
 
+_BGN_REF = "문헌: D.B.M. Klaassen, J.W. Slotboom, H.C. de Graaff, Solid-State Electron. 35(2), 125–129 (1992) 식 (6)"
+_BANDGAP_NARROWING = {
+    "bgn_V0": ParamSpec(
+        "bgn_V0", "voltage", 6.92e-3, f"{_BGN_REF}, V_1 = 6.92 mV", "밴드갭 축소 계수 V_1(맞춤값)",
+        model="bandgap_narrowing.slotboom",
+    ),
+    "bgn_N0": ParamSpec(
+        "bgn_N0", "concentration", 1.3e17, f"{_BGN_REF}, N_2 = 1.3e17", "밴드갭 축소 기준 도핑 농도 N_2",
+        model="bandgap_narrowing.slotboom",
+    ),
+    "bgn_C": ParamSpec(
+        "bgn_C", "dimensionless", 0.5, f"{_BGN_REF}, C = 0.5", "밴드갭 축소 식의 상수 C",
+        model="bandgap_narrowing.slotboom",
+    ),
+}
+
+_SZE = "문헌: S.M. Sze, Physics of Semiconductor Devices 2판 (1981) 부록 G, Si 300 K"
+_FERMI_DIRAC = {
+    "N_c": ParamSpec(
+        "N_c", "concentration", 2.8e19, f"{_SZE}, N_c = 2.8e19", "전도대 유효 상태 밀도",
+        model="statistics.fermi_dirac",
+    ),
+    "N_v": ParamSpec(
+        "N_v", "concentration", 1.04e19, f"{_SZE}, N_v = 1.04e19", "가전자대 유효 상태 밀도",
+        model="statistics.fermi_dirac",
+    ),
+}
+
 # 재료별 파라미터 표.
 MATERIALS: dict[str, dict[str, ParamSpec]] = {
     "Si": {
@@ -203,6 +231,8 @@ MATERIALS: dict[str, dict[str, ParamSpec]] = {
         **_KLAASSEN,
         **_VELOCITY_SATURATION,
         **_PHILIPS_SURFACE,
+        **_BANDGAP_NARROWING,
+        **_FERMI_DIRAC,
     },
     "SiO2": {
         "eps_r": ParamSpec(

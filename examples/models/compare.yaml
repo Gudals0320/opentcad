@@ -1,0 +1,11 @@
+batch_version: 1
+name: models-compare
+children:
+  - diode-n20-off.yaml
+  - diode-n20-bgn.yaml
+  - diode-n20-fd.yaml
+compare:
+  - {model: bandgap_narrowing.slotboom, "off": diode-n20-off.forward, "on": diode-n20-bgn.forward}
+  - {model: statistics.fermi_dirac, "off": diode-n20-off.forward, "on": diode-n20-fd.forward}
+reference:
+  diode-n20-off.forward: ../../tests/data/stage4b_baseline/diode-n20-off.forward

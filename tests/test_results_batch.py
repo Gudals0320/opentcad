@@ -6,7 +6,7 @@ import json
 import shutil
 
 import pytest
-from _batch_synth import V_DD, default_label, edit_run_json, make_batch
+from _batch_synth import V_DD, default_label, edit_run_json, make_batch, make_comparison_batch
 
 from opentcad.results import (
     BATCH_EXTRACT_KIND,
@@ -18,6 +18,7 @@ from opentcad.results import (
     write_batch_extraction,
     write_batch_meta,
 )
+from opentcad.results.reader import Run
 from opentcad.verify import run_cards_batch
 
 UM = 1e-4
@@ -336,3 +337,123 @@ def test_batch_meta_roundtrip_and_rejections(tmp_path):
     (tmp_path / "batch.json").unlink()
     with pytest.raises(ResultsError, match="batch.json이 없다"):
         load_batch_meta(tmp_path)
+
+
+_DIODE_RANGES = {"ii_diode_range": (0.0, 0.6), "dg_diode_range": (0.3, 0.6)}
+
+
+@pytest.fixture(scope="module")
+def comparison_doc(tmp_path_factory):
+    from opentcad.results import write_comparison_extraction
+
+    batch = make_comparison_batch(tmp_path_factory.mktemp("compare"))
+    path = write_comparison_extraction(batch, **_DIODE_RANGES)
+    data = path.read_bytes()
+    assert path.name == "batch-extract.json"
+    assert write_comparison_extraction(batch, **_DIODE_RANGES).read_bytes() == data
+    assert not list(batch.glob("*.tmp"))
+    return json.loads(data)
+
+
+@pytest.mark.parametrize(("case", "quantity", "off", "on", "delta", "unit", "points"), [
+    ("vs", "ion_rel", 8.0, 6.0, -0.25, "1", [2]),
+    ("vs-lin", "id_lin_rel", 8.0, 9.0, 0.125, "1", [2]),
+    ("bgn", "i_fwd_rel", 32.0, 48.0, 0.5, "1", [5]),
+    ("fd", "vbi_shift", 1.0, 1.1875, 0.1875, "V", [0]),
+    ("fd", "psi_p_neutral", 0.125, 0.25, 0.125, "V", [0]),
+    ("ii", "ib_rel", 1.0, 2.0, 0.125, "1", [2]),
+    ("ii", "id_rel", 8.0, 10.0, 0.25, "1", [2]),
+    ("ii-diode", "diode_max_rel", 4.0, 5.0, 0.25, "1", [2, 3, 4, 5, 6]),
+    ("dg", "vth_shift", 0.75, 0.875, 0.125, "V", None),
+    ("dg", "n_interface_ratio", 8.0, 4.0, 0.5, "1", [251]),
+    ("dg-diode", "diode_max_rel", 32.0, 28.0, 0.125, "1", [3, 4, 5, 6]),
+])
+def test_comparison_quantities(comparison_doc, case, quantity, off, on, delta, unit, points):
+    assert set(comparison_doc) == {"kind", "comparisons"}
+    assert comparison_doc["kind"] == "model_compare"
+    assert len(comparison_doc["comparisons"]) == 11
+    (row,) = [r for r in comparison_doc["comparisons"] if r["off"] == f"{case}-off" and r["quantity"] == quantity]
+    assert row["on"] == f"{case}-on" and row["model"]
+    assert row["invariant"] is (case in {"vs-lin", "ii-diode", "dg-diode"})
+    assert row["unit"] == unit and row["reason"] is None
+    assert (row["off_value"], row["on_value"], row["delta"]) == pytest.approx((off, on, delta), abs=1e-12)
+    assert row["points"] == ({"off": points, "on": points} if points is not None
+                             else {"off": [75, 76], "on": [88, 89]})
+
+
+def test_comparison_failed_child_keeps_other_pair(tmp_path):
+    from opentcad.results import extract_comparisons
+
+    batch = make_comparison_batch(tmp_path, ("fd", "bgn"), failed=("fd-on",))
+    rows = extract_comparisons(batch)["comparisons"]
+    assert [r["quantity"] for r in rows] == ["vbi_shift", "psi_p_neutral", "i_fwd_rel"]
+    for row in rows[:2]:
+        assert (row["off_value"], row["on_value"], row["delta"], row["points"]) == (None, None, None, None)
+        assert row["reason"] == "fd-on: 자식 실행 실패(status failed)"
+    assert rows[2]["delta"] == 0.5 and rows[2]["reason"] is None
+
+
+def test_comparison_missing_bias_point_is_not_a_zero_delta(tmp_path):
+    from opentcad.results import extract_comparisons
+
+    batch = make_comparison_batch(tmp_path, ("bgn",))
+    child = batch / "bgn-on"
+    iv = child / "forward.iv.csv"
+    lines = iv.read_text(encoding="utf-8").splitlines()
+    iv.write_text("\n".join(line for line in lines if not line.startswith("5,")) + "\n", encoding="utf-8")
+    edit_run_json(child, lambda doc: doc["sweeps"][0].update(n_converged=8))
+    (row,) = extract_comparisons(batch)["comparisons"]
+    assert (row["off_value"], row["on_value"], row["delta"], row["points"]) == (None, None, None, None)
+    assert "점이 없다" in row["reason"] and "0.5 V" in row["reason"]
+
+
+def test_comparison_rejects_stale_field_bias_and_missing_field(tmp_path, monkeypatch):
+    from opentcad.results import extract_comparisons
+
+    batch = make_comparison_batch(tmp_path, ("dg",))
+    original = Run.fields
+
+    def stale_field(run, sweep, point):
+        fields = original(run, sweep, point)
+        if run.path.name == "dg-on":
+            fields.meta["bias"]["body"] = 0.1
+        return fields
+
+    monkeypatch.setattr(Run, "fields", stale_field)
+    vth, n = extract_comparisons(batch)["comparisons"]
+    assert vth["delta"] == pytest.approx(0.125)
+    assert n["delta"] is None and "필드 바이어스" in n["reason"]
+    (batch / "dg-on" / "fields" / "idvg" / "0251.npz").unlink()
+    vth, n = extract_comparisons(batch)["comparisons"]
+    assert vth["delta"] == pytest.approx(0.125)
+    assert n["delta"] is None and "필드 파일이 없다" in n["reason"]
+    assert str(tmp_path) not in n["reason"]
+
+
+def test_comparison_diode_range_must_come_from_caller_and_cover_grid(tmp_path):
+    from opentcad.results import extract_comparisons
+
+    batch = make_comparison_batch(tmp_path, ("ii-diode",))
+    (missing_range,) = extract_comparisons(batch)["comparisons"]
+    assert missing_range["delta"] is None and "범위" in missing_range["reason"]
+    (noise,) = extract_comparisons(batch, ii_diode_range=(0.0, 0.1))["comparisons"]
+    assert noise["delta"] is None and "잡음" in noise["reason"]
+    for side in ("off", "on"):
+        child = batch / f"ii-diode-{side}"
+        iv = child / "forward.iv.csv"
+        lines = iv.read_text(encoding="utf-8").splitlines()
+        iv.write_text("\n".join(line for line in lines if not line.startswith("3,")) + "\n", encoding="utf-8")
+        edit_run_json(child, lambda doc: doc["sweeps"][0].update(n_converged=8))
+    (missing_point,) = extract_comparisons(batch, **_DIODE_RANGES)["comparisons"]
+    assert missing_point["delta"] is None and "0.3 V" in missing_point["reason"]
+
+
+def test_comparison_malformed_declaration_does_not_look_successful(tmp_path):
+    from opentcad.results import extract_comparisons
+
+    batch = make_comparison_batch(tmp_path, ("bgn",))
+    meta = load_batch_meta(batch)
+    meta["compare"][0]["invariant"] = "false"
+    write_batch_meta(batch, meta)
+    with pytest.raises(ResultsError, match=r"compare\.0"):
+        extract_comparisons(batch)

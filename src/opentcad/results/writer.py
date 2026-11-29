@@ -149,6 +149,7 @@ class RunWriter:
                 **{k: decl[k] for k in SWEEP_DECLARATION_KEYS},
                 "bias": decl.get("bias"),
                 "segments": decl.get("segments"),
+                **({"extract_vth_ss": False} if decl.get("extract_vth_ss", True) is False else {}),
                 "field_points": [],
                 "n_converged": 0,
                 "status": "running",

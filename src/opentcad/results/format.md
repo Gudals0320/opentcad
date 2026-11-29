@@ -48,7 +48,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `structure` | 검증된 구조의 내부 단위 dump |
 | `mesh` | `{file: "mesh.npz", regions: [{name, material, n_nodes, n_edges}], contacts: [{name, type, regions, n_nodes}]}`. `contacts` 순서가 iv.csv 전극 열 순서. `n_nodes`는 전극이 영역마다 차지하는 노드 수의 합 |
 | `fields` | `{node: [...], edge: [...]}`. 실제로 저장한 양만 |
-| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
+| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
 | `children` | `[{label, path, role}]` |
 | `diagnostics` | 자유 dict(선택, 예: 참조 솔버 edge_spread) |
 | `provenance` | `{created, wall_time_s, host, versions: {opentcad, devsim\|null, python, numpy, scipy, matplotlib}, engine: {...}\|null}`. `created`·`wall_time_s`는 writer가 채운다 |
@@ -135,6 +135,7 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 - `bias`: `{전극: V}` 고정 바이어스(스윕 전극 제외) 또는 null. 선언 순서대로 하나씩 올린다.
 - `segments`: `[{from, to, step}]` 구간 스윕 또는 null. 있으면 `to`는 마지막 목표이고 `step`은 null이다.
 - `field_points`: 필드 npz를 쓴 점 번호 목록(오름차순). writer가 필드를 쓴 점으로 채운다. 1D는 필드를 저장한 수렴 점 전부다.
+- `extract_vth_ss`: 구조 파일 solve의 `extract_vth_ss: false`일 때만 `false`로 있고 true(기본값)면 키가 없다(기본값 실행의 run.json은 키 추가 전과 같다). false면 2D 필드는 점 0·마지막 점만 남고, `extract.json`의 그 스윕 `vth`·`ss`·`mu_ext`·`vth_max_gm`은 `{"error": "extract_vth_ss false: 0.1 V 격자, §0.8 간격 밖(head 결정 Q-cost)"}`이다.
 
 1D는 `bias`·`segments`가 null이다. writer는 선언에 두 키가 없으면 null로 쓴다.
 
@@ -208,13 +209,20 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 | `name` | 배치 이름 |
 | `status` | `"running"`(시작 때), `"ok"`, `"failed"`. 모든 자식이 ok이고 mesh_half가 있으면 그것도 ok일 때만 ok |
 | `mesh_check` | `--mesh-check`로 돌렸는가 |
-| `parallel` | `{jobs, threads, core_budget}`. 동시에 돌린 자식 수, 자식마다 DEVSIM 스레드 수, 계산에 쓴 코어 예산. 기록용 |
+| `parallel` | `{jobs, threads, core_budget, memory_jobs}`. 동시 실행 설정과 코어·메모리 예산. 기록용 |
+| `parallel.memory_jobs` | `{available_gib, reserve_gib, task_estimates_gib, jobs_mem, cap, chosen}`. 시작 때 가용 물리 메모리, 예약 4 GiB, 실행 작업 목록 순서(mesh-half 먼저)의 어림값, 메모리 한도, mesh-check 상한(6, 일반 배치는 null), 실제 선택한 `jobs` |
 | `children` | 목록 파일 순서(끝난 순서가 아니다)의 `[{label, path, structure, solve, status, exit_code, reason, mesh_half}]` |
 | `provenance` | `{created, wall_time_s, host, versions}` |
 
 `children[]`: `path`는 배치 폴더 기준 상대 경로, `structure`는 원래 구조 파일, `solve`는 solve 항목 이름, `status`는 `pending`→`ok`/`failed`,
 `exit_code`는 끝나기 전 null, `reason`은 실패 까닭(아니면 null). `mesh_half`는 mesh-check를 하지 않았거나 대상이 아니면 null이고
 아니면 `{path, status, reason}`이다(`path`는 `<label>/mesh-half`).
+
+`parallel.memory_jobs`: 작업 메모리 어림은 `0.42 + 0.055 × (반도체 영역 노드 수 / 1000)` GiB다. extended·스레드 1에서 Si 12835 노드 1.20 GB,
+15385 노드 1.26–1.33 GB, 반분 42419 노드 2.94 GB를 잰 값에 맞췄다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
+동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다. 어림이 큰 작업부터 더해 가용량에서 4 GiB를 뺀 예산을 넘지 않는 개수를
+`jobs_mem`으로 기록한다(최소 1). 기본 `jobs`는 작업 수·코어 예산·`jobs_mem`·mesh-check 상한(해당할 때)의 최솟값이다.
+`--jobs`를 명시하면 그대로 실행하되 어림 합계가 예산을 넘으면 stdout에 경고 한 줄을 쓴다.
 
 ### batch-extract.json
 
@@ -249,6 +257,51 @@ L 행: L(상대 1e-9로 같은 값을 묶음) 내림차순으로 `{L, labels: {l
 
 batch.json의 `parallel`은 배치 전체의 동시 실행 설정이고, 자식 `run.json`의 `parallel`(`{threads, mkl_num_threads, jobs}`)은 그 자식이 돌 때의
 설정이다. 둘 다 기록용이며 시험·카드는 판정에 쓰지 않는다. 단일 실행 형식 키의 뜻은 바뀌지 않는다.
+
+### 모델 비교
+
+모델 비교 배치는 `batch.json`의 `compare: [{model, off, on, invariant}, …]`를 따른다. `off`·`on`은
+끄고 켠 자식의 레이블이고 `invariant`는 바뀌지 않을 곳을 따로 비교하는 쌍인지 나타내는 불리언(기본 false)이다.
+`extract_comparisons`가 각 쌍의 자식 결과를 읽고 `write_comparison_extraction`이 같은 이름의
+`batch-extract.json`에 아래 형식을 원자적으로 쓴다. L별 4a 추출 형식은 그대로다.
+
+```json
+{"kind": "model_compare", "comparisons": [{"model": "bandgap_narrowing.slotboom",
+  "off": "diode-off.forward", "on": "diode-bgn.forward", "quantity": "i_fwd_rel",
+  "off_value": 32.0, "on_value": 48.0, "delta": 0.5, "unit": "1", "invariant": false,
+  "points": {"off": [10], "on": [10]}, "reason": null}]}
+```
+
+`comparisons`는 `compare`의 선언 순서이며, 한 쌍의 판정량이 여럿이면 아래 표 순서대로 나란히 쓴다.
+`off_value`·`on_value`는 계산에 사용한 양쪽 값, `delta`는 표의 비교 값, `unit`은 **delta의** 단위(`1`은 무차원)다.
+`points`는 양쪽에서 실제로 쓴 요청 점 번호의 목록이다(`vth_shift`는 각 보간의 두 점, `diode_max_rel`은
+제외되지 않은 모든 점). 값을 구할 수 없으면 `off_value`·`on_value`·`delta`·`points`는 null이며 `reason`에
+까닭을 쓴다. 다른 쌍이나 같은 쌍의 다른 판정량은 계산 가능한 대로 남는다. 시각·호스트·절대 경로는 쓰지 않는다.
+
+| `model` | `invariant` | `quantity` | 양쪽 값(단위)과 `delta` |
+| --- | --- | --- | --- |
+| `velocity_saturation.philips` | false | `ion_rel` | V_g = V_d = 1.5 V의 I_d(A/cm), on/off − 1 |
+| `velocity_saturation.philips` | true | `id_lin_rel` | V_g = 1.5 V, V_d = 0.05 V의 I_d(A/cm), on/off − 1 |
+| `bandgap_narrowing.slotboom` | false | `i_fwd_rel` | V_anode = 0.5 V의 I_anode(A/cm²), on/off − 1 |
+| `statistics.fermi_dirac` | false | `vbi_shift` | 열평형 점 0에서 ψ(cathode) − ψ(anode)(V), on − off |
+| `statistics.fermi_dirac` | false | `psi_p_neutral` | 열평형 점 0에서 B-7 p쪽 중성 노드 중 \|Δψ\|가 가장 큰 노드의 ψ(V), \|on − off\| |
+| `impact_ionization.vanoverstraeten` | false | `ib_rel` | V_g = V_d = 1.5 V의 \|I_body\|(A/cm), (on − off)/I_d,off |
+| `impact_ionization.vanoverstraeten` | false | `id_rel` | V_g = V_d = 1.5 V의 I_d(A/cm), on/off − 1 |
+| `impact_ionization.vanoverstraeten` | true | `diode_max_rel` | 범위 안 최대 오차 점의 I_anode(A/cm²), §0.4의 max \|on − off\|/\|off\| |
+| `density_gradient.electron` | false | `vth_shift` | 정전류법(§0.8)의 V_th(V), on − off |
+| `density_gradient.electron` | false | `n_interface_ratio` | 마지막 요청 점(V_g = 2.5 V, V_d = 0.05 V)의 계면 채널 가운데 n(cm⁻³), on/off |
+| `density_gradient.electron` | true | `diode_max_rel` | 범위 안 최대 오차 점의 I_anode(A/cm²), §0.4의 max \|on − off\|/\|off\| |
+
+I–V 바이어스 조회는 `V_<전극>`이 목표에서 1e-9 V 이내인 행 중 가장 작은 점 번호를 쓴다.
+`vbi_shift`는 `mesh.npz`의 접촉 노드에서 ψ를 읽고, `psi_p_neutral`은 구조·재료 값으로 정한
+`x ≤ x_j − W_p − 3 L_D`인 p쪽 노드를 쓴다. `n_interface_ratio`는 반도체의 `|y| ≤ 1e-12 cm`
+노드 중 게이트 영역 x 범위의 가운데에 가장 가까운 노드(동률이면 작은 노드 번호)를 쓴다.
+마지막 점 필드의 `meta.bias`가 각 I–V 행 및 상대 자식의 필드 바이어스와 같은지도 확인한다.
+
+`diode_max_rel`의 전압 범위는 카드 쪽에서 `ii_diode_range=II_DIODE_RANGE`(0–0.6 V),
+`dg_diode_range=DG_DIODE_RANGE`(0.3–0.6 V)로 넘긴다. 범위 안의 열평형 점은 빼고, §0.4의 잡음 바닥
+제외 뒤 80% 이상이 비교되어야 한다. 필드나 범위의 요청 점이 빠졌거나 분모가 0이어서 계산할 수 없으면
+정상적인 0으로 대체하지 않는다.
 
 ## 확장 방침
 

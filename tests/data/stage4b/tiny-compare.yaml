@@ -1,0 +1,10 @@
+# 작은 1D 다이오드 세 자식만 돌려 기준 고정본 없는 비교 경로를 확인한다.
+batch_version: 1
+name: tiny-compare
+children:
+  - ../../../examples/models/diode-n20-off.yaml
+  - ../../../examples/models/diode-n20-bgn.yaml
+  - ../../../examples/models/diode-n20-fd.yaml
+compare:
+  - {model: bandgap_narrowing.slotboom, "off": diode-n20-off.forward, "on": diode-n20-bgn.forward}
+  - {model: statistics.fermi_dirac, "off": diode-n20-off.forward, "on": diode-n20-fd.forward}

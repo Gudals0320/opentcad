@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import pytest
 
-from opentcad.engine import load_devsim
+from opentcad.engine import configure_threads, load_devsim
 
 
 @pytest.fixture
 def ds():
     devsim = load_devsim()
     devsim.reset_devsim()
+    configure_threads(devsim, 1)
     yield devsim
     devsim.reset_devsim()

@@ -26,6 +26,7 @@ from pathlib import Path
 from opentcad import __version__, batch, pipeline
 from opentcad.physics.params import MATERIALS, parse_overrides
 from opentcad.pipeline import EXIT_INPUT, EXIT_INTERNAL, EXIT_OK, EXIT_USAGE, MESH_HALF
+from opentcad.run.runner import OutputDirExistsError
 from opentcad.run.sweep import point_count
 from opentcad.structure import (
     BatchChild,
@@ -201,6 +202,8 @@ def _check(args: argparse.Namespace) -> int:
         print(f"{spec.name}: 목록 검사 통과, 자식 {len(spec.children)}개")
         for child in spec.children:
             print(_child_line(child))
+        for entry in spec.compare:
+            print(f"  compare: {entry.model} off {entry.off} on {entry.on}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -231,7 +234,7 @@ def _run(args: argparse.Namespace) -> int:
             meta, cards, report = pipeline.run_one(
                 structure, out_dir, source_text=source_text, mesh_check=args.mesh_check, threads=args.threads
             )
-        except FileExistsError as e:
+        except OutputDirExistsError as e:
             print(f"sim run: {e}", file=sys.stderr)
             return EXIT_INPUT
     except Exception as e:
@@ -278,8 +281,9 @@ def _batch(args: argparse.Namespace) -> int:
             result = batch.run_batch(
                 spec.children, Path(args.out), name=spec.name, jobs=args.jobs, threads=args.threads,
                 mesh_check=args.mesh_check, source_text=spec.source_text,
+                compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
             )
-        except FileExistsError as e:
+        except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)
             return EXIT_INPUT
     except Exception as e:

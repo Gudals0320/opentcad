@@ -102,15 +102,27 @@ def currents(ds: types.ModuleType, info: DeviceInfo) -> dict[str, tuple[float, f
     return out
 
 
+def _solution_names(ds: types.ModuleType, info: DeviceInfo, region: str) -> list[str]:
+    """영역에 지금 있는 해 이름. 절연체는 Potential만, 전위만 푸는 단계의 반도체도 Potential만 있다."""
+    models = set(ds.get_node_model_list(device=info.device, region=region))
+    return [name for name in SOLUTIONS if name in models]
+
+
 def solution_values(ds: types.ModuleType, info: DeviceInfo) -> dict[str, dict[str, np.ndarray]]:
-    """열평형 해를 {영역: {이름: 배열}}로 보관한다(절연체는 Potential만)."""
+    """지금의 해를 {영역: {이름: 배열}}로 보관한다(영역에 있는 이름만: 절연체·전위만 푸는 단계는 Potential만)."""
     return {
-        region: {
-            name: _node(ds, info, region, name)
-            for name in (SOLUTIONS if region in info.semiconductors else SOLUTIONS[:1])
-        }
+        region: {name: _node(ds, info, region, name) for name in _solution_names(ds, info, region)}
         for region in info.regions
     }
+
+
+def solution_finite(ds: types.ModuleType, info: DeviceInfo) -> bool:
+    """영역에 있는 해(``solution_values``와 같은 이름)가 모두 유한한가. DEVSIM은 발산해 NaN이 된 해도 converged로 돌려준다(B-11)."""
+    return all(
+        bool(np.isfinite(_node(ds, info, region, name)).all())
+        for region in info.regions
+        for name in _solution_names(ds, info, region)
+    )
 
 
 def restore_solution(ds: types.ModuleType, info: DeviceInfo, values: dict[str, dict[str, np.ndarray]]) -> None:

@@ -4,7 +4,7 @@
 ``assemble.drift_diffusion``, 켠 모델은 구조 파일의 ``physics.models``) -> 열평형 해 보관
 -> 구조 파일의 solve 항목마다 (모든 전극 0 V로 열평형 해를 되돌려 0 V에서 한 번 풀어 점 0으로 저장 ->
 고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
-``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). 단자 전류는 ``get_contact_current``
+``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
 DEVSIM 전역 상태를 쓰므로 호출자 스레드 하나에서만 부른다.
@@ -17,6 +17,8 @@ import json
 import platform
 import shutil
 import types
+from collections.abc import Callable
+from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 
@@ -86,12 +88,16 @@ def run_structure(
     return out_dir
 
 
+class OutputDirExistsError(FileExistsError):
+    """출력 폴더에 이전 결과가 아닌 내용이 있어 덮어쓰지 않는다. cli는 이것만 입력 오류(1)로 받는다(B-16)."""
+
+
 def prepare_out_dir(out_dir: Path) -> None:
-    """``out_dir``에 이전 실행 결과(run.json)가 있으면 지우고 새로 만든다. 다른 내용이 든 폴더는 거부한다."""
+    """``out_dir``에 이전 실행 결과(run.json)가 있으면 지우고 새로 만든다. 다른 내용이 든 폴더는 ``OutputDirExistsError``로 거부한다."""
     if out_dir.exists() and any(out_dir.iterdir()):
         marker = out_dir / "run.json"
         if not marker.is_file() or json.loads(marker.read_text(encoding="utf-8")).get("kind") != KIND:
-            raise FileExistsError(f"{out_dir}에 이전 실행 결과가 아닌 파일이 있어 덮어쓰지 않는다")
+            raise OutputDirExistsError(f"{out_dir}에 이전 실행 결과가 아닌 파일이 있어 덮어쓰지 않는다")
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -208,6 +214,7 @@ class _Run:
                     "n_requested": len(points) + (1 if bias else 0),
                     "bias": bias,
                     "segments": _segments(entry),
+                    **({} if entry.extract_vth_ss else {"extract_vth_ss": False}),  # 기본값(true)은 키를 쓰지 않는다
                 }
             )
         solver_settings = {
@@ -221,6 +228,8 @@ class _Run:
         }
         if self.structure.dimension == 2:
             solver_settings["mesh"] = self.mesh
+        # 이전 run.json과 같은 구조 덤프를 위해 새 키의 기본값만 생략한다.
+        default_extraction = {i: {"extract_vth_ss"} for i, entry in enumerate(self.structure.solve) if entry.extract_vth_ss}
         return {
             "name": self.structure.name,
             "solver": "devsim",
@@ -242,7 +251,7 @@ class _Run:
             "parameters": {
                 material: {name: p.as_dict() for name, p in params.items()} for material, params in self.resolved.items()
             },
-            "structure": self.structure.model_dump(mode="json", by_alias=True),
+            "structure": self.structure.model_dump(mode="json", by_alias=True, exclude={"solve": default_extraction}),
             "sweeps": sweeps,
             "provenance": _provenance(self.ds),
         }
@@ -274,11 +283,13 @@ class _Run:
         """전위만 -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None."""
         s = self.solver
         assemble.potential_only(self.ds, self.spec)
-        outcome = extract.dc_solve(
-            self.ds,
-            absolute_error=s.potential_absolute_error,
-            relative_error=s.relative_error,
-            maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
+        outcome = self._guarded(
+            lambda: extract.dc_solve(
+                self.ds,
+                absolute_error=s.potential_absolute_error,
+                relative_error=s.relative_error,
+                maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
+            )
         )
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
         if not outcome.converged:
@@ -304,7 +315,7 @@ class _Run:
         points = self.grids[entry.name]
         bias = dict(entry.bias) if entry.bias else {}
         offset = 1 if bias else 0  # D-9: 고정 바이어스가 있으면 점 1이 "고정 바이어스 + 스윕 전극 = from"이다.
-        fields = _FieldPoints(self, entry.name, points, offset)
+        fields = _FieldPoints(self, entry.name, points, offset, entry.extract_vth_ss)
 
         def store(point: int, value: float, fixed: bool) -> None:
             biases = {c: 0.0 for c in self.info.contacts}
@@ -387,12 +398,24 @@ class _Run:
                 return result
         return None
 
+    def _guarded(self, solve: Callable[[], SolveOutcome]) -> SolveOutcome:
+        """solve 하나를 NaN 해로부터 지킨다(B-11): 해를 보관하고 풀어, 수렴이라 했는데 해가 유한하지 않으면
+        보관한 해로 되돌리고 미수렴으로 바꾼다(반복 수·오차는 DEVSIM 값 그대로). 보관·검사는 읽기뿐이다."""
+        before = extract.solution_values(self.ds, self.info)
+        outcome = solve()
+        if outcome.converged and not extract.solution_finite(self.ds, self.info):
+            extract.restore_solution(self.ds, self.info, before)
+            return replace(outcome, converged=False)
+        return outcome
+
     def _solve(self, maximum_iterations: int) -> SolveOutcome:
-        return extract.dc_solve(
-            self.ds,
-            absolute_error=self.solver.absolute_error,
-            relative_error=self.solver.relative_error,
-            maximum_iterations=maximum_iterations,
+        return self._guarded(
+            lambda: extract.dc_solve(
+                self.ds,
+                absolute_error=self.solver.absolute_error,
+                relative_error=self.solver.relative_error,
+                maximum_iterations=maximum_iterations,
+            )
         )
 
     # 기록 -----------------------------------------------------------------
@@ -423,7 +446,8 @@ class _FieldPoints:
 
     k*는 스윕 도중 지금까지의 (V_g, I_drain)으로 ``extraction.mobility_point``를 불러 처음 None이 아닌 격자 번호로 고정한다.
     고정 바이어스 행(점 ``offset``부터)만 쓴다. 정하지 못하거나 스윕이 k*에 닿기 전에 멈추면 run.json
-    ``diagnostics.field_point``에 까닭을 남긴다.
+    ``diagnostics.field_point``에 까닭을 남긴다. ``mobility``가 거짓(구조 파일 solve의 ``extract_vth_ss: false``, B-12)이면
+    ``mobility_point``를 부르지 않아 k*를 정하지 않고 필드는 점 0·마지막 점만 남으며 ``field_point`` 까닭도 남기지 않는다.
 
     첫 I_crit 교차 점 c에서 k*가 정해질 때 k*는 c이거나 직전 점 c-1이다(V_th가 [V_(c-1), V_c]에 있어 V_th + 1 V에서
     더 가까운 점은 c-1 이상이다). 그래서 k*가 정해지기 전의 점은 I-V 행과 solver_log를 곧바로 쓰되(필드 없이)
@@ -431,14 +455,14 @@ class _FieldPoints:
     덧붙이고 아니면 버린다(2D 필드 한 벌만 쥔다). 어떤 끝(정상·실패·예외)이든 쥔 배열은 ``drop``으로 놓는다.
     """
 
-    def __init__(self, run: _Run, sweep: str, points: list[float], offset: int) -> None:
+    def __init__(self, run: _Run, sweep: str, points: list[float], offset: int, mobility: bool = True) -> None:
         self.run = run
         self.sweep = sweep
         self.points = points
         self.offset = offset
         self.every = run.structure.dimension == 1
         self.last = len(points) - 1 + offset
-        self.watch = run.linear_sweep == sweep
+        self.watch = run.linear_sweep == sweep and mobility
         self.drain = run.structure.device.drain if self.watch else None
         self.i_crit = extraction.critical_current(run.geometry.L) if self.watch else None
         self.vg: list[float] = []

@@ -267,3 +267,35 @@ def test_build_rejects_reserved_air_region_and_1d_bisect(ds):
     diode = load_structure(Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml")
     with pytest.raises(ValueError, match="1D"):
         build_device(ds, diode, structure_spec(diode), mesh="bisect")
+
+
+# V_th·SS 생략(B-12, extract_vth_ss: false) ---------------------------------
+
+
+@pytest.fixture(scope="module")
+def coarse_off_run(tmp_path_factory) -> Path:
+    """TINY의 게이트 스윕을 0.5 V 간격 0 -> 2.5 V로 거칠게 하고 extract_vth_ss를 끈다."""
+    data = yaml.safe_load(TINY.read_text(encoding="utf-8"))
+    data["solve"][0]["sweep"].update({"to": "2.5 V", "step": "0.5 V"})
+    data["solve"][0]["extract_vth_ss"] = False
+    out = tmp_path_factory.mktemp("coarse-off") / "mosfet-2d-tiny"
+    return run_structure(validate_structure(data, "coarse-off"), out, source_text="", threads=1)
+
+
+def test_extract_vth_ss_false_stores_only_first_and_last_fields(coarse_off_run):
+    run = load_run(coarse_off_run)
+    decl = run.meta["sweeps"][0]
+    assert decl["extract_vth_ss"] is False and decl["n_converged"] == 7
+    assert run.meta["structure"]["solve"][0]["extract_vth_ss"] is False
+    # 기본값이면 k*의 필드가 점 0·마지막 점 사이에 하나 더 남는 스윕이다(runner `_FieldPoints`의 규칙)
+    cols = run.sweeps["idvg"].columns
+    rows = cols["point"] >= 1
+    k = extraction.mobility_point(cols["V_gate"][rows], cols["V_gate"][rows], cols["I_drain"][rows],
+                                  extraction.critical_current(run.device["L"]))
+    assert k is not None and 0 < k + 1 < 6
+    assert decl["field_points"] == [0, 6]
+    assert sorted(p.name for p in (coarse_off_run / "fields" / "idvg").iterdir()) == ["0000.npz", "0006.npz"]
+    assert run.meta["diagnostics"] is None
+    sweep = extraction.extract_run(run)["sweeps"]["idvg"]
+    for name in ("vth", "ss", "mu_ext", "vth_max_gm"):
+        assert set(sweep[name]) == {"error"} and "extract_vth_ss" in sweep[name]["error"], name

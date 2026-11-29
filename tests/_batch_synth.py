@@ -170,12 +170,14 @@ def _pick(mapping: Mapping | Iterable, index: int, label: str):
     return index in mapping or label in mapping
 
 
-def make_batch(tmp: str | Path, rows: list[Mapping], *, failed: Iterable = (), mesh_half: Mapping | None = None) -> Path:
+def make_batch(tmp: str | Path, rows: list[Mapping], *, failed: Iterable = (), mesh_half: Mapping | None = None,
+               child_reports: bool = True) -> Path:
     """tmp/synth-batch/ 배치 폴더를 만들어 돌려준다(batch.json, 자식 폴더, batch-extract.json은 아직 없다).
 
     failed: 실패 자식(행 번호 또는 레이블). run.json은 status failed이고 extract.json이 없으며 `<label>.error.txt`가 있다.
     mesh_half: {행 번호 또는 레이블: {"vth": 반분 V_th(기본 기준과 같음), "failed": True}}. 있으면 mesh_check true이고
     그 자식 아래 mesh-half/ 실행(role mesh-half, extract.json 포함)을 쓴다. failed면 `<label>/mesh-half.error.txt`만 쓴다.
+    child_reports: True면 모든 자식 폴더에 빈 report.html을 만든다(배치 리포트의 자식 링크가 걸리는 조건).
     """
     batch_dir = Path(tmp) / BATCH_NAME
     batch_dir.mkdir(parents=True)
@@ -185,6 +187,8 @@ def make_batch(tmp: str | Path, rows: list[Mapping], *, failed: Iterable = (), m
         label = row.get("label") or default_label(row["L"], row["v_d"])
         is_failed = bool(_pick(list(failed), index, label))
         run_dir = write_child_run(batch_dir / label, label, "primary", row, failed=is_failed)
+        if child_reports:
+            (run_dir / "report.html").write_text("", encoding="utf-8")
         entry = {"label": label, "path": label, "structure": f"{label}.yaml", "solve": "idvg",
                  "status": "failed" if is_failed else "ok", "exit_code": 1 if is_failed else 0,
                  "reason": "수렴 실패(합성)" if is_failed else None, "mesh_half": None}
@@ -231,3 +235,116 @@ def write_batch_verify(batch_dir: str | Path, cards: list[dict] | None = None) -
     path = Path(batch_dir) / "verify.json"
     path.write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def _compare_mesh(writer: RunWriter, diode: bool) -> None:
+    def region(coords, *, donor=0, acceptor=0):
+        n = len(coords)
+        edges = np.column_stack((np.arange(n - 1), np.arange(1, n)))
+        donors, acceptors = np.broadcast_to(donor, n), np.broadcast_to(acceptor, n)
+        return {"coords": np.array(coords), "edges": edges, "elements": edges, "NodeVolume": np.ones(n),
+                "EdgeCouple": np.ones(n - 1), "EdgeLength": np.ones(n - 1), "NetDoping": donors - acceptors,
+                "Donors": donors, "Acceptors": acceptors}
+
+    if diode:
+        si = region([[0.0], [2e-5], [3.5e-5], [5e-5], [1e-4]], donor=[0, 0, 0, 1e20, 1e20],
+                    acceptor=[1e17, 1e17, 1e17, 1e17, 0])
+        writer.write_mesh({"si": si}, {"anode": {"si": [0]}, "cathode": {"si": [4]}},
+                          region_materials={"si": "Si"}, contact_types={c: "ohmic" for c in ("anode", "cathode")})
+    else:
+        # x 동률인 계면 두 노드와 x는 더 가깝지만 y 허용치 밖인 노드.
+        dx = 2.0**-20
+        si = region([[2 * dx, 5e-13], [6 * dx, 0.0], [4 * dx, 4e-12]])
+        ox = region([[0.0, 0.0], [8 * dx, 0.0]])
+        writer.write_mesh({"si": si, "ox": ox},
+                          {"gate": {"ox": [0]}, "source": {"si": [0]}, "drain": {"si": [1]}, "body": {"si": [2]}},
+                          region_materials={"si": "Si", "ox": "SiO2"},
+                          contact_types={c: "oxide" if c == "gate" else "ohmic" for c in CONTACTS})
+
+
+def _write_compare_run(path: Path, case: str, on: bool, failed: bool) -> str:
+    diode = case in {"bgn", "fd", "ii-diode", "dg-diode"}
+    sweep, contact = ("forward", "anode") if diode else ("idvg", "gate")
+    end, step = (0.8, 0.1) if diode else (2.5, 0.01) if case == "dg" else (1.5, 1.5)
+    vd = 0.05 if case in {"vs-lin", "dg"} else V_DD
+    nd = 1e20 if case in {"bgn", "fd"} else 1e17
+    structure = {"doping": [
+        {"region": "si", "species": "acceptor", "conc": 1e17, "x": [0.0, 5e-5]},
+        {"region": "si", "species": "donor", "conc": nd, "x": [5e-5, 1e-4]},
+    ]} if diode else _structure(path.name, _device(2e-4 if case == "dg" else 0.5e-4, {}), {})
+    writer = RunWriter(path, {
+        "name": path.name, "solver": "devsim", "role": "primary", "dimension": 1 if diode else 2,
+        "device": {"kind": "diode"} if diode else _device(2e-4 if case == "dg" else 0.5e-4, {}),
+        "units": {"terminal_current": "A/cm^2" if diode else "A/cm"},
+        "current_method": "contact_current", "temperature": 300.0, "parameters": _parameters(), "structure": structure,
+        "sweeps": [{"name": sweep, "contact": contact, "from": 0.0, "to": end, "step": step,
+                    "n_requested": round(end / step) + 1 + (not diode), "bias": None if diode else {"drain": vd}}],
+    })
+    _compare_mesh(writer, diode)
+    zero = dict.fromkeys(("anode", "cathode") if diode else CONTACTS, 0.0)
+
+    def point(k, bias, current, body=0.0, fields=None):
+        totals = ({"anode": current, "cathode": -current} if diode
+                  else {"gate": 0.0, "body": body, "drain": current, "source": -current - body})
+        writer.add_point(sweep, k, {**zero, **bias}, {c: (i, 0.0, i) for c, i in totals.items()}, fields or {})
+
+    psi = [0.0625, 0.25, 0.75, 0.75, 1.25] if on else [0.0, 0.125, 0.25, 0.5, 1.0]
+    point(0, {}, 1e-4 if case == "ii-diode" else 0.0,
+          fields={"si": {"Potential": np.array(psi)}} if case == "fd" else None)
+    if not failed:
+        if diode:
+            for k in range(1, 9):
+                off = 0.0625 if k == 1 and case == "ii-diode" else float(2 ** k)
+                factor = {"bgn": {5: 1.5}, "ii-diode": {1: 4, 2: 1.25, 7: 4},
+                          "dg-diode": {2: 4, 5: 0.875, 7: 4}}.get(case, {}).get(k, 1.0)
+                point(k, {"anode": round(k * step, 12)}, off * factor if on else off)
+        elif case == "dg":
+            for k in range(251):
+                vg = round(k * step, 12)
+                vth = 0.875 if on else 0.75
+                current = critical_current(2e-4) * 2.0 ** (8 * (vg - vth))
+                fields = {"si": {"Electrons": np.array([4.0, 32.0, 128.0] if on else [8.0, 8.0, 8.0])}}
+                point(k + 1, {"gate": vg, "drain": vd}, current, fields=fields if k == 250 else None)
+        else:
+            if case == "vs":
+                # 먼저 쓴 정확한 V_g 행보다 작은 번호를 고르되 V_d도 맞아야 한다.
+                point(5, {"gate": 1.5, "drain": vd}, 64.0)
+                point(1, {"gate": 1.5, "drain": 0.05}, 128.0)
+                point(6, {"gate": 1.5 + 2e-9, "drain": vd}, 256.0)
+            else:
+                point(1, {"gate": 0.0, "drain": vd}, 1.0)
+            current = ({"vs": 6.0, "vs-lin": 9.0, "ii": 10.0}[case] if on else 8.0)
+            point(2, {"gate": 1.5 + (5e-10 if case == "vs" else 0.0), "drain": vd}, current,
+                  body=(-2.0 if on else 1.0) if case == "ii" else 0.0)
+    writer.finish_sweep(sweep, "failed" if failed else "ok")
+    writer.close("failed" if failed else "ok")
+    return sweep
+
+
+COMPARISON_CASES = {
+    "vs": ("velocity_saturation.philips", False), "vs-lin": ("velocity_saturation.philips", True),
+    "bgn": ("bandgap_narrowing.slotboom", False), "fd": ("statistics.fermi_dirac", False),
+    "ii": ("impact_ionization.vanoverstraeten", False), "ii-diode": ("impact_ionization.vanoverstraeten", True),
+    "dg": ("density_gradient.electron", False), "dg-diode": ("density_gradient.electron", True),
+}
+
+
+def make_comparison_batch(tmp: str | Path, cases: Iterable[str] = COMPARISON_CASES, *, failed: Iterable[str] = ()) -> Path:
+    """B-12 양마다 손으로 대조할 수 있는 비교 배치. failed에는 `<case>-off`/`<case>-on` 레이블을 쓴다."""
+    batch = Path(tmp) / "synth-compare"
+    batch.mkdir(parents=True)
+    compare, children = [], []
+    failed = set(failed)
+    for case in cases:
+        model, invariant = COMPARISON_CASES[case]
+        pair = {mode: f"{case}-{mode}" for mode in ("off", "on")}
+        compare.append({"model": model, **pair, "invariant": invariant})
+        for mode, label in pair.items():
+            is_failed = label in failed
+            solve = _write_compare_run(batch / label, case, mode == "on", is_failed)
+            children.append({"label": label, "path": label, "solve": solve, "status": "failed" if is_failed else "ok",
+                             "reason": f"수렴 실패(합성): {batch / label}" if is_failed else None})
+    write_batch_meta(batch, {"schema_version": 1, "kind": "opentcad.batch", "batch_version": 1,
+                             "name": batch.name, "status": "failed" if failed else "ok",
+                             "compare": compare, "children": children})
+    return batch

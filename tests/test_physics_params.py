@@ -128,6 +128,8 @@ def test_모델_카탈로그_이름():
         "continuity.electron_element",
         "mobility.philips_surface",
         "velocity_saturation.philips",
+        "bandgap_narrowing.slotboom",
+        "statistics.fermi_dirac",
     ]
 
 
@@ -150,13 +152,16 @@ def _original_klaassen() -> dict[str, tuple[float, int]]:
     return out
 
 
+KLAASSEN_FAMILY = ("mobility.klaassen", "velocity_saturation.philips", "mobility.philips_surface")
+
+
 def _model_specs(model: str | None = None) -> dict:
     return {n: s for n, s in MATERIALS["Si"].items() if s.model is not None and model in (None, s.model)}
 
 
 def test_새_파라미터_49개의_값과_줄이_원본_Klaassen_py와_같다():
     original = _original_klaassen()
-    specs = _model_specs()
+    specs = {n: s for n, s in _model_specs().items() if s.model in KLAASSEN_FAMILY}  # Klaassen.py 값을 옮긴 세 모델
     assert len(original) == len(specs) == 49
     assert set(specs) == set(original)
     for name, spec in specs.items():
@@ -172,6 +177,30 @@ def test_모델별_파라미터_개수와_출처_문헌():
     assert all("Klaassen, Solid-State" in s.source for s in _model_specs("mobility.klaassen").values())
     assert all("Darwish" in s.source for s in _model_specs("mobility.philips_surface").values())
     assert all("문헌 대조 안 함" in s.source for s in _model_specs("velocity_saturation.philips").values())
+
+
+def test_BGN_파라미터_표는_문헌_값과_출처를_갖는다():
+    specs = _model_specs("bandgap_narrowing.slotboom")
+    assert {n: (s.default, s.display_unit) for n, s in specs.items()} == {
+        "bgn_V0": (6.92e-3, "V"),
+        "bgn_N0": (1.3e17, "cm^-3"),
+        "bgn_C": (0.5, "1"),
+    }
+    assert all("Klaassen, J.W. Slotboom, H.C. de Graaff, Solid-State Electron. 35(2), 125" in s.source for s in specs.values())
+    r = resolve_material("Si", {"bgn_N0": 2e17}, models=["bandgap_narrowing.slotboom"])
+    assert len(r) == 8 + 3 and r["bgn_N0"].source == OVERRIDE
+    assert devsim_parameters("Si", r, 300.0)["bgn_V0"] == 6.92e-3
+    assert "bgn_V0" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
+
+
+def test_FD_파라미터_표는_문헌_값과_출처를_갖는다():
+    specs = _model_specs("statistics.fermi_dirac")
+    assert {n: (s.default, s.display_unit) for n, s in specs.items()} == {"N_c": (2.8e19, "cm^-3"), "N_v": (1.04e19, "cm^-3")}
+    assert all("S.M. Sze, Physics of Semiconductor Devices 2판 (1981) 부록 G" in s.source for s in specs.values())
+    r = resolve_material("Si", {"N_c": 3e19}, models=["statistics.fermi_dirac"])
+    assert len(r) == 8 + 2 and r["N_c"].source == OVERRIDE
+    assert devsim_parameters("Si", r, 300.0)["N_v"] == 1.04e19
+    assert "N_c" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
 
 
 def test_기존_8개는_model이_없고_1단계_표가_그대로다():
