@@ -67,7 +67,9 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 
 long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, iterations, region, equation, abs_error, rel_error`.
 시도마다 총계 행(`region`·`equation`이 빈 칸) 하나와, (영역, 방정식)마다 마지막 반복의 오차 행을 쓴다.
-열평형 단계는 `sweep = equilibrium`. 반분 중간 점은 `point`가 빈 칸이다. 불리언은 `true`/`false`, 실수는 `.17g`,
+열평형 단계는 `sweep = equilibrium`. 켠 모델의 열평형 연속 단계(density gradient의 Γ 램프, B-10)는 전위 전용 행과 드리프트-확산 행 사이에
+단계마다 한 시도로 남고 `contact`가 단계 이름(`density_gradient`), `bias`가 그 단계의 인자(0–1)다. 연속 단계가 없는 실행은 열평형 행이 두 시도다.
+반분 중간 점은 `point`가 빈 칸이다. 불리언은 `true`/`false`, 실수는 `.17g`,
 `inf`·`nan`은 그대로 쓴다(CSV라서 허용). 행마다 바로 디스크에 쓰므로 실행이 죽어도 그때까지의 기록이 남는다.
 
 ## `mesh.npz`
@@ -91,6 +93,7 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 
 - `meta`: 0차원 유니코드 배열. JSON 문자열 `{sweep, point, bias: {전극: V}}`.
 - `region/<r>/Potential`, `Electrons`, `Holes`, `USRH`: (N,) 노드 양.
+- `region/<r>/Le`: (N,) 전자 양자 보정 전위 Λ_n(V). density gradient를 켠 실행의 반도체 영역에만 있다(B-10).
 - `region/<r>/ElectronCurrent`, `HoleCurrent`, `ElectricField`: (E,) edge 양, edge 방향은 `mesh.npz`의 `edges`(n0 → n1).
 
 저장한 양만 `run.json`의 `fields`에 오른다. 필드를 주지 않은 점은 npz를 만들지 않는다.

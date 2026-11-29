@@ -191,6 +191,27 @@ def test_premise_constant_mobility(tmp_path, stage3_smoke_run):
     assert cards["S3-4"].passed is True
 
 
+@pytest.mark.parametrize("extra", ["density_gradient.electron", "impact_ionization.vanoverstraeten"])
+def test_premise_P3_extended_model(tmp_path, stage3_smoke_run, smoke, extra):
+    """B-15a: 확장 모델(models.EXTENDED)을 켠 실행은 P3 위반이다. S3-1·2·6·7 해당 없음, S3-3·S3-4는 같은 값으로 판정한다."""
+    path = _copy(stage3_smoke_run, tmp_path / "run")
+    _edit_run_json(path, lambda m: m["structure"]["physics"]["models"].append(extra))
+    cards = _by_id(run_cards(path))
+    for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):
+        reason = cards[card_id].details["reason"]
+        assert cards[card_id].passed is None and "P3: 확장 모델이 켜져 있다" in reason and extra in reason, card_id
+    for card_id in ("S3-3", "S3-4"):
+        assert cards[card_id].passed is True and cards[card_id].value == smoke["cards"][card_id].value, card_id
+    held = premises(load_run(path), {})
+    assert held["P3"] is not None and {p for p, why in held.items() if why is not None} == {"P3"}
+
+
+def test_premise_P3_names_constant_mobility_before_extended_model(tmp_path, stage3_smoke_run):
+    path = _copy(stage3_smoke_run, tmp_path / "run")
+    _edit_run_json(path, lambda m: m["structure"]["physics"].update(models=[*SOUND_MODELS, "density_gradient.electron"]))
+    assert premises(load_run(path), {})["P3"].startswith("상수 이동도가 아니다")
+
+
 def test_premise_uniform_substrate(tmp_path, stage3_smoke_run):
     path = _copy(stage3_smoke_run, tmp_path / "run")
     box = {"region": "si", "species": "acceptor", "profile": "uniform", "conc": 1e16,

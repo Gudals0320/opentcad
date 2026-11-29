@@ -55,6 +55,14 @@ CONSTANTS: dict[str, Constant] = {
         f"{_SP}: eps_0 = 8.85e-14 (원본 주석의 F/cm^2는 F/cm의 오기)",
         "진공 유전율",
     ),
+    "hbar": Constant(
+        "hbar", 1.054571596e-34, "J*s", "devsim_density_gradient 58bc1bb dg_common.py: set_dg_parameters hbar = 1.054571596e-34",
+        "환산 Planck 상수(density gradient 계수, density_gradient.md 식 5)",
+    ),
+    "m_0": Constant(
+        "m_0", 9.10938188e-31, "kg", "devsim_density_gradient 58bc1bb dg_common.py: set_dg_parameters mass_electron = 9.10938188e-31",
+        "전자 정지 질량(density gradient 계수, density_gradient.md 식 5)",
+    ),
 }
 
 _KL = "DEVSIM 2.12.0 python_packages/Klaassen.py"
@@ -230,6 +238,39 @@ _IMPACT_IONIZATION = {
     ),
 }
 
+_DG_SRC = "devsim_density_gradient 58bc1bb"
+_DG = "density_gradient.electron"
+_DENSITY_GRADIENT = {
+    "dg_gamma_n": ParamSpec(
+        "dg_gamma_n", "dimensionless", 3.6,
+        f"{_DG_SRC} test_1d.py: gamma_ramp_n Gamman stop=3.6; 문헌: A. Wettstein, O. Penzin, E. Lyumkis, VLSI Design 15(4), 751–759 (2002)",
+        "density gradient 전자 보정 계수 Γ_n", model=_DG,
+    ),
+    "dg_gamma_nox": ParamSpec(
+        "dg_gamma_nox", "dimensionless", 1.0, f"{_DG_SRC} test_1d.py: gamma_ramp_n Gammanox stop=1",
+        "density gradient 산화막 계면 보정 계수 Γ_nox", model=_DG,
+    ),
+    "dg_m_n": ParamSpec(
+        "dg_m_n", "dimensionless", 1.0903, f"{_DG_SRC} dg_common.py: set_dg_parameters meff_elec = 1.0903*mass_electron (Cogenda 기본값)",
+        "density gradient 전자 유효 질량비 m_n/m_0", model=_DG, unit="m_0",
+    ),
+    "dg_m_nox": ParamSpec(
+        "dg_m_nox", "dimensionless", 0.14,
+        f"{_DG_SRC} dg_common.py: set_dg_parameters b_nox = 1e4*Gammanox*hbar^2/(6*q*0.14*mass_electron)",
+        "산화막 전자 유효 질량비 m_nox/m_0", model=_DG, unit="m_0",
+    ),
+    "dg_m_tunnel": ParamSpec(
+        "dg_m_tunnel", "dimensionless", 0.4, f"{_DG_SRC} dg_common.py: set_dg_parameters x_np = 1e2*hbar/(2*0.4*mass_electron*q*3.15)^0.5",
+        "산화막 감쇠 길이의 터널 질량비 m_t/m_0", model=_DG, unit="m_0",
+    ),
+    "dg_barrier_n": ParamSpec(
+        "dg_barrier_n", "dimensionless", 3.15,
+        f"{_DG_SRC} dg_common.py: set_dg_parameters x_np = 1e2*hbar/(2*0.4*mass_electron*q*3.15)^0.5; "
+        "문헌: A.J. Garcia-Loureiro et al., IEEE TCAD 30(6), 841–851 (2011)",
+        "Si/SiO2 전도대 장벽 Φ_B", model=_DG, unit="eV",
+    ),
+}
+
 # 재료별 파라미터 표.
 MATERIALS: dict[str, dict[str, ParamSpec]] = {
     "Si": {
@@ -267,6 +308,7 @@ MATERIALS: dict[str, dict[str, ParamSpec]] = {
         **_BANDGAP_NARROWING,
         **_FERMI_DIRAC,
         **_IMPACT_IONIZATION,
+        **_DENSITY_GRADIENT,
     },
     "SiO2": {
         "eps_r": ParamSpec(

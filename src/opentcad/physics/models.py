@@ -119,6 +119,13 @@ MODELS: dict[str, ModelSpec] = {
             f"{_P}.impact_ionization:create_impact_ionization",
             requires=("continuity",),
         ),
+        ModelSpec(
+            "density_gradient.electron",
+            "전자 density gradient 양자 보정(Λ_n, 산화막 경계 Garcia-Loureiro)",
+            "density_gradient.md",
+            f"{_P}.density_gradient:create_density_gradient",
+            requires=("continuity",),
+        ),
     )
 }
 
@@ -128,16 +135,18 @@ FERMI_DIRAC = "statistics.fermi_dirac"
 VELOCITY_SATURATION = "velocity_saturation.philips"
 VS_FULLJAC = "velocity_saturation.philips_fulljac"  # 같은 식, 빠진 Eparallel 도함수를 채운 Jacobian(velocity_saturation.md 7절)
 IMPACT_IONIZATION = "impact_ionization.vanoverstraeten"
-EXTENDED: tuple[str, ...] = (VELOCITY_SATURATION, BANDGAP_NARROWING, FERMI_DIRAC, VS_FULLJAC, IMPACT_IONIZATION)
+DENSITY_GRADIENT = "density_gradient.electron"
+EXTENDED: tuple[str, ...] = (
+    VELOCITY_SATURATION, BANDGAP_NARROWING, FERMI_DIRAC, VS_FULLJAC, IMPACT_IONIZATION, DENSITY_GRADIENT,
+)
 # 파라미터 표(params.MATERIALS의 model 칸)를 다른 이름으로 가리키는 모델: 같은 모델의 다른 Jacobian이라 값·출처를 함께 쓴다.
 PARAMETER_OWNER: dict[str, str] = {VS_FULLJAC: VELOCITY_SATURATION}
 
 # 켜기 규칙의 이름 표. 각 모델 할 일이 제 이름을 더한다.
-EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING, FERMI_DIRAC, IMPACT_IONIZATION})  # R8: continuity.electron_element와 함께 쓸 수 없는 모델(edge 전류만 고친다)
-BOLTZMANN_ONLY: frozenset[str] = frozenset({FERMI_DIRAC})  # R9: density_gradient.electron과 함께 쓸 수 없는 모델
+EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING, FERMI_DIRAC, IMPACT_IONIZATION, DENSITY_GRADIENT})  # R8: continuity.electron_element와 함께 쓸 수 없는 모델(edge 전류만 고친다)
+BOLTZMANN_ONLY: frozenset[str] = frozenset({FERMI_DIRAC, BANDGAP_NARROWING})  # R9: density_gradient.electron과 함께 쓸 수 없는 모델
 
 ELEMENT_CURRENT = "continuity.electron_element"
-DENSITY_GRADIENT = "density_gradient.electron"
 
 # 접촉·계면 종류(DeviceSpec이 고른다) → 조립 함수("모듈:함수").
 CONTACT_TYPES: dict[str, str] = {

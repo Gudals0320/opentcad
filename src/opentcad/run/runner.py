@@ -1,6 +1,6 @@
 """DEVSIM 실행 루프: 열평형, 스윕마다 열평형에서 시작하는 바이어스 램프, 점별 기록.
 
-순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 모델 평가 스레드 수 설정과 MKL 스레드 1 고정(``configure_threads``, E-2) -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` ->
+순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 모델 평가 스레드 수 설정과 MKL 스레드 1 고정(``configure_threads``, E-2) -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` -> (켠 모델의 연속 단계, B-10) ->
 ``assemble.drift_diffusion``, 켠 모델은 구조 파일의 ``physics.models``) -> 열평형 해 보관
 -> 구조 파일의 solve 항목마다 (모든 전극 0 V로 열평형 해를 되돌려 0 V에서 한 번 풀어 점 0으로 저장 ->
 고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
@@ -293,7 +293,12 @@ class _Run:
     # 열평형 ---------------------------------------------------------------
 
     def _equilibrate(self) -> dict | None:
-        """전위만 -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None."""
+        """전위만 -> (켠 모델의 연속 단계) -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None.
+
+        연속 단계(B-10, ``assemble.continuation``)가 있으면 전위 전용 solve 뒤 그 모델을 조립하고 단계마다 파라미터를 넣어 풀며
+        solver_log에 `equilibrium` 행(contact = 단계 이름, bias = 인자)으로 남긴다. 한 단계라도 수렴하지 않으면 열평형 실패다.
+        목록이 비면 이전과 같은 호출만 한다.
+        """
         s = self.solver
         assemble.potential_only(self.ds, self.spec)
         outcome = self._guarded(
@@ -307,6 +312,17 @@ class _Run:
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
         if not outcome.converged:
             return None
+        steps = assemble.continuation(self.spec)
+        if steps:
+            assemble.quantum_potential_only(self.ds, self.spec)
+            for step in steps:
+                for region, values in step["parameters"].items():
+                    for name, value in values.items():
+                        self.ds.set_parameter(device=self.spec.device, region=region, name=name, value=value)
+                outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
+                self._record(EQUILIBRIUM, None, step["label"], step["factor"], None, outcome)
+                if not outcome.converged:
+                    return None
         assemble.drift_diffusion(self.ds, self.spec)
         outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)

@@ -27,6 +27,12 @@ def test_상수는_testing_0_1_표와_같다():
     assert CONSTANTS["eps_0"].value == 8.85e-14
 
 
+def test_density_gradient_상수는_원본_dg_common_값과_출처다():
+    assert (CONSTANTS["hbar"].value, CONSTANTS["hbar"].unit) == (1.054571596e-34, "J*s")
+    assert (CONSTANTS["m_0"].value, CONSTANTS["m_0"].unit) == (9.10938188e-31, "kg")
+    assert all("devsim_density_gradient 58bc1bb dg_common.py: set_dg_parameters" in CONSTANTS[n].source for n in ("hbar", "m_0"))
+
+
 def test_Si_기본값은_testing_0_1_표와_같다():
     r = resolve_material("Si")
     assert r["eps_r"].value == 11.1
@@ -132,6 +138,7 @@ def test_모델_카탈로그_이름():
         "statistics.fermi_dirac",
         "velocity_saturation.philips_fulljac",
         "impact_ionization.vanoverstraeten",
+        "density_gradient.electron",
     ]
 
 
@@ -223,6 +230,26 @@ def test_II_파라미터_표는_문헌_값과_단위_출처를_갖는다():
     assert "ii_an" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
     overrides, issues = parse_overrides({"Si": {"ii_an": "8e5", "ii_bn": 1.3e6}})
     assert issues == [] and overrides["Si"] == {"ii_an": 8e5, "ii_bn": 1.3e6}
+
+
+def test_DG_파라미터_표는_원본_값과_출처_단위를_갖는다():
+    specs = _model_specs("density_gradient.electron")
+    assert {n: (s.default, s.display_unit) for n, s in specs.items()} == {
+        "dg_gamma_n": (3.6, "1"),
+        "dg_gamma_nox": (1.0, "1"),
+        "dg_m_n": (1.0903, "m_0"),
+        "dg_m_nox": (0.14, "m_0"),
+        "dg_m_tunnel": (0.4, "m_0"),
+        "dg_barrier_n": (3.15, "eV"),
+    }
+    assert all(s.source.startswith("devsim_density_gradient 58bc1bb ") for s in specs.values())
+    assert "test_1d.py: gamma_ramp_n Gamman stop=3.6" in specs["dg_gamma_n"].source and "Wettstein" in specs["dg_gamma_n"].source
+    assert "meff_elec = 1.0903*mass_electron" in specs["dg_m_n"].source
+    assert "Garcia-Loureiro" in specs["dg_barrier_n"].source
+    r = resolve_material("Si", {"dg_gamma_n": 3.0}, models=["density_gradient.electron"])
+    assert len(r) == 8 + 6 and r["dg_gamma_n"].source == OVERRIDE
+    assert devsim_parameters("Si", r, 300.0)["dg_m_n"] == 1.0903
+    assert "dg_gamma_n" not in devsim_parameters("Si", resolve_material("Si"), 300.0)
 
 
 def test_기존_8개는_model이_없고_1단계_표가_그대로다():

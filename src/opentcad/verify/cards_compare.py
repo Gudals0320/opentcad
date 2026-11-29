@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from opentcad.physics.bandgap_narrowing import estimate_forward_increase
+from opentcad.physics.density_gradient import estimate_vth_shift
 from opentcad.physics.fermi_dirac import estimate_vbi_shift
 from opentcad.physics.impact_ionization import estimate_body_current, ii_parameters
 from opentcad.physics.models import parameter_models
@@ -40,6 +41,7 @@ VS_FULLJAC = "velocity_saturation.philips_fulljac"  # 같은 식·같은 어림�
 BGN = "bandgap_narrowing.slotboom"
 FD = "statistics.fermi_dirac"
 II = "impact_ionization.vanoverstraeten"
+DG = "density_gradient.electron"
 
 # 다이오드 "바뀌지 않을 곳" 범위(V). 비교 추출(`write_comparison_extraction`)이 호출자에게서 받는다(B-13).
 II_DIODE_RANGE = (0.0, 0.6)  # 충돌 이온화: 1단계 다이오드 0–0.6 V
@@ -48,6 +50,7 @@ DG_DIODE_RANGE = (0.3, 0.6)  # density gradient: 순방향 0.3–0.6 V(head 결�
 # 속도 포화·충돌 이온화 어림에 드는 L = 0.5 µm, V_d = 0.05 V의 V_th [V]. 0.1 V 격자에서는 추출하지 않으므로 고정 입력이다
 # (docs/research/testing-basis.md "4단계 실측" 표 L = 0.5 µm 행, 4a 기준 배치 값, velocity_saturation.md 식 2).
 VTH_L0P50_LIN = 0.91356
+DG_DIODE_LIMIT = 0.01  # density gradient 다이오드 순방향 0.3–0.6 V 최대 오차(testing 4단계 표 1%, head 결정 Q-dg, density_gradient.md 식 9)
 ION_GATE_VOLTAGE = 1.5  # B-13 `ion_rel`의 V_g
 BGN_BIAS = 0.5  # B-13 `i_fwd_rel`의 anode 전압
 II_DIODE_LIMIT = 0.01  # 충돌 이온화 다이오드 0–0.6 V에서 바뀔 수 있는 최대 오차(testing 4단계 표 1%, impact_ionization.md 식 6)
@@ -78,12 +81,13 @@ def _vs_estimate(off: Structure, on: Structure) -> float:
     return estimate_ion_change(mosfet_geometry(off).L, ION_GATE_VOLTAGE - VTH_L0P50_LIN, p["mu_n"].value, p["vsat_e"].value)
 
 
-# 모델 -> 어림 함수(끈 구조, 켠 구조). 어림하는 칸은 `_CHECKS`의 "ratio" 판정 하나다. density gradient는 할 일 19가 더한다.
+# 모델 -> 어림 함수(끈 구조, 켠 구조). 어림하는 칸은 `_CHECKS`의 "ratio" 판정 하나다.
 ESTIMATES: dict[str, Callable[[Structure, Structure], float]] = {
     VS: _vs_estimate,
     VS_FULLJAC: _vs_estimate,
     BGN: lambda off, on: estimate_forward_increase(off, BGN_BIAS),
     FD: lambda off, on: estimate_vbi_shift(off),
+    DG: lambda off, on: estimate_vth_shift(on),  # 문턱 전압 이동(density_gradient.md 식 7), Γ·질량은 켠 구조의 값
 }
 
 
@@ -99,7 +103,8 @@ RUN_ESTIMATES: dict[str, Callable[[Structure, Structure, Path, str], float]] = {
 
 @dataclass(frozen=True)
 class _Check:
-    """비교 행 하나의 판정. "ratio"는 부호(`sign`)와 delta/어림 비, "sign"은 부호만, "unchanged"는 |delta| ≤ `limit`이다."""
+    """비교 행 하나의 판정. "ratio"는 부호(`sign`)와 delta/어림 비, "sign"은 부호만, "unchanged"는 |delta| ≤ `limit`,
+    "below"는 delta < `limit`(on/off 비가 줄었는가, `n_interface_ratio`)이다."""
 
     quantity: str
     kind: str
@@ -116,6 +121,11 @@ _CHECKS: dict[str, tuple[_Check, ...]] = {
         _Check("ib_rel", "ratio", sign=1),
         _Check("id_rel", "sign", sign=1),
         _Check("diode_max_rel", "unchanged", limit=II_DIODE_LIMIT),
+    ),
+    DG: (  # V_th 증가(어림 비), 계면 n 감소(on/off < 1, 부호만), 1단계 다이오드 순방향 0.3–0.6 V ≤ 1%
+        _Check("vth_shift", "ratio", sign=1),
+        _Check("n_interface_ratio", "below", limit=1.0),
+        _Check("diode_max_rel", "unchanged", limit=DG_DIODE_LIMIT),
     ),
 }
 _CHECKS[VS_FULLJAC] = _CHECKS[VS]  # philips 행과 같은 내용
@@ -355,6 +365,9 @@ def _s4_5_check(batch_dir: Path, meta: dict, model: str, spec: _Check, row: dict
         return check
     if spec.kind == "unchanged":
         check.update(limit=spec.limit, passed=abs(delta) <= spec.limit)
+        return check
+    if spec.kind == "below":
+        check.update(limit=spec.limit, passed=delta < spec.limit)
         return check
     check["sign"] = spec.sign
     check["sign_ok"] = delta * spec.sign > 0.0
