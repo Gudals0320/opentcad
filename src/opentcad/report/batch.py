@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 import numpy as np
 
+from opentcad.physics.impact_ionization import hu_body_current_ratio
 from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.report import figures_batch, figures_compare
 from opentcad.report.figures_batch import LengthPoint, blank, gate_curve
@@ -42,8 +43,9 @@ from opentcad.report.html import (
 from opentcad.results import ResultsError, Run, load_batch_meta, load_run
 from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND
 from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fixed_bias_rows
+from opentcad.structure import load_structure
 from opentcad.verify.analytic import liu_inputs, liu_reference
-from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS
+from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VTH_L0P50_LIN
 
 UM_PER_CM = 1e4
 NM_PER_CM = 1e7
@@ -763,6 +765,25 @@ def _bias_path_line(entries: list[dict], runs: list[dict], solves: list[dict]) -
     return f'<p class="sub">켜는 순서: {_esc(" / ".join(dict.fromkeys(paths)))}</p>' if paths else ""
 
 
+def _hu_reference(batch_dir: Path, children: dict[str, dict], entries: list[dict], rows: list[dict]) -> str:
+    """충돌 이온화 절의 진단 행: Hu 해석식 I_b/I_d(impact_ionization.md 식 7)와 시뮬레이션 ib_rel / Hu 비. 판정이 아니고 batch-extract.json·verify.json에는 넣지 않는다."""
+    lines = []
+    for entry in entries:
+        if entry.get("invariant"):
+            continue
+        pair = f'{_esc(entry["off"])} → {_esc(entry["on"])}'
+        try:
+            hu = hu_body_current_ratio(load_structure(batch_dir / children[entry["off"]]["path"] / "input.yaml"), VTH_L0P50_LIN)
+            ib_rel = next(_finite(r.get("delta")) for r in rows
+                          if r.get("quantity") == "ib_rel" and (r.get("off"), r.get("on")) == (entry["off"], entry["on"]))
+        except (KeyError, StopIteration, OSError, ValueError) as exc:
+            lines.append(f'<p class="sub">{pair}: Hu 참고값을 계산할 수 없다({_esc(type(exc).__name__)})</p>')
+            continue
+        ratio = None if ib_rel is None else ib_rel / hu
+        lines.append(f'<p class="sub">{pair}: Hu 해석식 I_b/I_d = {_num(hu)}, 시뮬레이션 ib_rel/Hu = {_num(ratio)}. 진단 참고값이고 판정이 아니다.</p>')
+    return "\n".join(lines)
+
+
 def _model_section(batch_dir: Path, children: dict[str, dict], model: str, entries: list[dict], rows: list[dict],
                    card: dict | None) -> str:
     """모델 하나의 절: 겹친 곡선, 차이 표, 바뀌지 않을 곳, 그 모델 카드, 점별 Newton 반복."""
@@ -792,6 +813,8 @@ def _model_section(batch_dir: Path, children: dict[str, dict], model: str, entri
     parts += ["<h3>겹친 곡선</h3>", f'<div class="figs">\n{chr(10).join(figures)}\n</div>']
     parts += ["<h3>차이 표</h3>", _table(_headers("양", "쌍", "끈", "켬", "차이", "어림", "비", "부호", "판정"),
                                         "\n".join(diff) or '<tr><td colspan="9">판정하는 양이 없다</td></tr>', "wide xwide")]
+    if model == IMPACT_IONIZATION:
+        parts.append(_hu_reference(batch_dir, children, entries, rows))
     if unchanged:
         parts += ["<h3>바뀌지 않을 곳</h3>",
                   _table(_headers("양", "쌍", "끈", "켬", "값", "한도", "판정"), "\n".join(unchanged), "wide xwide")]
