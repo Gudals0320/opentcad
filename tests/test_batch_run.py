@@ -4,8 +4,9 @@
 다른 설정·실패 주입이 필요한 시험은 ``run_batch``를 ``tmp_path``에 따로 돌린다. 명령 시험은 subprocess로 실제 종료 코드를 본다.
 
 시험 예산(head 결정 2026-11-28): 배치 스모크에서 DEVSIM을 돌리는 시험((a)·(b)·(c)·(f) 재실행·(g)·(i)·(k)·(l))은 slow다
-(`uv run pytest -m slow -n 0`). 기본 묶음에는 작은 배치 스모크 하나(tests/data/stage4/tiny-batch.yaml, 자식 2개, jobs 2·threads 1,
-10 s 안)를 두어 프로세스 풀과 자식 수거 경로를 덮고, 목록 해석·형식·카드·리포트의 합성 자료 시험은 기본 묶음에 둔다.
+(`uv run pytest -m slow -n 0`). 기본 묶음에는 작은 L 배치 스모크(tests/data/stage4/tiny-batch.yaml, 자식 2개, 10 s 안)와
+1D 모델 비교 스모크(tests/data/stage4b/tiny-compare.yaml, 자식 3개, 8 s 안)를 둔다(둘 다 jobs 2·threads 1).
+목록 해석·형식·카드·리포트의 합성 자료 시험도 기본 묶음에 둔다.
 """
 
 from __future__ import annotations
@@ -576,6 +577,18 @@ def test_mesh_check_smoke_registers_halves_for_shortest_l(tmp_path):
 EXAMPLES = TESTS.parent / "examples" / "models"
 BASELINE = TESTS / "data" / "stage4b_baseline"
 BGN = "bandgap_narrowing.slotboom"
+
+
+def test_tiny_compare_batch_runs_model_cards_without_reference(tmp_path):
+    spec = load_batch(TESTS / "data" / "stage4b" / "tiny-compare.yaml")
+    result = run_batch(spec.children, tmp_path, name=spec.name, jobs=2, threads=1, source_text=spec.source_text,
+                       compare=spec.compare, reference=spec.reference)
+    assert result.exit_code == 0, result.cards
+    cards = cards_of(result.dir)
+    assert list(cards) == ["S4-4", f"S4-5:{BGN}", "S4-5:statistics.fermi_dirac"]
+    assert cards["S4-4"]["passed"] is None and "reference" in cards["S4-4"]["details"]["reason"]
+    for card in list(cards.values())[1:]:
+        assert card["passed"] is True and card["value"] is not None, card
 
 
 def compare_list(root: Path) -> Path:

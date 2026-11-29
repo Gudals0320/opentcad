@@ -1,0 +1,31 @@
+# diode-n20-off와 같은 1D pn 다이오드에 Fermi–Dirac 통계를 켠다.
+
+name: diode-n20-fd
+dimension: 1
+temperature: 300 K
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 10 nm}
+    - {at: 0.5 um, spacing: 1 nm}
+    - {at: 1 um,   spacing: 10 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 um, 1 um]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 0.5 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0.5 um, 1 um]}
+
+contacts:
+  - {name: anode,   type: ohmic, x: 0 um}
+  - {name: cathode, type: ohmic, x: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant, statistics.fermi_dirac]
+  params:
+    Si: {taun: 1e-7 s, taup: 1e-7 s}
+
+solve:
+  - name: forward
+    sweep: {contact: anode, from: 0 V, to: 0.6 V, step: 0.05 V}
