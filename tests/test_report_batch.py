@@ -27,7 +27,16 @@ from _batch_synth import (
 
 from opentcad.report import batch as report_batch
 from opentcad.report import build_batch_report, figures_compare
-from opentcad.results import load_batch_meta, write_batch_extraction, write_batch_meta, write_comparison_extraction
+from opentcad.results import (
+    Run,
+    RunWriter,
+    load_batch_meta,
+    write_batch_extraction,
+    write_batch_meta,
+    write_comparison_extraction,
+)
+from opentcad.run import sweep
+from opentcad.run.sweep import SolveOutcome
 from opentcad.verify import run_cards_compare, write_verify_compare
 from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
 
@@ -390,3 +399,42 @@ def test_overlay_and_iteration_figures_draw_what_they_are_given():
     retried = figures_compare.PointCounts(np.array([1, 2]), np.array([4, 5]), np.array([1, 2]))
     assert len({figures_compare.iterations(None, None), figures_compare.iterations(counts, None),
                 figures_compare.iterations(retried, None)}) == 3
+
+
+@pytest.mark.parametrize("fixed_bias", [False, True])
+def test_point_counts_count_halving_attempts_with_a_blank_point_cell(tmp_path, fixed_bias):
+    """실제 생산자(sweep.ramp, RunWriter.log_attempt)가 쓴 로그: 반분 중간 시도(point 빈 칸)는 다음 요청 점의 시도로 센다.
+
+    fixed_bias이면 다른 전극의 고정 바이어스 ramp(반분 한 번, 마지막 시도가 점 1)가 앞에 있어도 그 행은 세지 않는다."""
+    meta = {
+        "name": "synthetic", "solver": "devsim", "role": "primary", "dimension": 1,
+        "units": {"length": "cm"}, "current_method": "contact_current",
+        "sweeps": [{"name": "idvg", "contact": "gate", "from": 0.0, "to": 0.2, "step": 0.1, "n_requested": 3,
+                    **({"bias": {"drain": 0.05}} if fixed_bias else {})}],
+    }
+    writer = RunWriter(tmp_path, meta)
+    attempts = {"gate": 0, "drain": 0}
+
+    def sweep_log(contact: str, last: bool):
+        def log(point, bias, step, outcome):
+            attempts[contact] += 1
+            base = {"sweep": "idvg", "attempt": attempts[contact], "point": point if last else None,
+                    "contact": contact, "bias": bias, "step": step}
+            writer.log_attempt(**base, converged=outcome.converged, iterations=outcome.iterations)
+            writer.log_attempt(**base, region="si", equation="Potential", abs_error=1.0, rel_error=1.0)
+        return log
+
+    def ramp_with(outcomes, start, targets, contact, last):
+        script = iter(outcomes)
+        return sweep.ramp(lambda bias: next(script), start, targets, min_step=1e-6, max_retries=3,
+                          log=sweep_log(contact, last), on_point=lambda point, bias: None)
+
+    if fixed_bias:  # 점 1에 닿는 마지막 시도가 있지만 스윕 전극이 아니다
+        ramp_with([SolveOutcome(False, 100), SolveOutcome(True, 3), SolveOutcome(True, 5)], 0.0, [0.05], "drain", True)
+    ramp_with([SolveOutcome(False, 100), SolveOutcome(True, 4), SolveOutcome(True, 9), SolveOutcome(True, 7)],
+              0.0, [0.1, 0.2], "gate", True)
+    run = SimpleNamespace(meta=meta, solver_log=lambda: Run.solver_log(SimpleNamespace(path=tmp_path)))
+    counts = report_batch._point_counts(run, "idvg")
+    assert counts.point.tolist() == [1, 2]
+    assert counts.iterations.tolist() == [9, 7]  # 점마다 마지막 시도
+    assert counts.attempts.tolist() == [3, 1]  # (1, 0.1, false), (빈 칸, 0.05, true), (1, 0.1, true)

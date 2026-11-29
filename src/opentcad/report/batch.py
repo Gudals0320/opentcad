@@ -447,17 +447,24 @@ def _interface_profile(run: Run, solve: str) -> Curve:
 
 
 def _point_counts(run: Run, solve: str) -> PointCounts:
-    """요청 점마다 마지막 시도의 반복 수와 그 점의 시도 수(solver_log.csv 총계 행)."""
+    """요청 점마다 마지막 시도의 반복 수와 그 점의 시도 수(solver_log.csv 총계 행).
+
+    스윕 전극의 행만 본다(고정 바이어스 ramp는 다른 전극이다). 반분 중간 시도는 point 칸이 비어 있으므로 버리지 않고,
+    요청 점에 수렴한 행(point 칸이 있고 converged true)까지의 시도를 그 점의 한 묶음으로 센다.
+    """
     log = run.solver_log()
-    rows = np.flatnonzero((log["sweep"] == solve) & (log["region"] == "") & (log["point"] >= 0))
-    if rows.size == 0:
-        raise _Unreadable("solver_log.csv에 이 스윕의 점 기록이 없다")
+    contact = _decl(run, solve)["contact"]
+    rows = np.flatnonzero((log["sweep"] == solve) & (log["contact"] == contact) & (log["region"] == ""))
     last: dict[int, int] = {}
     attempts: dict[int, int] = {}
+    pending = 0
     for r in rows:
-        point = int(log["point"][r])
-        last[point] = int(log["iterations"][r])
-        attempts[point] = attempts.get(point, 0) + 1
+        pending += 1
+        if log["point"][r] >= 0 and log["converged"][r]:
+            point = int(log["point"][r])
+            last[point], attempts[point], pending = int(log["iterations"][r]), pending, 0
+    if not last:
+        raise _Unreadable("solver_log.csv에 이 스윕의 점 기록이 없다")
     points = sorted(last)
     return PointCounts(np.array(points), np.array([last[k] for k in points]), np.array([attempts[k] for k in points]))
 
