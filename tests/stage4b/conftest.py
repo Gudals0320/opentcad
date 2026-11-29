@@ -14,7 +14,8 @@ from opentcad.structure import load_batch
 
 REPO = Path(__file__).resolve().parents[2]
 COMPARE = REPO / "examples" / "models" / "compare.yaml"
-BATCH_TIMEOUT = 180
+# 할 일 20의 전체 비교 배치 한도는 jobs ≥ 3에서 6268.5초다.
+BATCH_TIMEOUT = 10800
 
 
 @pytest.fixture(scope="session")

@@ -4,8 +4,30 @@ children:
   - diode-n20-off.yaml
   - diode-n20-bgn.yaml
   - diode-n20-fd.yaml
+  - diode-off.yaml
+  - diode-ii.yaml
+  - diode-dg.yaml
+  - mos-L0p50-vsoff.yaml
+  - mos-L0p50-vs.yaml
+  - mos-L0p50-off.yaml
+  - mos-L0p50-ii.yaml
+  - mos-L2p00-off.yaml
+  - mos-L2p00-dg.yaml
 compare:
   - {model: bandgap_narrowing.slotboom, "off": diode-n20-off.forward, "on": diode-n20-bgn.forward}
   - {model: statistics.fermi_dirac, "off": diode-n20-off.forward, "on": diode-n20-fd.forward}
+  - {model: velocity_saturation.philips_fulljac, "off": mos-L0p50-vsoff.sat, "on": mos-L0p50-vs.sat}
+  - {model: velocity_saturation.philips_fulljac, "off": mos-L0p50-vsoff.lin, "on": mos-L0p50-vs.lin, invariant: true}
+  - {model: impact_ionization.vanoverstraeten, "off": mos-L0p50-off.sat, "on": mos-L0p50-ii.sat}
+  - {model: impact_ionization.vanoverstraeten, "off": diode-off.forward, "on": diode-ii.forward, invariant: true}
+  - {model: density_gradient.electron, "off": mos-L2p00-off.idvg, "on": mos-L2p00-dg.idvg}
+  - {model: density_gradient.electron, "off": diode-off.forward, "on": diode-dg.forward, invariant: true}
 reference:
   diode-n20-off.forward: ../../tests/data/stage4b_baseline/diode-n20-off.forward
+  diode-off.forward: ../../tests/data/stage4b_baseline/diode-off.forward
+  diode-off.reverse: ../../tests/data/stage4b_baseline/diode-off.reverse
+  mos-L0p50-vsoff.lin: ../../tests/data/stage4b_baseline/mos-L0p50-vsoff.lin
+  mos-L0p50-vsoff.sat: ../../tests/data/stage4b_baseline/mos-L0p50-vsoff.sat
+  mos-L0p50-off.sat: ../../tests/data/stage4b_baseline/mos-L0p50-off.sat
+  mos-L2p00-off.idvg: ../../tests/data/stage4b_baseline/mos-L2p00-off.idvg
+diagnostic: [diode-dg.reverse]

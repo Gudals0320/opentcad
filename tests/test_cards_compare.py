@@ -369,6 +369,28 @@ def test_S4_4_second_reference_label_failure_fails_the_card(tmp_path):
     assert card.passed is False and "pn2.forward" in json.dumps(card.details, ensure_ascii=False)
 
 
+@pytest.mark.parametrize("changed", ["diode-off.reverse", "mos-L0p50-vsoff.sat"])
+def test_S4_4_detects_current_change_in_each_declared_reference(tmp_path, changed):
+    labels = ("diode-n20-off.forward", "diode-off.forward", "diode-off.reverse", "mos-L0p50-vsoff.lin",
+              "mos-L0p50-vsoff.sat", "mos-L0p50-off.sat", "mos-L2p00-off.idvg")
+    batch = _compare4(tmp_path, labels=labels)
+    assert _s44(batch).passed is True
+
+    state = _state()
+    _scale(state, 2e-6)
+    _, sweep = changed.rsplit(".", 1)
+    edited = tmp_path / "edited"
+    _write_reference(edited, sweep, state)
+    (edited / f"{sweep}.iv.csv").replace(tmp_path / "ref" / changed / f"{sweep}.iv.csv")
+
+    card = _s44(batch)
+    assert card.passed is False, card.details
+    assert card.value == pytest.approx(2.0)
+    assert {label: value["passed"] for label, value in card.details["labels"].items()} == {
+        label: label != changed for label in labels
+    }
+
+
 def test_S4_4_uses_path_abs_not_the_listed_relative_path(tmp_path, monkeypatch):
     batch = _compare4(tmp_path)
     monkeypatch.chdir(tmp_path / "ref")  # 목록에 쓴 상대 경로는 여기서 풀리지 않는다

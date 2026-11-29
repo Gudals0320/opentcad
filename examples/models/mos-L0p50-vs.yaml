@@ -1,7 +1,7 @@
 # 모델 비교 예제의 켬 쪽 2D n채널 MOSFET L 0.5 µm(기준 넷 + 요소 전자 전류 + 속도 포화 fulljac), mos-L0p50-vsoff.yaml의 짝.
 # vsoff와 name·physics.models만 다르다. velocity_saturation.philips_fulljac은 원본 식에 빠진 Eparallel 도함수 6개를 채운 같은 모델이다(velocity_saturation.md 7절).
-# testing 조건: L 0.5 µm 4a 소자, solver max_iterations 100·relative_error 1e-10, lin(V_d 0.05 V)·sat(V_d 1.5 V) 각각 gate 0 → 1.5 V 0.1 V 간격. 열평형 → V_d ramp → gate 스윕 순서.
-# head 결정: Q-cost(격자 0.1 V·상한 100), Q-prec(속도 포화 쌍만 rel 1e-10), Q-ref(S4-4 기준 고정본). 형식 규칙은 examples/mosfet2d.yaml 머리.
+# testing 조건: L 0.5 µm 4a 소자, solver max_iterations 100·relative_error 1e-12, lin(V_d 0.05 V)·sat(V_d 1.5 V) 각각 gate 0 → 1.5 V 0.1 V 간격. 열평형 → V_d ramp → gate 스윕 순서.
+# head 결정: Q-cost(격자 0.1 V·상한 100), Q-vs(fulljac 쌍의 허용치는 실측으로 결정), Q-ref(S4-4 기준 고정본). 형식 규칙은 examples/mosfet2d.yaml 머리.
 
 name: mos-L0p50-vs
 dimension: 2
@@ -52,7 +52,7 @@ contacts:
 physics:
   models: [poisson, continuity, srh, mobility.constant, continuity.electron_element, velocity_saturation.philips_fulljac]
 
-solver: {max_iterations: 100, relative_error: 1e-10}
+solver: {max_iterations: 100, relative_error: 1e-12}
 
 solve:
   - name: lin

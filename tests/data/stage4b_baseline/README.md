@@ -39,3 +39,4 @@
 | `examples/models/off.yaml` | `ff838362f0667af8d46cc196f82c5da3fd902367f46113500848053bb4060f40` |
 
 위 sha256은 고정본을 만들 때의 파일 값이다. 그 뒤 `mos-L0p50-vsoff.yaml`·`mos-L0p50-off.yaml`의 solve 항목마다 `extract_vth_ss: false`를 더했다(f536236은 이 키를 읽지 못해 키 없이 돌렸다). 키는 `<sweep>.iv.csv`와 점 0·마지막 점 필드를 바꾸지 않아 고정본은 그대로다(0.1 V 격자 자식의 V_th·SS 생략, head 결정 Q-cost).
+`mos-L0p50-vsoff` 고정본은 `relative_error: 1e-10`으로 만들었다. fulljac 켬·끔 비교 쌍은 할 일 25의 실측에 따라 `1e-12`를 쓰되, 고정본은 그대로 두고 S4-4 허용 `1e-6`으로 비교한다.
