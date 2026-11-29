@@ -139,8 +139,7 @@ def test_MOSCAP_스모크_tox_3nm_1e17_5점이_원본과_같다(tmp_path):
     from _devsim_src import dg_src
 
     src = dg_src()
-    if src is None:
-        pytest.skip("devsim_density_gradient 58bc1bb 저장소를 받지 못했다(네트워크)")
+    assert src is not None, "devsim_density_gradient 58bc1bb 소스를 찾지 못했다(네트워크 또는 캐시 확인)"
     worst = moscap.compare(moscap.run_pair(tmp_path, src, 3.0, (-1e17,), -0.6))
     assert worst["points"] == 5, worst
     assert worst["psi"] <= moscap.TOL and worst["le"] <= moscap.TOL and worst["n_rel"] <= moscap.TOL, worst

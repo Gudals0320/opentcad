@@ -254,8 +254,7 @@ def dg_repo() -> Path:
     from _devsim_src import dg_src
 
     src = dg_src()
-    if src is None:
-        pytest.skip("devsim_density_gradient 58bc1bb 저장소를 받지 못했다(네트워크)")
+    assert src is not None, "devsim_density_gradient 58bc1bb 소스를 찾지 못했다(네트워크 또는 캐시 확인)"
     return src
 
 
