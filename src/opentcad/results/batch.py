@@ -298,6 +298,8 @@ _DG = "density_gradient.electron"
 _COMPARISON_QUANTITIES = {
     ("velocity_saturation.philips", False): ("ion_rel",),
     ("velocity_saturation.philips", True): ("id_lin_rel",),
+    ("velocity_saturation.philips_fulljac", False): ("ion_rel",),
+    ("velocity_saturation.philips_fulljac", True): ("id_lin_rel",),
     ("bandgap_narrowing.slotboom", False): ("i_fwd_rel",),
     ("statistics.fermi_dirac", False): ("vbi_shift", "psi_p_neutral"),
     (_II, False): ("ib_rel", "id_rel"),

@@ -104,13 +104,25 @@ MODELS: dict[str, ModelSpec] = {
             f"{_P}.fermi_dirac:create_fermi_dirac",
             requires=("continuity",),
         ),
+        ModelSpec(
+            "velocity_saturation.philips_fulljac",
+            "Philips 속도 포화(전류 방향 E∥, 빠진 Eparallel Electrons·Holes 도함수를 채운 Jacobian)",
+            "velocity_saturation.md",
+            f"{_P}.velocity_saturation:create_philips_vsat_fulljac",
+            requires=("continuity.electron_element",),
+            dimensions=frozenset({2}),
+        ),
     )
 }
 
 # 확장 모델(S4-4의 "모두 끔" = 이 이름이 하나도 켜지지 않음). 각 모델 할 일이 제 이름을 뒤에 더한다.
 BANDGAP_NARROWING = "bandgap_narrowing.slotboom"  # R10은 구조 검사(validate.py)가 본다
 FERMI_DIRAC = "statistics.fermi_dirac"
-EXTENDED: tuple[str, ...] = ("velocity_saturation.philips", BANDGAP_NARROWING, FERMI_DIRAC)
+VELOCITY_SATURATION = "velocity_saturation.philips"
+VS_FULLJAC = "velocity_saturation.philips_fulljac"  # 같은 식, 빠진 Eparallel 도함수를 채운 Jacobian(velocity_saturation.md 7절)
+EXTENDED: tuple[str, ...] = (VELOCITY_SATURATION, BANDGAP_NARROWING, FERMI_DIRAC, VS_FULLJAC)
+# 파라미터 표(params.MATERIALS의 model 칸)를 다른 이름으로 가리키는 모델: 같은 모델의 다른 Jacobian이라 값·출처를 함께 쓴다.
+PARAMETER_OWNER: dict[str, str] = {VS_FULLJAC: VELOCITY_SATURATION}
 
 # 켜기 규칙의 이름 표. 각 모델 할 일이 제 이름을 더한다.
 EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING, FERMI_DIRAC})  # R8: continuity.electron_element와 함께 쓸 수 없는 모델(edge 전류만 고친다)
@@ -133,6 +145,11 @@ INTERFACE_TYPES: dict[str, str] = {
 def parameters(name: str, material: str = "Si") -> tuple[str, ...]:
     """``name`` 모델이 쓰는 재료 파라미터 이름(params.MATERIALS에서 model 칸이 ``name``인 것)."""
     return tuple(p for p, spec in MATERIALS[material].items() if spec.model == name)
+
+
+def parameter_models(names: Sequence[str]) -> tuple[str, ...]:
+    """파라미터를 고를 때 켜진 것으로 치는 모델 이름: ``names``에 ``PARAMETER_OWNER``가 가리키는 원 모델을 더한다."""
+    return tuple(dict.fromkeys((*names, *(PARAMETER_OWNER[name] for name in names if name in PARAMETER_OWNER))))
 
 
 def entry(name: str) -> Callable | None:
@@ -202,4 +219,11 @@ def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
                     f"'{DENSITY_GRADIENT}'는 '{name}'과 함께 쓸 수 없다(Λ 식이 Boltzmann·n_i 기준이다)",
                 )
             )
+    if VELOCITY_SATURATION in usable and VS_FULLJAC in usable:  # 같은 모델의 두 Jacobian은 하나만 켠다
+        issues.append(
+            (
+                f"{max(position[VELOCITY_SATURATION], position[VS_FULLJAC])}",
+                f"'{VS_FULLJAC}'는 '{VELOCITY_SATURATION}'와 함께 쓸 수 없다(같은 모델의 두 Jacobian)",
+            )
+        )
     return issues

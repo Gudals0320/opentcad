@@ -157,12 +157,14 @@ def _read_child(child_path: Path) -> tuple[Structure, Any]:
     return validate_structure(raw, source), raw
 
 
-_VS = "velocity_saturation.philips"
+_VS = models.VELOCITY_SATURATION
+_VS_FULLJAC = models.VS_FULLJAC
+_VS_MODELS = (_VS, _VS_FULLJAC)  # 같은 조건·같은 판정량(B-19)
 _BGN = models.BANDGAP_NARROWING
 _FD = "statistics.fermi_dirac"
 _II = "impact_ionization.vanoverstraeten"
 _DG = models.DENSITY_GRADIENT
-_REQUIRED_ROWS = {_VS: (False, True), _BGN: (False,), _FD: (False,), _II: (False, True), _DG: (False, True)}
+_REQUIRED_ROWS = {_VS: (False, True), _VS_FULLJAC: (False, True), _BGN: (False,), _FD: (False,), _II: (False, True), _DG: (False, True)}
 _VOLT_TOL = 1e-9  # B-13의 판정점 조회 허용치(V).
 
 
@@ -248,7 +250,7 @@ def _mosfet_conditions(structure: Structure, entry: CompareEntry) -> str | None:
             return "선형 gate 스윕은 source·body가 0 V여야 한다"
         if any(step > 0.01 + 1e-12 for _, step in segments):
             return "선형 gate 스윕은 ΔV_g ≤ 10 mV여야 한다"
-    elif model == _VS and not _requested(sweep, 1.5):
+    elif model in _VS_MODELS and not _requested(sweep, 1.5):
         return "gate 스윕 격자에 1.5 V 요청 점이 필요하다"
     return None
 
@@ -269,7 +271,7 @@ def _pair_problem(entry: CompareEntry, children: dict[str, Structure]) -> str | 
     if extended := off_models.intersection(models.EXTENDED):
         return f"off에 확장 모델이 있다: {', '.join(sorted(extended))}"
 
-    mosfet = model == _VS or (model in (_II, _DG) and not invariant)
+    mosfet = model in _VS_MODELS or (model in (_II, _DG) and not invariant)
     if mosfet:
         extract = model == _DG
         if any(s.solve[0].extract_vth_ss != extract for s in (off, on)):

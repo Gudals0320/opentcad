@@ -41,6 +41,7 @@ TABLE = [
     ("velocity_saturation.philips", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
     ("bandgap_narrowing.slotboom", ("continuity",), None, {1, 2}, "bandgap_narrowing.md"),
     ("statistics.fermi_dirac", ("continuity",), None, {1, 2}, "fermi_dirac.md"),
+    ("velocity_saturation.philips_fulljac", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
 ]
 
 KLA_2D = [
@@ -101,6 +102,7 @@ def test_모델별_파라미터_이름_개수():
     assert parameters("statistics.fermi_dirac") == ("N_c", "N_v")
     assert "r5" in parameters("mobility.klaassen") and "vsat_e" in parameters("velocity_saturation.philips")
     assert parameters("poisson") == parameters("mobility.constant") == ()
+    assert parameters("velocity_saturation.philips_fulljac") == ()  # 파라미터는 philips 행을 쓴다(PARAMETER_OWNER)
     assert parameters("mobility.klaassen", "SiO2") == ()
 
 
@@ -143,6 +145,32 @@ REJECTIONS = [
         [("3", "'velocity_saturation.philips'는 2D에서만 쓴다")],
         id="R7-1D에서2D전용",
     ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "velocity_saturation.philips_fulljac"],
+        1,
+        [("3", "'velocity_saturation.philips_fulljac'는 2D에서만 쓴다")],
+        id="R7-fulljac-1D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "velocity_saturation.philips_fulljac"],
+        2,
+        [("3", "'velocity_saturation.philips_fulljac'는 'continuity.electron_element'가 필요하다")],
+        id="R4-fulljac-요소전류없음",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "velocity_saturation.philips",
+         "velocity_saturation.philips_fulljac"],
+        2,
+        [("5", "'velocity_saturation.philips_fulljac'는 'velocity_saturation.philips'와 함께 쓸 수 없다(같은 모델의 두 Jacobian)")],
+        id="배타-두Jacobian",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "velocity_saturation.philips_fulljac",
+         "velocity_saturation.philips"],
+        2,
+        [("5", "'velocity_saturation.philips_fulljac'는 'velocity_saturation.philips'와 함께 쓸 수 없다(같은 모델의 두 Jacobian)")],
+        id="배타-두Jacobian-순서바꿈",
+    ),
 ]
 
 
@@ -161,8 +189,9 @@ def test_조합_규칙_거부(names, dimension, expected):
         (["poisson", "continuity", "mobility.constant"], 1),
         (["poisson", "continuity", "srh", "mobility.klaassen"], 1),
         (KLA_2D, 2),
+        ([*KLA_2D[:-1], "velocity_saturation.philips_fulljac"], 2),
     ],
-    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D"],
+    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D", "kla7모델-fulljac-2D"],
 )
 def test_조합_통과(names, dimension):
     assert check(names, dimension) == []
@@ -227,7 +256,10 @@ def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(m
 def test_R8_R9_이름_표와_확장_모델():
     assert models.EDGE_ONLY == frozenset({"bandgap_narrowing.slotboom", "statistics.fermi_dirac"})
     assert models.BOLTZMANN_ONLY == frozenset({"statistics.fermi_dirac"})
-    assert models.EXTENDED == ("velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac")
+    assert models.EXTENDED == (
+        "velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac", "velocity_saturation.philips_fulljac"
+    )
+    assert models.VS_FULLJAC not in models.EDGE_ONLY  # 요소 전류 위의 모델이라 R8 대상이 아니다
 
 
 def test_R8_실제_이름_FD는_요소_전류와_함께_거부되고_BGN_조합은_통과한다():
@@ -256,3 +288,16 @@ def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():
         validate_structure(data, "t.yaml")
     assert [(i.loc, "ln N" in i.message and "[0.5 um, 1 um]" in i.message) for i in exc.value.issues] == [("doping", True)]
 
+
+def test_parameter_models는_fulljac에_philips_행을_더하고_나머지는_그대로_둔다():
+    assert models.parameter_models(("poisson", models.VS_FULLJAC)) == ("poisson", models.VS_FULLJAC, models.VELOCITY_SATURATION)
+    assert models.parameter_models(("poisson", models.VELOCITY_SATURATION)) == ("poisson", models.VELOCITY_SATURATION)
+    assert models.parameter_models(()) == ()
+
+
+def test_R8_fulljac과_edge_전용_모델은_함께_거부되고_fulljac_자체는_통과한다(monkeypatch):
+    _fake_rows(monkeypatch)
+    fulljac = [*BASE_2D, "continuity.electron_element", models.VS_FULLJAC]
+    assert check(fulljac, 2) == []
+    issues = check([*fulljac, "fake.edge_only"], 2)
+    assert [(loc, "fake.edge_only" in message) for loc, message in issues] == [("5", True)]

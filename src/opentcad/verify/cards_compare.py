@@ -26,6 +26,7 @@ import numpy as np
 
 from opentcad.physics.bandgap_narrowing import estimate_forward_increase
 from opentcad.physics.fermi_dirac import estimate_vbi_shift
+from opentcad.physics.models import parameter_models
 from opentcad.physics.params import MATERIAL_CLASS, parse_overrides, resolve_material
 from opentcad.physics.velocity_saturation import estimate_ion_change
 from opentcad.results import ResultsError, load_run
@@ -34,6 +35,7 @@ from opentcad.structure import Structure, load_structure, mosfet_geometry
 from opentcad.verify.card import SCHEMA_VERSION, Card
 
 VS = "velocity_saturation.philips"
+VS_FULLJAC = "velocity_saturation.philips_fulljac"  # 같은 식·같은 어림·같은 판정(velocity_saturation.md 7.4)
 BGN = "bandgap_narrowing.slotboom"
 FD = "statistics.fermi_dirac"
 
@@ -69,13 +71,14 @@ def _vs_estimate(off: Structure, on: Structure) -> float:
     """Ion 변화 어림(velocity_saturation.md 식 2). μ·v_sat는 켠 자식의 해석된 파라미터, V_th는 고정 입력이다."""
     material = next(r.material for r in on.regions if MATERIAL_CLASS.get(r.material) == "semiconductor")
     overrides = parse_overrides(on.physics.params or {})[0].get(material)
-    p = resolve_material(material, overrides, models=on.physics.models)
+    p = resolve_material(material, overrides, models=parameter_models(on.physics.models))
     return estimate_ion_change(mosfet_geometry(off).L, ION_GATE_VOLTAGE - VTH_L0P50_LIN, p["mu_n"].value, p["vsat_e"].value)
 
 
 # 모델 -> 어림 함수(끈 구조, 켠 구조). 어림하는 칸은 `_CHECKS`의 "ratio" 판정 하나다. 충돌 이온화는 할 일 18, density gradient는 할 일 19가 더한다.
 ESTIMATES: dict[str, Callable[[Structure, Structure], float]] = {
     VS: _vs_estimate,
+    VS_FULLJAC: _vs_estimate,
     BGN: lambda off, on: estimate_forward_increase(off, BGN_BIAS),
     FD: lambda off, on: estimate_vbi_shift(off),
 }
@@ -97,6 +100,7 @@ _CHECKS: dict[str, tuple[_Check, ...]] = {
     BGN: (_Check("i_fwd_rel", "ratio", sign=1),),  # 순방향 전류 증가
     FD: (_Check("vbi_shift", "ratio", sign=1), _Check("psi_p_neutral", "unchanged", limit=1e-3)),  # V_bi 증가, 1e17 영역 ψ ≤ 1 mV
 }
+_CHECKS[VS_FULLJAC] = _CHECKS[VS]  # philips 행과 같은 내용
 
 
 # 읽기 -----------------------------------------------------------------------------------------

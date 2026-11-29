@@ -139,7 +139,7 @@ def names(spec: DeviceSpec) -> ModelNames:
     electron_edge = klaassen.ELECTRON if klaassen_on else mobility_constant.ELECTRON
     hole_edge = klaassen.HOLE if klaassen_on else mobility_constant.HOLE
     vsat_input = philips_surface.ELECTRON if "mobility.philips_surface" in spec.models else electron_edge
-    if "velocity_saturation.philips" in spec.models:
+    if models.VELOCITY_SATURATION in spec.models or models.VS_FULLJAC in spec.models:
         electron_element = velocity_saturation.ELECTRON
     else:
         electron_element = vsat_input
@@ -149,7 +149,7 @@ def names(spec: DeviceSpec) -> ModelNames:
 def resolved_parameters(spec: DeviceSpec) -> dict[str, dict[str, ResolvedParam]]:
     """명세의 영역 재료마다 켜진 모델의 파라미터 값과 출처(덮어쓰기 적용)."""
     return {
-        material: resolve_material(material, spec.overrides.get(material), models=spec.models)
+        material: resolve_material(material, spec.overrides.get(material), models=models.parameter_models(spec.models))
         for material in dict.fromkeys(region.material for region in spec.regions)
     }
 
@@ -251,6 +251,10 @@ def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
             if "velocity_saturation.philips" in on:
                 velocity_saturation.create_philips_vsat(
                     ds, device, region, velocity_saturation.ELECTRON, mobility.vsat_input, "Eparallel_ElectronCurrent", "vsat_e"
+                )
+            if models.VS_FULLJAC in on:  # 같은 식에 빠진 Eparallel 도함수 6개를 채운다(velocity_saturation.md 7절)
+                velocity_saturation.create_philips_vsat_fulljac(
+                    ds, device, region, velocity_saturation.ELECTRON, mobility.vsat_input, "ElectronCurrent", "vsat_e"
                 )
             element_continuity.create_electron_current(ds, device, region, current, mobility.electron_element_mobility)
             element_continuity.create_electron_equation(ds, device, region, current)

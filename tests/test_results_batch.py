@@ -457,3 +457,20 @@ def test_comparison_malformed_declaration_does_not_look_successful(tmp_path):
     write_batch_meta(batch, meta)
     with pytest.raises(ResultsError, match=r"compare\.0"):
         extract_comparisons(batch)
+
+
+def test_comparison_fulljac_rows_use_the_philips_quantities(tmp_path):
+    """B-19: fulljac 항목은 philips와 같은 양(ion_rel, id_lin_rel)과 같은 조회 규칙을 쓴다."""
+    from opentcad.results import extract_comparisons, load_batch_meta, write_batch_meta
+
+    fulljac = "velocity_saturation.philips_fulljac"
+    batch = make_comparison_batch(tmp_path, ("vs", "vs-lin"))
+    meta = load_batch_meta(batch)
+    for entry in meta["compare"]:
+        entry["model"] = fulljac
+    write_batch_meta(batch, meta)
+    rows = extract_comparisons(batch)["comparisons"]
+    assert [(r["model"], r["quantity"], r["invariant"], r["delta"], r["reason"]) for r in rows] == [
+        (fulljac, "ion_rel", False, -0.25, None),
+        (fulljac, "id_lin_rel", True, 0.125, None),
+    ]
