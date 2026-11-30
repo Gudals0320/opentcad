@@ -1,0 +1,63 @@
+# 모델 비교 예제의 켬 쪽 2D n채널 MOSFET L 0.5 µm(기준 넷 + 충돌 이온화), mos-L0p50-off.yaml의 짝.
+# testing 조건: sat(V_d 1.5 V)에서 gate 0 → 1.5 V, 0.1 V 간격·반복 상한 100(head 결정 Q-cost).
+
+name: mos-L0p50-ii
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,    spacing: 10 nm}
+    - {at: 0.4 um,  spacing: 10 nm}
+    - {at: 0.5 um,  spacing: 10 nm}
+    - {at: 0.6 um,  spacing: 10 nm}
+    - {at: 0.9 um,  spacing: 10 nm}
+    - {at: 1 um,    spacing: 10 nm}
+    - {at: 1.1 um,  spacing: 10 nm}
+    - {at: 1.5 um,  spacing: 10 nm}
+  y:
+    - {at: -10 nm, spacing: 1 nm}
+    - {at: -1 nm,  spacing: 1 nm}
+    - {at: 0 nm,   spacing: 0.1 nm}
+    - {at: 91 nm,  spacing: 10 nm}
+    - {at: 0.1 um, spacing: 10 nm}
+    - {at: 0.2 um, spacing: 10 nm}
+    - {at: 1 um,   spacing: 50 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 1.5 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 1.1 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 1.5 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [1 um, 1.5 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 1.1 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [1.1 um, 1.5 um], y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 1.5 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant, impact_ionization.vanoverstraeten]
+
+solver: {max_iterations: 100}
+
+solve:
+  - name: sat
+    bias: {drain: 1.5 V}
+    extract_vth_ss: false
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 1.5 V, step: 100 mV}

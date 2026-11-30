@@ -89,10 +89,10 @@ def create_currents(ds: ModuleType, device: str, region: str, shifts: Shifts, mo
         "kahan3(Holes@n1*Bern01_p, -Holes@n0*Bern01_p, -Holes@n0*vdiff_p)"
     )
     create_edge_model(ds, device, region, "ElectronCurrent", jn)
-    for variable in ("Electrons", "Potential", "Holes"):
+    for variable in dict.fromkeys(("Electrons", "Potential", "Holes", *shifts.depends_n)):  # δ_n이 기대는 변수(예: density gradient의 Le)
         create_edge_model_derivatives(ds, device, region, "ElectronCurrent", jn, variable)
     create_edge_model(ds, device, region, "HoleCurrent", jp)
-    for variable in ("Holes", "Potential", "Electrons"):
+    for variable in dict.fromkeys(("Holes", "Potential", "Electrons", *shifts.depends_p)):
         create_edge_model_derivatives(ds, device, region, "HoleCurrent", jp, variable)
 
 
@@ -134,7 +134,7 @@ def create_srh(ds: ModuleType, device: str, region: str, shifts: Shifts) -> None
     create_node_model(ds, device, region, "USRH", usrh)
     create_node_model(ds, device, region, "ElectronGeneration", gn)
     create_node_model(ds, device, region, "HoleGeneration", gp)
-    for variable in ("Electrons", "Holes"):
+    for variable in dict.fromkeys(("Electrons", "Holes", *shifts.depends_n, *shifts.depends_p)):  # γ가 기대는 변수(예: Le)
         create_node_model_derivative(ds, device, region, "USRH", usrh, variable)
         create_node_model_derivative(ds, device, region, "ElectronGeneration", gn, variable)
         create_node_model_derivative(ds, device, region, "HoleGeneration", gp, variable)

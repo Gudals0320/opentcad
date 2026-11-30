@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from opentcad.paosah import MosInputs, drain_current, reproduce, textbook_ss
+from opentcad.physics.models import EXTENDED
 from opentcad.physics.params import CONSTANTS
 from opentcad.results import ResultsError, Run, load_run
 from opentcad.results.extraction import (
@@ -123,10 +124,14 @@ def _p2(run: Run) -> str | None:
 
 
 def _p3(run: Run) -> str | None:
+    """P3: 상수 이동도(srh는 있어도 됨)이고 확장 모델(models.EXTENDED)이 없다(B-15a: 확장 모델은 고전 해석식 전제 밖)."""
     models = run.meta["structure"]["physics"]["models"]
-    if set(models) in CONSTANT_MOBILITY_MODELS:
-        return None
-    return f"상수 이동도가 아니다(physics.models = {list(models)})"
+    extended = [name for name in models if name in EXTENDED]
+    if set(models) - set(extended) not in CONSTANT_MOBILITY_MODELS:
+        return f"상수 이동도가 아니다(physics.models = {list(models)})"
+    if extended:
+        return f"확장 모델이 켜져 있다({', '.join(extended)}, 고전 해석식 전제 밖)"
+    return None
 
 
 def _p4(run: Run) -> str | None:

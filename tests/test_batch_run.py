@@ -5,7 +5,7 @@
 
 시험 예산(head 결정 2026-11-28): 배치 스모크에서 DEVSIM을 돌리는 시험((a)·(b)·(c)·(f) 재실행·(g)·(i)·(k)·(l))은 slow다
 (`uv run pytest -m slow -n 0`). 기본 묶음에는 작은 L 배치 스모크(tests/data/stage4/tiny-batch.yaml, 자식 2개, 10 s 안)와
-1D 모델 비교 스모크(tests/data/stage4b/tiny-compare.yaml, 자식 3개, 8 s 안)를 둔다(둘 다 jobs 2·threads 1).
+1D 모델 비교 스모크(tests/data/stage4b/tiny-compare.yaml, 자식 3개, 8 s 안)를 둔다(threads 1, jobs는 앞 것 2·뒤 것 3: 한 묶음에 띄워 프로세스 시작 비용을 한 번만 낸다).
 목록 해석·형식·카드·리포트의 합성 자료 시험도 기본 묶음에 둔다.
 """
 
@@ -106,7 +106,8 @@ def test_tiny_batch_runs_two_children_through_process_pool(tmp_path):
     assert result.exit_code == 0
     meta = load_batch_meta(result.dir)
     assert meta == result.meta and meta["status"] == "ok" and meta["parallel"]["jobs"] == 2
-    assert [c["label"] for c in meta["children"]] == ["tiny-L0p50.idvg", "tiny-L0p35.idvg"]  # 목록 순서
+    assert (meta["parallel"]["threads"], meta["parallel"]["threads_policy"]) == (1, "fixed")  # threads를 줬으니 고정(B-20)
+    assert [c["label"] for c in meta["children"]] == ["tiny-L0p50.idvg", "tiny-L0p35.idvg"]  # 목록 순서(LPT 시작 순서와 무관)
     for entry in meta["children"]:
         assert (entry["status"], entry["exit_code"], entry["reason"]) == ("ok", 0, None)
         assert (result.dir / entry["path"] / "run.json").is_file()
@@ -579,9 +580,22 @@ BASELINE = TESTS / "data" / "stage4b_baseline"
 BGN = "bandgap_narrowing.slotboom"
 
 
+def tiny_compare_list(root: Path) -> Path:
+    """tiny-compare.yaml과 그 자식 구조의 사본을 root에 만든다. 스윕 간격만 0.05 V에서 0.1 V로 키워 점 수를 줄인다(S4-5 판정 점 0.5 V는 격자 위에 있다)."""
+    root.mkdir(parents=True)
+    listing = TESTS / "data" / "stage4b" / "tiny-compare.yaml"
+    text = listing.read_text(encoding="utf-8").replace("../../../examples/models/", "")
+    for name in re.findall(r"^\s+- (\S+\.yaml)$", text, re.M):
+        source = (EXAMPLES / name).read_text(encoding="utf-8")
+        assert "step: 0.05 V" in source, name
+        (root / name).write_text(source.replace("step: 0.05 V", "step: 0.1 V"), encoding="utf-8")
+    (root / listing.name).write_text(text, encoding="utf-8")
+    return root / listing.name
+
+
 def test_tiny_compare_batch_runs_model_cards_without_reference(tmp_path):
-    spec = load_batch(TESTS / "data" / "stage4b" / "tiny-compare.yaml")
-    result = run_batch(spec.children, tmp_path, name=spec.name, jobs=2, threads=1, source_text=spec.source_text,
+    spec = load_batch(tiny_compare_list(tmp_path / "lists"))
+    result = run_batch(spec.children, tmp_path, name=spec.name, jobs=3, threads=1, source_text=spec.source_text,
                        compare=spec.compare, reference=spec.reference)
     assert result.exit_code == 0, result.cards
     cards = cards_of(result.dir)

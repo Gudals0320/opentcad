@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 import shutil
 from pathlib import Path
@@ -50,6 +51,7 @@ SAT = {2.0: 0.890, 1.0: 0.870, 0.5: 0.800, 0.35: 0.700, 0.25: 0.580}
 LENGTHS = tuple(LIN)
 FEW = (2.0, 0.5, 0.25)  # 경계 사례 시험은 L 셋만 쓴다(그림 수에 비례하는 시간을 줄인다)
 DATA_URI = "data:image/svg+xml;base64,"
+EXAMPLE_MOS_OFF = Path(__file__).resolve().parents[1] / "examples" / "models" / "mos-L0p50-off.yaml"
 
 
 def _label(length_um: float, v_d: float) -> str:
@@ -499,3 +501,38 @@ def test_point_counts_count_halving_attempts_with_a_blank_point_cell(tmp_path, f
     assert counts.point.tolist() == [1, 2]
     assert counts.iterations.tolist() == [9, 7]  # 점마다 마지막 시도
     assert counts.attempts.tolist() == [3, 1]  # (1, 0.1, false), (빈 칸, 0.05, true), (1, 0.1, true)
+
+
+def test_ii_section_shows_the_hu_diagnostic_row_without_touching_extract_or_verify_json(tmp_path):
+    batch = make_comparison_batch(tmp_path, ("ii", "ii-diode"))
+    write_comparison_extraction(batch, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
+    write_verify_compare(batch, run_cards_compare(batch))
+    shutil.copy(EXAMPLE_MOS_OFF, batch / "ii-off" / "input.yaml")  # 합성 자식에는 구조 파일이 없다. Hu 값은 끈 자식의 구조로 계산한다
+    section = _model_html(build_batch_report(batch).read_text(encoding="utf-8"), "impact_ionization.vanoverstraeten")
+    [row] = re.findall(r'<p class="sub">ii-off → ii-on: Hu[^<]*</p>', section)
+    hu, ratio = (float(v) for v in re.search(r"I_b/I_d = (\S+), 시뮬레이션 ib_rel/Hu = (\S+)\.", row).groups())
+    assert hu == pytest.approx(3.94e-4, rel=2e-3)  # impact_ionization.md 식 7의 값(계획의 3.98e-4는 반올림)
+    extract = json.loads((batch / "batch-extract.json").read_text(encoding="utf-8"))
+    ib_rel = next(r["delta"] for r in extract["comparisons"] if r["quantity"] == "ib_rel")
+    assert ratio == pytest.approx(ib_rel / hu, rel=1e-3) and "진단 참고값이고 판정이 아니다" in row
+    assert "ii-diode" not in row  # invariant 쌍에는 행이 없다
+    for name in ("batch-extract.json", "verify.json"):
+        assert "Hu" not in (batch / name).read_text(encoding="utf-8")
+
+def test_fulljac_section_has_the_same_content_as_the_philips_section(tmp_path):
+    """B-19: fulljac은 philips와 같은 모델이라 절의 그림(겹친 곡선 포함)·표·카드·바이어스 경로(drain ramp)가 같다."""
+    philips, fulljac = "velocity_saturation.philips", "velocity_saturation.philips_fulljac"
+    sections = {}
+    for model in (philips, fulljac):
+        batch = make_comparison_batch(tmp_path / model, ("vs", "vs-lin"))
+        meta = json.loads((batch / "batch.json").read_text(encoding="utf-8"))
+        for entry in meta["compare"]:
+            entry["model"] = model
+        (batch / "batch.json").write_text(json.dumps(meta), encoding="utf-8")
+        write_comparison_extraction(batch, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
+        write_verify_compare(batch, run_cards_compare(batch))
+        sections[model] = _model_html(build_batch_report(batch).read_text(encoding="utf-8"), model)
+    assert len(re.findall(r"<img ", sections[fulljac])) == MODEL_FIGURES[philips]
+    assert TURN_ON_ORDER in sections[fulljac]
+    renamed = sections[fulljac].replace(fulljac, philips).replace(re.sub(r"[^A-Za-z0-9]+", "-", fulljac), re.sub(r"[^A-Za-z0-9]+", "-", philips))
+    assert renamed == sections[philips]

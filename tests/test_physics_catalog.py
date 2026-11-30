@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -41,6 +43,9 @@ TABLE = [
     ("velocity_saturation.philips", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
     ("bandgap_narrowing.slotboom", ("continuity",), None, {1, 2}, "bandgap_narrowing.md"),
     ("statistics.fermi_dirac", ("continuity",), None, {1, 2}, "fermi_dirac.md"),
+    ("velocity_saturation.philips_fulljac", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
+    ("impact_ionization.vanoverstraeten", ("continuity",), None, {1, 2}, "impact_ionization.md"),
+    ("density_gradient.electron", ("continuity",), None, {1, 2}, "density_gradient.md"),
 ]
 
 KLA_2D = [
@@ -99,8 +104,15 @@ def test_모델별_파라미터_이름_개수():
     assert len(parameters("velocity_saturation.philips")) == 2
     assert parameters("bandgap_narrowing.slotboom") == ("bgn_V0", "bgn_N0", "bgn_C")
     assert parameters("statistics.fermi_dirac") == ("N_c", "N_v")
+    assert parameters("impact_ionization.vanoverstraeten") == (
+        "ii_an", "ii_bn", "ii_ap_lo", "ii_bp_lo", "ii_ap_hi", "ii_bp_hi", "ii_E0"
+    )
+    assert parameters("density_gradient.electron") == (
+        "dg_gamma_n", "dg_gamma_nox", "dg_m_n", "dg_m_nox", "dg_m_tunnel", "dg_barrier_n"
+    )
     assert "r5" in parameters("mobility.klaassen") and "vsat_e" in parameters("velocity_saturation.philips")
     assert parameters("poisson") == parameters("mobility.constant") == ()
+    assert parameters("velocity_saturation.philips_fulljac") == ()  # 파라미터는 philips 행을 쓴다(PARAMETER_OWNER)
     assert parameters("mobility.klaassen", "SiO2") == ()
 
 
@@ -143,6 +155,32 @@ REJECTIONS = [
         [("3", "'velocity_saturation.philips'는 2D에서만 쓴다")],
         id="R7-1D에서2D전용",
     ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "velocity_saturation.philips_fulljac"],
+        1,
+        [("3", "'velocity_saturation.philips_fulljac'는 2D에서만 쓴다")],
+        id="R7-fulljac-1D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "velocity_saturation.philips_fulljac"],
+        2,
+        [("3", "'velocity_saturation.philips_fulljac'는 'continuity.electron_element'가 필요하다")],
+        id="R4-fulljac-요소전류없음",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "velocity_saturation.philips",
+         "velocity_saturation.philips_fulljac"],
+        2,
+        [("5", "'velocity_saturation.philips_fulljac'는 'velocity_saturation.philips'와 함께 쓸 수 없다(같은 모델의 두 Jacobian)")],
+        id="배타-두Jacobian",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "velocity_saturation.philips_fulljac",
+         "velocity_saturation.philips"],
+        2,
+        [("5", "'velocity_saturation.philips_fulljac'는 'velocity_saturation.philips'와 함께 쓸 수 없다(같은 모델의 두 Jacobian)")],
+        id="배타-두Jacobian-순서바꿈",
+    ),
 ]
 
 
@@ -161,8 +199,9 @@ def test_조합_규칙_거부(names, dimension, expected):
         (["poisson", "continuity", "mobility.constant"], 1),
         (["poisson", "continuity", "srh", "mobility.klaassen"], 1),
         (KLA_2D, 2),
+        ([*KLA_2D[:-1], "velocity_saturation.philips_fulljac"], 2),
     ],
-    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D"],
+    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D", "kla7모델-fulljac-2D"],
 )
 def test_조합_통과(names, dimension):
     assert check(names, dimension) == []
@@ -225,9 +264,15 @@ def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(m
 
 
 def test_R8_R9_이름_표와_확장_모델():
-    assert models.EDGE_ONLY == frozenset({"bandgap_narrowing.slotboom", "statistics.fermi_dirac"})
-    assert models.BOLTZMANN_ONLY == frozenset({"statistics.fermi_dirac"})
-    assert models.EXTENDED == ("velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac")
+    assert models.EDGE_ONLY == frozenset(
+        {"bandgap_narrowing.slotboom", "statistics.fermi_dirac", "impact_ionization.vanoverstraeten", "density_gradient.electron"}
+    )
+    assert models.BOLTZMANN_ONLY == frozenset({"statistics.fermi_dirac", "bandgap_narrowing.slotboom"})
+    assert models.EXTENDED == (
+        "velocity_saturation.philips", "bandgap_narrowing.slotboom", "statistics.fermi_dirac", "velocity_saturation.philips_fulljac",
+        "impact_ionization.vanoverstraeten", "density_gradient.electron",
+    )
+    assert models.VS_FULLJAC not in models.EDGE_ONLY  # 요소 전류 위의 모델이라 R8 대상이 아니다
 
 
 def test_R8_실제_이름_FD는_요소_전류와_함께_거부되고_BGN_조합은_통과한다():
@@ -246,6 +291,33 @@ def test_R8_실제_이름_BGN은_요소_전류와_함께_거부되고_1D_edge_�
     assert check([*BASE_2D, bgn], 2) == [] and check([*BASE_2D[:2], "srh", "mobility.constant", bgn], 1) == []
 
 
+def test_R8_실제_이름_II는_요소_전류와_함께_거부되고_edge_전류와_BGN_FD_조합은_통과한다():
+    ii = models.IMPACT_IONIZATION
+    expected = [
+        ("4", f"'{ii}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    assert check([*BASE_2D, "continuity.electron_element", ii], 2) == expected
+    assert check([*BASE_2D, ii, "continuity.electron_element"], 2) == expected  # 위치는 뒤에 나온 모델의 번호
+    for names, dimension in (([*BASE_2D, ii], 2), ([*BASE_2D[:2], "srh", "mobility.constant", ii], 1),
+                             ([*BASE_2D, models.BANDGAP_NARROWING, ii], 1), ([*BASE_2D, models.FERMI_DIRAC, ii], 1),
+                             ([*BASE_2D, models.BANDGAP_NARROWING, models.FERMI_DIRAC, ii], 2)):
+        assert check(names, dimension) == [], names
+
+
+def test_R8_R9_실제_이름_DG는_요소_전류_FD_BGN과_함께_거부되고_II와는_통과한다():
+    dg = models.DENSITY_GRADIENT
+    assert check([*BASE_2D, "continuity.electron_element", dg], 2) == [
+        ("4", f"'{dg}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+    for partner in (models.FERMI_DIRAC, models.BANDGAP_NARROWING):
+        message = f"'{dg}'는 '{partner}'과 함께 쓸 수 없다(Λ 식이 Boltzmann·n_i 기준이다)"
+        assert check([*BASE_2D, "srh", partner, dg], 1) == [("5", message)]
+        assert check([*BASE_2D, "srh", dg, partner], 1) == [("5", message)]  # 위치는 뒤에 나온 모델의 번호
+    for names, dimension in (([*BASE_2D, dg], 1), ([*BASE_2D, "srh", dg], 2), ([*BASE_2D, models.IMPACT_IONIZATION, dg], 1),
+                             ([*BASE_2D, dg, models.IMPACT_IONIZATION], 2)):
+        assert check(names, dimension) == [], names
+
+
 def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():
     from opentcad.structure import StructureError, validate_structure
 
@@ -256,3 +328,39 @@ def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():
         validate_structure(data, "t.yaml")
     assert [(i.loc, "ln N" in i.message and "[0.5 um, 1 um]" in i.message) for i in exc.value.issues] == [("doping", True)]
 
+
+def test_parameter_models는_fulljac에_philips_행을_더하고_나머지는_그대로_둔다():
+    assert models.parameter_models(("poisson", models.VS_FULLJAC)) == ("poisson", models.VS_FULLJAC, models.VELOCITY_SATURATION)
+    assert models.parameter_models(("poisson", models.VELOCITY_SATURATION)) == ("poisson", models.VELOCITY_SATURATION)
+    assert models.parameter_models(()) == ()
+
+
+def test_R8_fulljac과_edge_전용_모델은_함께_거부되고_fulljac_자체는_통과한다(monkeypatch):
+    _fake_rows(monkeypatch)
+    fulljac = [*BASE_2D, "continuity.electron_element", models.VS_FULLJAC]
+    assert check(fulljac, 2) == []
+    issues = check([*fulljac, "fake.edge_only"], 2)
+    assert [(loc, "fake.edge_only" in message) for loc, message in issues] == [("5", True)]
+
+
+def test_R8_R9_거부_순서는_카탈로그_순서이고_해시_시드와_무관하다():
+    """집합 순회 순서에 기대면 PYTHONHASHSEED마다 문구 순서가 달라진다. 하위 프로세스 둘이 같은 순서를 내고 그 순서가 MODELS 순서다."""
+    code = (
+        "import json\n"
+        "from opentcad.physics import models\n"
+        "edge = [name for name in models.MODELS if name in models.EDGE_ONLY]\n"
+        "base = ['poisson', 'continuity', 'mobility.constant']\n"
+        "print(json.dumps([models.check([*base, 'continuity.electron_element', *edge], 2), models.check([*base, *edge], 2)]))\n"
+    )
+    outputs = []
+    for seed in ("1", "2"):
+        done = subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env={**os.environ, "PYTHONHASHSEED": seed})
+        outputs.append(json.loads(done.stdout))
+    assert outputs[0] == outputs[1]
+    r8, r9 = outputs[0][0], outputs[0][1]
+    catalog = list(models.MODELS)
+    edge = [name for name in catalog if name in models.EDGE_ONLY]
+    assert [m.split("'")[1] for _, m in r8 if "continuity.electron_element" in m] == edge  # R8: 요소 전류와 함께 쓸 수 없는 모델이 카탈로그 순서로
+    partners = [name for name in catalog if name in models.BOLTZMANN_ONLY]
+    assert [m.split("'")[3] for _, m in r9] == partners  # R9: density_gradient와 함께 쓸 수 없는 상대가 카탈로그 순서로

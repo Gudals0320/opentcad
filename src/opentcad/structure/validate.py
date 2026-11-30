@@ -26,7 +26,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from opentcad.physics.models import BANDGAP_NARROWING, check
+from opentcad.physics.models import BANDGAP_NARROWING, check, parameter_models
 from opentcad.physics.params import MATERIAL_CLASS, MATERIALS, parse_overrides
 from opentcad.structure.geometry import (
     LENGTH_REL_TOL,
@@ -770,10 +770,11 @@ def _model_issues(raw: dict, dimension: object) -> list[Issue]:
         if BANDGAP_NARROWING in models:
             issues.extend(_undoped(raw, dimension))
     if isinstance(physics.get("params"), dict):
+        owners = parameter_models(models)  # assemble·카드와 같은 소유자 별칭(fulljac은 philips 파라미터를 쓴다)
         for material, table in parse_overrides(physics["params"])[0].items():
             for name in table:
                 model = MATERIALS[material][name].model
-                if model is not None and model not in models:
+                if model is not None and model not in owners:
                     issues.append(Issue(f"physics.params.{material}.{name}", f"모델 '{model}'이 꺼져 있어 쓰이지 않는다"))
     return issues
 

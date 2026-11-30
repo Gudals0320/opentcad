@@ -31,7 +31,7 @@ REGION_KEYS = (
     "coords", "edges", "elements", "NodeVolume", "EdgeCouple", "EdgeLength",
     "NetDoping", "Donors", "Acceptors",
 )
-NODE_FIELDS = ("Potential", "Electrons", "Holes", "USRH")
+NODE_FIELDS = ("Potential", "Electrons", "Holes", "USRH", "Le")  # Le: density gradient를 켠 영역에만 있다(B-10)
 EDGE_FIELDS = ("ElectronCurrent", "HoleCurrent", "ElectricField")
 
 SOLVER_LOG_COLUMNS = (

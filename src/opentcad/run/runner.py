@@ -1,6 +1,6 @@
 """DEVSIM 실행 루프: 열평형, 스윕마다 열평형에서 시작하는 바이어스 램프, 점별 기록.
 
-순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 모델 평가 스레드 수 설정과 MKL 스레드 1 고정(``configure_threads``, E-2) -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` ->
+순서: DEVSIM 초기화와 extended 정밀도 켜기 -> 모델 평가 스레드 수 설정과 MKL 스레드 1 고정(``configure_threads``, E-2) -> 소자 조립(메쉬, 도핑, 재료 파라미터) -> 열평형(``assemble.potential_only`` -> (켠 모델의 연속 단계, B-10) ->
 ``assemble.drift_diffusion``, 켠 모델은 구조 파일의 ``physics.models``) -> 열평형 해 보관
 -> 구조 파일의 solve 항목마다 (모든 전극 0 V로 열평형 해를 되돌려 0 V에서 한 번 풀어 점 0으로 저장 ->
 고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
@@ -24,6 +24,7 @@ from pathlib import Path
 
 from opentcad.engine import (
     EXTENDED_PARAMETERS,
+    MAX_MODEL_THREADS,
     configure_threads,
     default_threads,
     engine_info,
@@ -59,12 +60,15 @@ def run_structure(
     prepare: bool = True,
     threads: int | None = None,
     jobs: int = 1,
+    thread_value=None,
 ) -> Path:
     """구조를 풀어 ``out_dir``에 공통 형식 결과를 쓰고 그 경로를 돌려준다.
 
     ``prepare``가 참이면 ``prepare_out_dir``로 폴더를 준비한다(거짓이면 호출자가 이미 준비했다).
     ``threads``는 DEVSIM 모델 평가 스레드 수(None이면 ``default_threads(jobs)``), ``jobs``는 이 실행이 속한 동시 실행 수로
     run.json ``parallel``에 남긴다(E-1·E-3). 스레드 수는 결과 바이트를 바꾸지 않는다(E-4).
+    ``thread_value``(``.value``를 가진 공유 값, 배치 부모가 고친다)가 있으면 solve마다 직전에 읽어 스레드 수를 바꾸고
+    바꾼 기록을 run.json ``parallel.thread_changes``에 남긴다(B-20). ``threads``는 그 시작 값이고 공유 값이 없으면 키도 없다.
     ``mesh``가 ``bisect``이면 2D 축 노드를 이분한 반분 메쉬로 푼다(D-22), ``role``은 run.json role이다.
     스윕이 실패해도 예외 없이 run.json status failed로 돌아온다. 예외가 나면 run.json에 failed와 까닭을
     남기고 다시 던진다.
@@ -80,7 +84,11 @@ def run_structure(
             ds.reset_devsim()
             set_precision(ds, True)
             parallel = {**configure_threads(ds, threads), "jobs": jobs}
-            _Run(ds, structure, out_dir, source_text, mesh=mesh, role=role, parallel=parallel).execute()
+            if thread_value is not None:
+                parallel["thread_changes"] = []
+            _Run(
+                ds, structure, out_dir, source_text, mesh=mesh, role=role, parallel=parallel, thread_value=thread_value
+            ).execute()
         finally:
             set_precision(ds, False)
             ds.set_parameter(name="threads_available", value=1)
@@ -138,9 +146,14 @@ class _Run:
         mesh: str,
         role: str,
         parallel: dict,
+        thread_value=None,
     ) -> None:
         self.ds = ds
         self.parallel = parallel
+        self.thread_value = thread_value
+        self.start_threads = self.threads = parallel.get("threads")  # 시작 값. ``threads``는 지금 DEVSIM에 적용한 값이다
+        self.solves = 0
+        self._unrecorded_change: list | None = None
         self.structure = structure
         self.out_dir = out_dir
         self.source_text = source_text
@@ -280,7 +293,12 @@ class _Run:
     # 열평형 ---------------------------------------------------------------
 
     def _equilibrate(self) -> dict | None:
-        """전위만 -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None."""
+        """전위만 -> (켠 모델의 연속 단계) -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None.
+
+        연속 단계(B-10, ``assemble.continuation``)가 있으면 전위 전용 solve 뒤 그 모델을 조립하고 단계마다 파라미터를 넣어 풀며
+        solver_log에 `equilibrium` 행(contact = 단계 이름, bias = 인자)으로 남긴다. 한 단계라도 수렴하지 않으면 열평형 실패다.
+        목록이 비면 이전과 같은 호출만 한다.
+        """
         s = self.solver
         assemble.potential_only(self.ds, self.spec)
         outcome = self._guarded(
@@ -294,6 +312,17 @@ class _Run:
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
         if not outcome.converged:
             return None
+        steps = assemble.continuation(self.spec)
+        if steps:
+            assemble.quantum_potential_only(self.ds, self.spec)
+            for step in steps:
+                for region, values in step["parameters"].items():
+                    for name, value in values.items():
+                        self.ds.set_parameter(device=self.spec.device, region=region, name=name, value=value)
+                outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
+                self._record(EQUILIBRIUM, None, step["label"], step["factor"], None, outcome)
+                if not outcome.converged:
+                    return None
         assemble.drift_diffusion(self.ds, self.spec)
         outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
         self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
@@ -303,7 +332,7 @@ class _Run:
         """소자를 새로 만들고 열평형을 다시 푼다(``self.state``가 None이면 실패)."""
         self.ds.reset_devsim()
         set_precision(self.ds, True)
-        configure_threads(self.ds, self.parallel["threads"])
+        configure_threads(self.ds, self.threads)
         self.info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh)
         self.state = self._equilibrate()
 
@@ -401,12 +430,37 @@ class _Run:
     def _guarded(self, solve: Callable[[], SolveOutcome]) -> SolveOutcome:
         """solve 하나를 NaN 해로부터 지킨다(B-11): 해를 보관하고 풀어, 수렴이라 했는데 해가 유한하지 않으면
         보관한 해로 되돌리고 미수렴으로 바꾼다(반복 수·오차는 DEVSIM 값 그대로). 보관·검사는 읽기뿐이다."""
+        self._sync_threads()
         before = extract.solution_values(self.ds, self.info)
         outcome = solve()
         if outcome.converged and not extract.solution_finite(self.ds, self.info):
             extract.restore_solution(self.ds, self.info, before)
             return replace(outcome, converged=False)
         return outcome
+
+    def _sync_threads(self) -> None:
+        """solve 직전에 부모가 고친 공유 스레드 수를 읽어 달라졌으면 ``threads_available``만 바꾼다(B-20 (b)·(c)).
+
+        MKL 스레드는 1 그대로다. 공유 값을 읽지 못하거나 1–``MAX_MODEL_THREADS`` 밖이면 시작 값을 쓴다(이미 바꿨다면 시작 값으로 돌아간다).
+        바꾼 기록의 점 번호는 이 solve의 시도를 적는 ``_record``가 채운다.
+        """
+        self.solves += 1
+        if self.thread_value is None:
+            return
+        value = self.start_threads
+        try:
+            shared = int(self.thread_value.value)
+        except (OSError, ValueError):
+            pass
+        else:
+            if 1 <= shared <= MAX_MODEL_THREADS:
+                value = shared
+        if value == self.threads:
+            return
+        self.ds.set_parameter(name="threads_available", value=value)
+        self.threads = value
+        self._unrecorded_change = [self.solves, None, value]
+        self.parallel["thread_changes"].append(self._unrecorded_change)
 
     def _solve(self, maximum_iterations: int) -> SolveOutcome:
         return self._guarded(
@@ -424,6 +478,9 @@ class _Run:
         self, sweep: str, point: int | None, contact: str | None, bias: float, step: float | None, outcome: SolveOutcome
     ) -> None:
         """시도 하나를 solver_log에 쓴다: 총계 행 하나와 (영역, 방정식)마다 마지막 반복의 오차 행."""
+        if self._unrecorded_change is not None:
+            self._unrecorded_change[1] = point
+            self._unrecorded_change = None
         attempt = self._attempts[sweep] = self._attempts.get(sweep, 0) + 1
         base = {"sweep": sweep, "attempt": attempt, "point": point, "contact": contact, "bias": bias, "step": step}
         self.writer.log_attempt(**base, converged=outcome.converged, iterations=outcome.iterations)

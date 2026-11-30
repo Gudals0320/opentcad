@@ -1,0 +1,34 @@
+# 모델 비교 예제의 켬 쪽 1D pn 다이오드(기준 넷 + 전자 density gradient), diode-off.yaml의 짝.
+# head 결정 Q-dg: S4-5는 순방향 0.3–0.6 V만 판정한다. 전체 순·역방향은 진단이고 역방향에는 알려진 수렴 한계가 있다.
+
+name: diode-dg
+dimension: 1
+temperature: 300 K
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 10 nm}
+    - {at: 0.5 um, spacing: 1 nm}
+    - {at: 1 um,   spacing: 10 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 um, 1 um]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 0.5 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e17, x: [0.5 um, 1 um]}
+
+contacts:
+  - {name: anode,   type: ohmic, x: 0 um}
+  - {name: cathode, type: ohmic, x: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant, density_gradient.electron]
+  params:
+    Si: {taun: 1e-7 s, taup: 1e-7 s}
+
+solve:
+  - name: forward
+    sweep: {contact: anode, from: 0 V, to: 0.8 V, step: 0.05 V}
+  - name: reverse
+    sweep: {contact: anode, from: 0 V, to: -2 V, step: 0.1 V}

@@ -18,6 +18,8 @@ from opentcad.run.sweep import SolveOutcome
 
 # 열평형 해(전위·전자·정공). 되돌릴 때 이 노드 해를 다시 넣는다. 절연체 영역은 전위만 있다.
 SOLUTIONS = ("Potential", "Electrons", "Holes")
+# 켠 모델이 더하는 해: density gradient의 Λ_n(B-10). 그 해가 있는 영역에서만 보관·복원·유한 검사에 든다.
+MODEL_SOLUTIONS = ("Le",)
 _STATIC = ("NetDoping", "Donors", "Acceptors")
 
 
@@ -103,9 +105,9 @@ def currents(ds: types.ModuleType, info: DeviceInfo) -> dict[str, tuple[float, f
 
 
 def _solution_names(ds: types.ModuleType, info: DeviceInfo, region: str) -> list[str]:
-    """영역에 지금 있는 해 이름. 절연체는 Potential만, 전위만 푸는 단계의 반도체도 Potential만 있다."""
+    """영역에 지금 있는 해 이름. 절연체는 Potential만, 전위만 푸는 단계의 반도체도 Potential만(DG를 켜면 Le도) 있다."""
     models = set(ds.get_node_model_list(device=info.device, region=region))
-    return [name for name in SOLUTIONS if name in models]
+    return [name for name in (*SOLUTIONS, *MODEL_SOLUTIONS) if name in models]
 
 
 def solution_values(ds: types.ModuleType, info: DeviceInfo) -> dict[str, dict[str, np.ndarray]]:

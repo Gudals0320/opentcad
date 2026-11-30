@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from types import ModuleType
 
+from opentcad.physics import current_direction
 from opentcad.physics.model_create import create_element_model_2d, create_element_model_derivative_2d
 
 ELECTRON = "mu_vsat_e"
@@ -27,6 +28,18 @@ def create_philips_vsat(
     )
     create_element_model_2d(ds, device, region, mu_sat, mu)
     create_element_model_derivative_2d(ds, device, region, mu_sat, mu, "Potential", "Electrons", "Holes")
+
+
+def create_philips_vsat_fulljac(
+    ds: ModuleType, device: str, region: str, mu_sat: str, mu_bulk: str, low_curr: str, vsat: str
+) -> None:
+    """`create_philips_vsat`와 같은 식 1에 빠진 `Eparallel_<low_curr>`의 Electrons·Holes 도함수 6개(식 4)를 먼저 채운다.
+
+    `low_curr`는 전류 방향 전계의 기준 edge 전류 모델 이름(예: "ElectronCurrent")이고, 평행 전계 모델은 `Eparallel_<low_curr>`다.
+    채운 도함수가 `mu_sat`의 Electrons·Holes 도함수에 들어간다(식 5). 잔차 식과 해는 `create_philips_vsat`와 같다.
+    """
+    current_direction.create_eparallel_carrier_derivatives(ds, device, region, low_curr)  # 식 4
+    create_philips_vsat(ds, device, region, mu_sat, mu_bulk, "Eparallel_{0}".format(low_curr), vsat)  # 식 5
 
 
 def estimate_ion_change(length: float, v_gt: float, mu: float, v_sat: float) -> float:

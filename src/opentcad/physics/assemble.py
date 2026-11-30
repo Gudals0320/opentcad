@@ -7,6 +7,7 @@ DriftDiffusionInitialSolution(157-200), gmsh_mos2d.py(38-78), gmsh_mos2d_kla.py(
 
 단계는 둘이다. ``potential_only``는 전위만 푸는 방정식·접촉 전위 조건·계면 전위 연속을 만들어 열평형 전위를
 풀 수 있게 하고, ``drift_diffusion``은 그 위에 전자·정공 연속 방정식(과 켜 둔 이동도·요소 모델)을 더한다.
+density gradient를 켜면 그 사이에 ``quantum_potential_only``(Λ_n 방정식)와 ``continuation``의 열평형 연속 단계가 들어간다(B-10).
 모든 함수는 첫 인자로 ``ds``(``opentcad.engine.load_devsim()`` 결과)를 받고, 이 모듈은 devsim을 import하지 않는다.
 
 출처: DEVSIM 2.12.0(GitHub v2.12.0rc2) examples/diode/diode_common.py InitialSolution·DriftDiffusionInitialSolution(157-200),
@@ -28,9 +29,11 @@ from opentcad.physics import (
     contacts,
     continuity,
     current_direction,
+    density_gradient,
     effective_potential,
     element_continuity,
     fermi_dirac,
+    impact_ionization,
     interfaces,
     klaassen,
     mobility_constant,
@@ -139,7 +142,7 @@ def names(spec: DeviceSpec) -> ModelNames:
     electron_edge = klaassen.ELECTRON if klaassen_on else mobility_constant.ELECTRON
     hole_edge = klaassen.HOLE if klaassen_on else mobility_constant.HOLE
     vsat_input = philips_surface.ELECTRON if "mobility.philips_surface" in spec.models else electron_edge
-    if "velocity_saturation.philips" in spec.models:
+    if models.VELOCITY_SATURATION in spec.models or models.VS_FULLJAC in spec.models:
         electron_element = velocity_saturation.ELECTRON
     else:
         electron_element = vsat_input
@@ -149,7 +152,7 @@ def names(spec: DeviceSpec) -> ModelNames:
 def resolved_parameters(spec: DeviceSpec) -> dict[str, dict[str, ResolvedParam]]:
     """명세의 영역 재료마다 켜진 모델의 파라미터 값과 출처(덮어쓰기 적용)."""
     return {
-        material: resolve_material(material, spec.overrides.get(material), models=spec.models)
+        material: resolve_material(material, spec.overrides.get(material), models=models.parameter_models(spec.models))
         for material in dict.fromkeys(region.material for region in spec.regions)
     }
 
@@ -197,6 +200,47 @@ def potential_only(ds: ModuleType, spec: DeviceSpec) -> None:
         interfaces.create_potential_continuity(ds, device, interface.name)
 
 
+def continuation(spec: DeviceSpec) -> list[dict]:
+    """켠 모델이 요구하는 열평형 연속 단계(B-10). density gradient가 없으면 빈 목록이다.
+
+    단계마다 ``{"label", "factor", "parameters": {반도체 영역: {파라미터: 값}}}``이고, 호출한 쪽이 ``quantum_potential_only`` 뒤에
+    단계 순서대로 값을 넣고 푼다. 값은 인자 × (덮어쓴) Γ 파라미터다(density_gradient.md 식 5).
+    """
+    if models.DENSITY_GRADIENT not in spec.models:
+        return []
+    resolved = resolved_parameters(spec)
+    gammas = {
+        r.name: {name: resolved[r.material][name].value for name in density_gradient.GAMMA}
+        for r in spec.regions
+        if MATERIAL_CLASS.get(r.material) == SEMICONDUCTOR
+    }
+    return [
+        {
+            "label": density_gradient.CONTINUATION_LABEL,
+            "factor": factor,
+            "parameters": {region: {name: factor * value for name, value in values.items()} for region, values in gammas.items()},
+        }
+        for factor in density_gradient.CONTINUATION
+    ]
+
+
+def quantum_potential_only(ds: ModuleType, spec: DeviceSpec) -> None:
+    """density gradient의 전위 전용 모델(반도체 영역의 Λ_n 방정식, 오믹 접촉 Λ_n = 0)을 더한다(B-9, density_gradient.md 식 1–6).
+
+    ``potential_only``로 푼 고전 전위 뒤에 부르고, 그다음 ``continuation`` 단계를 푼다.
+    """
+    check(spec)
+    device = spec.device
+    classes = _region_classes(spec)
+    oxide_interfaces = [i.name for i in spec.interfaces if i.type == "semiconductor_insulator"]
+    for region in spec.regions:
+        if classes[region.name] == SEMICONDUCTOR:
+            density_gradient.create_density_gradient(ds, device, region.name, oxide_interfaces)
+    for contact in spec.contacts:
+        if contact.type == "ohmic":
+            density_gradient.create_contact(ds, device, contact.name)
+
+
 def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
     """전자·정공 연속 방정식을 더하는 단계. ``potential_only`` 뒤에 부르고 그 사이에 전위를 풀어 둔다."""
     check(spec)
@@ -241,6 +285,17 @@ def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
         for contact in ohmic:
             effective_potential.create_contact_models(ds, device, contact.name, shifts)
 
+    if models.DENSITY_GRADIENT in on:  # Λ_n 방정식을 전자 농도 꼴로 바꾸고 전자 전류·SRH를 δ_n = −Λ_n으로 다시 정의한다(density_gradient.md 식 3, 6, 8). 접촉은 고전 그대로
+        for region in semiconductors:
+            shifts = density_gradient.create_drift_diffusion(ds, device, region)
+            effective_potential.create_currents(ds, device, region, shifts, mobility)
+            if "srh" in on:
+                effective_potential.create_srh(ds, device, region, shifts)
+
+    if models.IMPACT_IONIZATION in on:  # 생성항: 위에서 만든(또는 유효 전위로 다시 정의한) edge 전류를 이름으로 읽고 연속 방정식을 다시 정의한다(impact_ionization.md 식 4)
+        for region in semiconductors:
+            impact_ionization.create_impact_ionization(ds, device, region)
+
     if "continuity.electron_element" in on:
         current = element_continuity.CURRENT
         for region in semiconductors:
@@ -251,6 +306,10 @@ def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
             if "velocity_saturation.philips" in on:
                 velocity_saturation.create_philips_vsat(
                     ds, device, region, velocity_saturation.ELECTRON, mobility.vsat_input, "Eparallel_ElectronCurrent", "vsat_e"
+                )
+            if models.VS_FULLJAC in on:  # 같은 식에 빠진 Eparallel 도함수 6개를 채운다(velocity_saturation.md 7절)
+                velocity_saturation.create_philips_vsat_fulljac(
+                    ds, device, region, velocity_saturation.ELECTRON, mobility.vsat_input, "ElectronCurrent", "vsat_e"
                 )
             element_continuity.create_electron_current(ds, device, region, current, mobility.electron_element_mobility)
             element_continuity.create_electron_equation(ds, device, region, current)

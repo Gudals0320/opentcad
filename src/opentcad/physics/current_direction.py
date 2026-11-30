@@ -82,3 +82,14 @@ def create_from_current_flow(ds: ModuleType, device: str, region: str, low_curr:
                 j, i, low_curr
             )
             create_element_model_2d(ds, device, region, "Enormal_{0}:{1}{2}".format(low_curr, j, i), ex)
+
+
+def create_eparallel_carrier_derivatives(ds: ModuleType, device: str, region: str, low_curr: str) -> None:
+    """`Eparallel_<low_curr>`(식 3)의 Electrons·Holes 도함수 `:Electrons@en<k>`·`:Holes@en<k>` 6개(k = 0, 1, 2)를 만든다.
+
+    원본(mos_physics.py:121-123)은 Potential 도함수만 만들어 속도 포화 이동도의 Electrons·Holes 도함수가 0이 된다.
+    이 함수가 빠진 6개를 식 3의 `diff`로 채운다(velocity_saturation.md 식 4). `create_from_current_flow`가 먼저 불려
+    `<low_curr>_norm_x`·`_y`와 그 도함수(식 2)가 있어야 하고, 속도 포화 모델보다 먼저 불려야 `diff`가 이 모델을 본다.
+    """
+    Eparallel_J = "{0}_norm_x * ElectricField_x + {0}_norm_y * ElectricField_y".format(low_curr)
+    create_element_model_derivative_2d(ds, device, region, "Eparallel_{0}".format(low_curr), Eparallel_J, "Electrons", "Holes")

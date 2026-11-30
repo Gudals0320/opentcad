@@ -268,6 +268,8 @@ FD = "statistics.fermi_dirac"
 II = "impact_ionization.vanoverstraeten"
 DG = "density_gradient.electron"
 VS = "velocity_saturation.philips"
+VSFJ = models.VS_FULLJAC
+VS_MODELS = (VS, VSFJ)  # 같은 조건·같은 필수 쌍(B-19)
 
 
 def _put_yaml(path, data):
@@ -283,7 +285,7 @@ def _model_input(example):
 def _pair(batch, tmp_path, example, model, tag, *, invariant=False):
     off = copy.deepcopy(_model_input(example))
     on = copy.deepcopy(off)
-    if model == VS:
+    if model in VS_MODELS:
         on["physics"]["models"].append(models.ELEMENT_CURRENT)
     on["physics"]["models"].append(model)
     for key, raw in (("off", off), ("on", on)):
@@ -442,13 +444,13 @@ def ii_dg_catalog(monkeypatch):
 
 def _mosfet_pairs(tmp_path, model, *, end=None, flags=(None, None), bias=None, contact=None, step=None, with_diode=False):
     batch = _compare_batch()
-    example = {VS: "mos-L0p50-vsoff", II: "mos-L0p50-off", DG: "mos-L2p00-off"}[model]
+    example = {VS: "mos-L0p50-vsoff", VSFJ: "mos-L0p50-vsoff", II: "mos-L0p50-off", DG: "mos-L2p00-off"}[model]
     off, on = _pair(batch, tmp_path, example, model, "m")
     for side, data, flag in zip(("off", "on"), (off, on), flags):
         for solve in data["solve"]:
-            if model == VS:
+            if model in VS_MODELS:
                 solve["extract_vth_ss"] = False
-            if flag is not None and (model != VS or solve["name"] == "sat"):
+            if flag is not None and (model not in VS_MODELS or solve["name"] == "sat"):
                 solve["extract_vth_ss"] = flag
             if end is not None:
                 solve["sweep"]["segments"][-1]["to"] = end
@@ -459,9 +461,9 @@ def _mosfet_pairs(tmp_path, model, *, end=None, flags=(None, None), bias=None, c
             if contact is not None:
                 solve["sweep"]["contact"] = contact
         _put_yaml(tmp_path / f"m-{side}.yaml", data)
-    if model == VS:
-        batch["compare"][0] = {"model": VS, "off": "m-off.sat", "on": "m-on.sat"}
-        batch["compare"].append({"model": VS, "off": "m-off.lin", "on": "m-on.lin", "invariant": True})
+    if model in VS_MODELS:
+        batch["compare"][0] = {"model": model, "off": "m-off.sat", "on": "m-on.sat"}
+        batch["compare"].append({"model": model, "off": "m-off.lin", "on": "m-on.lin", "invariant": True})
     elif with_diode:
         _pair(batch, tmp_path, "diode-off", model, "d", invariant=True)
     return batch
@@ -476,6 +478,8 @@ def _mosfet_pairs(tmp_path, model, *, end=None, flags=(None, None), bias=None, c
     (II, None, (False, True), "extract_vth_ss: false"),
     (VS, None, (True, False), "extract_vth_ss: false"),
     (VS, None, (False, True), "extract_vth_ss: false"),
+    (VSFJ, None, (True, False), "extract_vth_ss: false"),
+    (VSFJ, None, (False, True), "extract_vth_ss: false"),
 ])
 def test_compare_rejects_bad_main_endpoint_or_extraction(tmp_path, ii_dg_catalog, model, end, flags, word):
     batch = _mosfet_pairs(tmp_path, model, end=end, flags=flags)
@@ -499,6 +503,8 @@ def test_compare_rejects_vs_lin_with_default_extraction(tmp_path, side):
     (II, {"contact": "body"}, "gate 스윕"),
     (VS, {"end": "1.4 V"}, "격자에 1.5 V"),
     (VS, {"end": "1.6 V", "step": "0.2 V"}, "격자에 1.5 V"),
+    (VSFJ, {"end": "1.4 V"}, "격자에 1.5 V"),
+    (VSFJ, {"bias": "0.05 V"}, "고정 V_d = 1.5 V"),
 ])
 def test_compare_rejects_wrong_mosfet_sweep(tmp_path, ii_dg_catalog, model, change, word):
     flags = (None, None) if model == DG else (False, False)
@@ -538,7 +544,7 @@ def test_compare_rejects_wrong_invariant_diode(tmp_path, ii_dg_catalog, edit, wo
     _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare.0", word)
 
 
-@pytest.mark.parametrize("model", [VS, II, DG])
+@pytest.mark.parametrize("model", [VS, VSFJ, II, DG])
 def test_compare_accepts_both_rows(tmp_path, ii_dg_catalog, model):
     flags = (None, None) if model == DG else (False, False)
     batch = _mosfet_pairs(tmp_path, model, flags=flags, with_diode=True)
@@ -546,7 +552,7 @@ def test_compare_accepts_both_rows(tmp_path, ii_dg_catalog, model):
     assert [(e.model, e.invariant) for e in load_batch(path).compare] == [(model, False), (model, True)]
 
 
-@pytest.mark.parametrize("model", [VS, II, DG])
+@pytest.mark.parametrize("model", [VS, VSFJ, II, DG])
 @pytest.mark.parametrize("missing", [False, True])
 def test_compare_requires_both_rows(tmp_path, ii_dg_catalog, model, missing):
     flags = (None, None) if model == DG else (False, False)
@@ -554,3 +560,37 @@ def test_compare_requires_both_rows(tmp_path, ii_dg_catalog, model, missing):
     del batch["compare"][int(missing)]
     word = f"{model}의 필수 비교 쌍이 빠졌다: {str(missing).lower()}"
     _assert_issue(_reject(_put_yaml(tmp_path / "batch.yaml", batch)), "compare", word)
+
+
+def _fulljac_list(tmp_path, on_text=None):
+    """실제 예제 vsoff ↔ vs(fulljac)의 sat·lin 비교 목록. `on_text`가 있으면 켬 쪽 파일 내용으로 쓴다."""
+    for example in ("mos-L0p50-vsoff", "mos-L0p50-vs"):
+        shutil.copy(MODEL_INPUTS / f"{example}.yaml", tmp_path / f"{example}.yaml")
+    if on_text is not None:
+        (tmp_path / "mos-L0p50-vs.yaml").write_text(on_text, encoding="utf-8")
+    return {
+        "batch_version": 1,
+        "name": "vs-fulljac",
+        "children": ["mos-L0p50-vsoff.yaml", "mos-L0p50-vs.yaml"],
+        "compare": [
+            {"model": VSFJ, "off": "mos-L0p50-vsoff.sat", "on": "mos-L0p50-vs.sat"},
+            {"model": VSFJ, "off": "mos-L0p50-vsoff.lin", "on": "mos-L0p50-vs.lin", "invariant": True},
+        ],
+    }
+
+
+def test_compare_fulljac_예제_쌍을_받아들인다(tmp_path):
+    path = _put_yaml(tmp_path / "batch.yaml", _fulljac_list(tmp_path))
+    assert [(e.model, e.invariant) for e in load_batch(path).compare] == [(VSFJ, False), (VSFJ, True)]
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    (VSFJ, VS),  # 켬 쪽이 philips이면 모델 집합이 항목의 모델과 다르다
+    (f"{VSFJ}]", f"{VS}, {VSFJ}]"),  # 둘을 함께 켜면 켜기 규칙(R) 거부가 먼저 온다
+])
+def test_compare_fulljac_켬_쪽이_다른_모델이면_거부된다(tmp_path, old, new):
+    text = (MODEL_INPUTS / "mos-L0p50-vs.yaml").read_text(encoding="utf-8")
+    assert old in text
+    issues = _reject(_put_yaml(tmp_path / "batch.yaml", _fulljac_list(tmp_path, text.replace(old, new))))
+    assert issues, "거부해야 한다"
+    assert any(loc.startswith(("compare.", "children.", "physics.models")) for loc, _ in issues), issues
