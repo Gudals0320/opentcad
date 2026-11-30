@@ -156,3 +156,15 @@ def test_check_gmsh_rejects_wrong_box_volume():
     check_contact_measure("drain", 0.4e-4 * 0.2e-4, 0.4e-4 * 0.2e-4)
     with pytest.raises(RuntimeError, match="전극 'drain'의 ContactSurfaceArea 합"):
         check_contact_measure("drain", 2 * 0.4e-4 * 0.2e-4, 0.4e-4 * 0.2e-4)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_check_gmsh_rejects_non_finite(bad):
+    """NaN·inf는 'min < 0'을 통과하므로 유한성을 먼저 본다: EdgeCouple·NodeVolume·전극 측도 모두 RuntimeError(위치·값)."""
+    volume = np.full(6, 1e-18 / 6)
+    with pytest.raises(RuntimeError, match="영역 'si'.*EdgeCouple.*유한.*gmsh_mesh\\.md 식 3"):
+        check_region_geometry("si", volume, np.array([1e-12, bad, 2e-12]), 1e-18)
+    with pytest.raises(RuntimeError, match="영역 'si'"):
+        check_region_geometry("si", np.array([bad, *volume[1:]]), np.zeros(4), 1e-18)
+    with pytest.raises(RuntimeError, match="전극 'drain'"):
+        check_contact_measure("drain", bad, 0.4e-4 * 0.2e-4)

@@ -240,11 +240,17 @@ def _build_gmsh(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, me
 
 def check_region_geometry(region: str, node_volume: np.ndarray, edge_couple: np.ndarray, box_volume: float) -> None:
     """영역 하나의 box 방법 항등식(gmsh_mesh.md 식 (3)): Σ NodeVolume = 상자 부피(2D 넓이) 상대 ``GEOMETRY_REL_TOL``,
-    min EdgeCouple ≥ 0. 어기면 RuntimeError(위치·값)."""
+    min EdgeCouple ≥ 0, 모든 EdgeCouple 유한(NaN은 'min < 0'을 통과한다). 어기면 RuntimeError(위치·값).
+    NodeVolume의 NaN·inf는 합의 비가 1 검사에서 걸러진다."""
     ratio = float(np.sum(node_volume)) / box_volume
     if not abs(ratio - 1.0) <= GEOMETRY_REL_TOL:
         raise RuntimeError(
             f"영역 '{region}'의 box 부피 합이 상자 부피와 다르다(비 {ratio!r}): 사면체 분할을 본다(gmsh_mesh.md 식 3)"
+        )
+    if not np.all(np.isfinite(edge_couple)):
+        bad = edge_couple[~np.isfinite(edge_couple)]
+        raise RuntimeError(
+            f"영역 '{region}'의 EdgeCouple이 유한하지 않다({len(bad)}개, 첫 값 {float(bad[0])!r}): 사면체 분할을 본다(gmsh_mesh.md 식 3)"
         )
     smallest = float(np.min(edge_couple)) if len(edge_couple) else 0.0
     if smallest < 0.0:
