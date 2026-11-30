@@ -9,25 +9,18 @@ tests/data/stage5/tiny3d.yaml의 짧은 스윕 사본(tests/test_run_3d.py와 �
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-from test_run_3d import ROOT, TINY3D, _check_exit, _short_copy
+from test_run_3d import TINY3D, _check_exit, _finish, _short_copy, _start_sim
 
 BYTE_NAMES = ("mesh.npz", "mesh.msh", "solver_log.csv", "extract.json")
 
 
-def _sim_run(yaml_path: Path, out: Path, threads: int) -> tuple[subprocess.CompletedProcess, Path]:
-    env = {**os.environ, "MKL_NUM_THREADS": "1", "PYTHONIOENCODING": "utf-8"}
-    result = subprocess.run(
-        [sys.executable, "-m", "opentcad.cli", "run", str(yaml_path), "--out", str(out), "--threads", str(threads)],
-        cwd=ROOT, env=env, capture_output=True, encoding="utf-8", check=False, stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
+def _collect(process: subprocess.Popen) -> tuple[subprocess.CompletedProcess, Path]:
+    result = _finish(process, timeout=60)
     assert " -> " in result.stdout, result.stdout + result.stderr
     return result, Path(result.stdout.split(" -> ")[1].splitlines()[0])
 
@@ -45,9 +38,12 @@ def result_files(root: Path) -> list[str]:
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory) -> list[tuple[int, subprocess.CompletedProcess, Path]]:
     path = _short_copy(TINY3D, tmp_path_factory.mktemp("invariance-input"))
+    started = [
+        (threads, _start_sim(path, tmp_path_factory.mktemp(f"run-t{threads}"), threads)) for threads in (1, 4, 1)
+    ]
     out = []
-    for threads in (1, 4, 1):
-        result, folder = _sim_run(path, tmp_path_factory.mktemp(f"run-t{threads}"), threads)
+    for threads, process in started:
+        result, folder = _collect(process)
         out.append((threads, result, folder))
     return out
 

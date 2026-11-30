@@ -43,21 +43,34 @@ def _short_copy(source: Path, directory: Path) -> Path:
     return path
 
 
-def _sim_run(yaml_path: Path, out: Path) -> subprocess.CompletedProcess:
+def _start_sim(yaml_path: Path, out: Path, threads: int = 1) -> subprocess.Popen:
+    """하위 프로세스를 시작만 한다. 여러 실행을 동시에 띄운 뒤 ``_finish``로 차례로 거둔다."""
     env = {**os.environ, "MKL_NUM_THREADS": "1", "PYTHONIOENCODING": "utf-8"}
-    return subprocess.run(
-        [sys.executable, "-m", "opentcad.cli", "run", str(yaml_path), "--out", str(out), "--threads", "1"],
-        cwd=ROOT, env=env, capture_output=True, encoding="utf-8", check=False, stdin=subprocess.DEVNULL,
+    return subprocess.Popen(
+        [sys.executable, "-m", "opentcad.cli", "run", str(yaml_path), "--out", str(out), "--threads", str(threads)],
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+        stdin=subprocess.DEVNULL,
     )
+
+
+def _finish(process: subprocess.Popen, timeout: float | None = None) -> subprocess.CompletedProcess:
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory) -> dict[str, tuple[subprocess.CompletedProcess, Path]]:
     inputs = tmp_path_factory.mktemp("stage5-inputs")
+    paths = {key: _short_copy(source, inputs) for key, source in (("3d", TINY3D), ("2d", TINY2D))}
+    processes = {key: _start_sim(path, tmp_path_factory.mktemp(f"run-{key}")) for key, path in paths.items()}
     out = {}
-    for key, source in (("3d", TINY3D), ("2d", TINY2D)):
-        path = _short_copy(source, inputs)
-        result = _sim_run(path, tmp_path_factory.mktemp(f"run-{key}"))
+    for key, path in paths.items():
+        result = _finish(processes[key])
         name = yaml.safe_load(path.read_text(encoding="utf-8"))["name"]
         folder = Path(result.stdout.split(" -> ")[1].splitlines()[0]) if " -> " in result.stdout else None
         out[key] = (result, folder)
