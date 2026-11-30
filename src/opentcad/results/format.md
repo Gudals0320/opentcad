@@ -123,7 +123,7 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 
 3D 실행도 같은 파일·키를 쓴다. 영역마다 `coords`는 (N, 3)(x, y, z, cm), `elements`는 (M, 4) 사면체의 노드 번호(영역 안 번호)다.
 사면체는 x–y 단면의 삼각형을 z 층마다 Kuhn 순서로 셋씩 나눈 것이고(`structure/gmsh_mesh.md` 식 (2)), 전극·계면 요소는 삼각형이다.
-메쉬는 결과 폴더의 `mesh.msh`로 쓰고 DEVSIM이 그 파일을 읽는다(공기 영역 없음). 필드 저장 점은 2D 규칙(점 0·격자 마지막 점·선형 게이트 스윌의 k*)이다.
+메쉬는 결과 폴더의 `mesh.msh`로 쓰고 DEVSIM이 그 파일을 읽는다(공기 영역 없음). 필드 저장 점은 2D 규칙(점 0·격자 마지막 점·선형 게이트 스윕의 k*)이다.
 `run.json` `parallel`에 `mkl_cbwr`(MKL CBWR 모드 `"AUTO,STRICT"`, MKL이 아니면 null)가 더해지고, `mkl_num_threads`는 스레드 몫(`threads`와 같은 값)이다.
 `solver_settings`에는 2D와 같은 `mesh`와 `mesher: "gmsh"`가 있다. 2D도 `mesh.mesher: gmsh`로 돌린 실행만 `mesher`와 `mesh.msh`가 있고,
 DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
