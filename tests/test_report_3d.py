@@ -312,6 +312,22 @@ def test_missing_kstar_field_empties_the_four_kstar_maps_only(run_dir, tmp_path)
     assert [k for k in MAPS if "<image" in svgs[k]] == [3, 5]
 
 
+def test_dimension_3_run_without_gate_region_empties_only_the_two_cross_maps(run_dir, tmp_path):
+    reason = "3D 채널 가로 단면에는 run.json device.gate_region이 필요하다"
+    out = _copy(run_dir, tmp_path)
+    doc = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    del doc["device"]["gate_region"]
+    (out / "run.json").write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    data = MosfetFigureData.from_run(load_run(out))  # KeyError 없이 만들어진다
+    assert data.section_z is not None and data.section_x is None
+    assert data.notes == {"map_potential_cross_kstar": reason, "map_electrons_cross_kstar": reason}
+    html = build_report(out).read_text(encoding="utf-8")
+    svgs = _svgs(html)
+    assert len(svgs) == len(MOSFET_FIGURES) + 2  # 그림 수는 그대로
+    assert [("<image" in svg) for svg in svgs] == [k in MAPS and k not in (7, 8) for k in range(len(svgs))]
+    assert html.count("그림 없음:") == 2 and html.count(reason) == 2
+
+
 def test_dimension_3_run_with_triangle_mesh_gives_reason_instead_of_exception(run_dir, tmp_path):
     out = _copy(run_dir, tmp_path)
     with np.load(out / "mesh.npz") as npz:

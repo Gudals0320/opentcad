@@ -45,6 +45,7 @@ LOG_FLOOR = 1e-30  # log10 전자 농도 아래쪽 자름(양수 보장)
 CMAP = "viridis"
 NOT_TETRAHEDRAL = "3D 메쉬가 아니다(coords (N, 3)과 elements (M, 4) 사면체가 있어야 한다)"
 NO_SECTION_FACES = "단면 층에 놓인 사면체 면이 없다"
+NO_GATE_REGION = "3D 채널 가로 단면에는 run.json device.gate_region이 필요하다"
 _TET_FACES = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
 _AXIS_NAMES = "xyz"
 
@@ -146,9 +147,13 @@ class MosfetFigureData:
         tetrahedral = is_3d and all(r.coords.shape[1] == 3 and r.elements.ndim == 2 and r.elements.shape[1] == 4
                                     for r in primary.mesh.regions.values())
         if tetrahedral:
-            section_z, section_x = z_section(primary), cross_section(primary)
+            section_z = z_section(primary)
+            section_x = cross_section(primary) if "gate_region" in primary.device else None
         # 필드 파일은 읽히지만 그림이 요구하는 양이 없는 경우: 그 그림만 비운다
         for name, fields, quantity in _MAP_QUANTITIES + (_CROSS_QUANTITIES if is_3d else ()):
+            if tetrahedral and name in _CROSS_FIGURES and section_x is None:  # gate_region이 없어 단면을 못 잡는다
+                notes.setdefault(name, NO_GATE_REGION)
+                continue
             fields = {"fields0": fields0, "fields_k": fields_k}[fields]
             if fields is None:
                 continue
