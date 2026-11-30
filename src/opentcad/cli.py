@@ -283,8 +283,8 @@ def _batch(args: argparse.Namespace) -> int:
     spec = _load_batch(args.list)
     if spec is None:
         return EXIT_INPUT
-    if args.mesh_check and not any(batch.is_mosfet(child) for child in spec.children):
-        print("sim batch: --mesh-check는 MOSFET 자식이 있는 목록에만 쓴다", file=sys.stderr)
+    if args.mesh_check and not batch.mesh_targets(spec.children):
+        print("sim batch: --mesh-check는 dimension 2 MOSFET 자식이 있는 목록에만 쓴다", file=sys.stderr)
         return EXIT_USAGE
     start = time.monotonic()
     try:
@@ -367,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         "--threads", type=_threads, default=None, help="자식마다 DEVSIM 모델 평가 스레드 수(1–64, 기본은 돌고 있는 자식끼리 코어 예산을 나눠 띄울 때·끝날 때마다 다시 정하는 동적 배분, 자식마다 1–6)"
     )
     batch_cmd.add_argument(
-        "--mesh-check", action="store_true", help="L이 가장 짧은 MOSFET 자식마다 메쉬 간격을 반으로 줄인 하위 실행을 더해 S4-3을 판정"
+        "--mesh-check", action="store_true", help="L이 가장 짧은 dimension 2 MOSFET 자식마다 메쉬 간격을 반으로 줄인 하위 실행을 더해 S4-3을 판정"
     )
     batch_cmd.set_defaults(handler=_batch)
     args = parser.parse_args(argv)

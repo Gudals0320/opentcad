@@ -63,10 +63,22 @@ from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
 
 NOT_REGISTERED = "기준 실패로 등록 안 함"
 
-# B-16: extended·스레드 1 실측(Si 12835 노드 1.20 GB, 15385 노드 1.26–1.33 GB,
-# 반분 42419 노드 2.94 GB)의 맞춤은 0.45 GB + 0.059 GB × (노드 수/1000)이다.
-MEMORY_A_GIB = 0.42
-MEMORY_B_GIB_PER_KNODE = 0.055
+# 작업 메모리 어림(B-16 고침, ``task_memory_gib``). N = 반도체 영역 노드 수(반분 작업은 반분 메쉬).
+# 1D·2D: M = MEMORY_BASE_GIB + (MEMORY_PER_KNODE_GIB + MEMORY_ELEMENT_PER_KNODE_GIB·[continuity.electron_element]) × N/1000.
+#   바탕 1.55 GiB는 docs/experiments/devsim-parallel.md "모델 켠 자식의 메모리"의 실측(spawn 자식 프로세스 트리 private 최대,
+#   1D 다이오드 약 1.54 GiB, 대부분 spawn 인터프리터 import)에서, 기울기 0.055 GiB/천 노드는 B-16(스레드 1, 12835·15385·42419
+#   노드, 0.0548 GiB/천 노드)에서 왔다. element 전류(속도 포화 fulljac)는 L 0.5 µm에서 2.79–2.82 GiB라 0.05 GiB/천 노드를 더한다
+#   (0.045면 VS 2.82 GiB 대비 여유가 0.5%뿐이라 0.05로 키웠다).
+# 3D: M = MEMORY_BASE_GIB + MEMORY_3D_REF_GIB × (N / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT. 꼴(지수 1.24, 7.4만 노드 기준)은
+#   devsim-parallel "3D와 지표 추출"의 perf-3d이고, 계수는 계획 실측(Si 79,050 노드 7.74–8.39 GB, 약 42,000 노드
+#   4.36 GiB(4.68 GB))에 맞췄다. 표의 모든 실측 행에서 어림 ≥ 실측이다(tests/test_batch_memory.py).
+MEMORY_BASE_GIB = 1.55
+MEMORY_PER_KNODE_GIB = 0.055
+MEMORY_ELEMENT_PER_KNODE_GIB = 0.05
+MEMORY_3D_REF_GIB = 6.57
+MEMORY_3D_REF_NODES = 74_000
+MEMORY_3D_EXPONENT = 1.24
+ELEMENT_MODEL = "continuity.electron_element"
 # 4a 실측: 동시 12에서 private 합계 27.0 GB·가용 4.15 GB, 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다.
 MEMORY_RESERVE_GIB = 4.0
 MESH_CHECK_JOBS_CAP = 6
@@ -96,9 +108,12 @@ def thread_distribution(costs: Sequence[int], budget: int) -> list[int]:
     return shares
 
 
-def task_memory_gib(nodes: int) -> float:
-    """반도체 영역 노드 수로 작업 하나의 메모리를 어림한다(B-16)."""
-    return MEMORY_A_GIB + MEMORY_B_GIB_PER_KNODE * (nodes / 1000)
+def task_memory_gib(nodes: int, dimension: int, models: Sequence[str]) -> float:
+    """반도체 영역 노드 수·차원·모델로 작업 하나의 메모리를 GiB로 어림한다(B-16 고침, 식과 근거는 위 상수 주석)."""
+    if dimension == 3:
+        return MEMORY_BASE_GIB + MEMORY_3D_REF_GIB * (nodes / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT
+    per_knode = MEMORY_PER_KNODE_GIB + (MEMORY_ELEMENT_PER_KNODE_GIB if ELEMENT_MODEL in models else 0.0)
+    return MEMORY_BASE_GIB + per_knode * (nodes / 1000)
 
 
 def available_memory_gib() -> float:
@@ -163,12 +178,13 @@ def _axis_region_nodes(lines: Sequence[MeshLine], span: tuple[float, float], mes
 
 
 def _semiconductor_nodes(structure: Structure, mesh: str) -> int:
-    """지원하는 1D·2D 실행의 반도체 영역 노드 수를 축별로 센다."""
+    """1D·2D·3D 실행의 반도체 영역 노드 수를 축별로 센다. 3D는 x–y 단면 노드 × z 노드 층(``n_layers`` + 1)이다."""
     if structure.dimension == 1:
         # 1D 조립은 첫째·마지막 메쉬 선을 영역의 양 끝으로 쓴다.
         return sum(1 for _ in _axis_positions(structure.mesh.x))
     region = next(r for r in structure.regions if MATERIAL_CLASS.get(r.material) == "semiconductor")
-    return _axis_region_nodes(structure.mesh.x, region.x, mesh) * _axis_region_nodes(structure.mesh.y, region.y, mesh)
+    nodes = _axis_region_nodes(structure.mesh.x, region.x, mesh) * _axis_region_nodes(structure.mesh.y, region.y, mesh)
+    return nodes * (structure.z.n_layers + 1) if structure.dimension == 3 else nodes
 
 
 @dataclass(frozen=True)
@@ -201,7 +217,9 @@ class _Task:
 def memory_jobs(tasks: Sequence[_Task], mesh_check: bool) -> dict:
     """시작 전 가용 메모리와 큰 작업부터의 합계로 메모리 한도를 정한다(B-16)."""
     available = available_memory_gib()
-    estimates = [task_memory_gib(task.nodes) for task in tasks]
+    estimates = [
+        task_memory_gib(task.nodes, task.structure.dimension, task.structure.physics.models) for task in tasks
+    ]
     used, fits = 0.0, 0
     for estimate in sorted(estimates, reverse=True):
         used += estimate
@@ -268,8 +286,15 @@ def _check_parallel(jobs: int, threads: int | None) -> None:
 
 
 def mesh_targets(children: Sequence[BatchChild]) -> list[str]:
-    """``--mesh-check`` 대상: L이 가장 짧은(상대 1e-9로 같은) MOSFET 자식들의 레이블(목록 순서). MOSFET이 없으면 빈 목록."""
-    lengths = {child.label: mosfet_geometry(child.structure).L for child in children if is_mosfet(child)}
+    """``--mesh-check`` 대상: L이 가장 짧은(상대 1e-9로 같은) dimension 2 MOSFET 자식들의 레이블(목록 순서).
+
+    3D 자식은 반분 메쉬가 메모리 한도를 넘어 대상에서 뺀다. dimension 2 MOSFET이 없으면 빈 목록.
+    """
+    lengths = {
+        child.label: mosfet_geometry(child.structure).L
+        for child in children
+        if is_mosfet(child) and child.structure.dimension == 2
+    }
     if not lengths:
         return []
     shortest = min(lengths.values())
@@ -462,7 +487,7 @@ def run_batch(
     ``jobs``가 None이면 작업 수·코어 예산·메모리 한도·mesh-check 상한 중 최솟값이다(E-1, B-16). 명시한 ``jobs``는 유지하고
     메모리 예산을 넘으면 경고만 낸다. ``threads``가 None이면 자식 스레드를 동적으로 나누고(``thread_distribution``, B-20)
     batch.json ``parallel.threads``는 ``default_threads(jobs)``다(남는 코어의 +1 몫은 자식의 배분값에만 쓴다, B-20 (d)). 작업은 어림 비용이 큰 것부터 띄운다(LPT).
-    ``mesh_check``이면 L이 가장 짧은 MOSFET 자식마다 mesh-half를 먼저 돌린다. ``source_text``는 목록 파일 원문이고
+    ``mesh_check``이면 L이 가장 짧은 dimension 2 MOSFET 자식마다 mesh-half를 먼저 돌린다. ``source_text``는 목록 파일 원문이고
     있으면 ``input.yaml``로 남긴다. 자식 실패는 다른 자식을 멈추지 않고 batch.json과 종료 코드에 남는다.
     ``compare``·``reference``·``diagnostic``(``BatchSpec``의 같은 이름 필드, 기본은 4a 호출)가 하나라도 있으면 모델 비교 배치다:
     batch.json에 세 값을 남기고(``reference``는 목록에 쓴 경로 ``path``와 풀어 쓴 절대 경로 ``path_abs``, 검토 r10 B2) 배치 추출·카드는
@@ -474,7 +499,7 @@ def run_batch(
     comparing = bool(compare or reference or diagnostic)
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
-        raise ValueError("mesh_check는 MOSFET 자식이 있어야 한다")
+        raise ValueError("mesh_check는 dimension 2 MOSFET 자식이 있어야 한다")
     batch_dir = (Path(out_dir) / name).resolve()
     tasks = [  # mesh-half가 가장 길어 먼저 띄운다(E-8)
         _Task(child.label, child.source_text, child.structure, batch_dir / child.label / MESH_HALF, "bisect", MESH_HALF,

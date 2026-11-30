@@ -233,8 +233,12 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 `exit_code`는 끝나기 전 null, `reason`은 실패 까닭(아니면 null). `mesh_half`는 mesh-check를 하지 않았거나 대상이 아니면 null이고
 아니면 `{path, status, reason}`이다(`path`는 `<label>/mesh-half`).
 
-`parallel.memory_jobs`: 작업 메모리 어림은 `0.42 + 0.055 × (반도체 영역 노드 수 / 1000)` GiB다. extended·스레드 1에서 Si 12835 노드 1.20 GB,
-15385 노드 1.26–1.33 GB, 반분 42419 노드 2.94 GB를 잰 값에 맞췄다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
+`parallel.memory_jobs`: 작업 메모리 어림은 N = 반도체 영역 노드 수(반분 작업은 반분 메쉬, 3D는 x–y 단면 노드 × z 노드 층)로
+1D·2D는 `1.55 + (0.055 + 0.05 × [continuity.electron_element를 켰는가]) × N / 1000` GiB, 3D는 `1.55 + 6.57 × (N / 74000)^1.24` GiB다.
+바탕 1.55 GiB와 element 계수는 4b 모델 비교 배치에서 잰 spawn 자식 프로세스 트리의 private 최대(1D 다이오드 약 1.54 GiB, L 0.5 µm 끔 1.90 GiB,
+속도 포화 켬 2.82 GiB, L 2 µm 끔 2.02 GiB, density gradient 켬 2.32 GiB)에서, 기울기 0.055는 extended·스레드 1의 Si 12835 노드 1.20 GB,
+15385 노드 1.26–1.33 GB, 반분 42419 노드 2.94 GB에서 왔다. 3D 꼴(지수 1.24)은 Gmsh 3D MOS 상자 측정이고, 계수는 Si 79,050 노드
+7.74–8.39 GB와 약 42,000 노드 4.68 GB 실측에 맞췄다. 이 모든 실측에서 어림이 실측 이상이다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다. 어림이 큰 작업부터 더해 가용량에서 4 GiB를 뺀 예산을 넘지 않는 개수를
 `jobs_mem`으로 기록한다(최소 1). 기본 `jobs`는 작업 수·코어 예산·`jobs_mem`·mesh-check 상한(해당할 때)의 최솟값이다.
 `--jobs`를 명시하면 그대로 실행하되 어림 합계가 예산을 넘으면 stdout에 경고 한 줄을 쓴다.

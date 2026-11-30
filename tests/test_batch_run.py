@@ -41,6 +41,7 @@ SMOKE = STAGE4 / "batch.yaml"
 TINY_BATCH = STAGE4 / "tiny-batch.yaml"
 TINY = TESTS / "data" / "stage3" / "mosfet2d_tiny.yaml"
 EXAMPLE = TESTS.parent / "examples" / "diode1d.yaml"
+MOSFET3D = TESTS.parent / "examples" / "mosfet3d" / "mosfet3d.yaml"
 LABELS = ["smoke-L0p50.idvg", "smoke-L0p50.idvg-sat", "smoke-L0p35.idvg", "smoke-L0p35.idvg-sat"]
 SHORT = ["smoke-L0p35.idvg", "smoke-L0p35.idvg-sat"]
 SRH = "[poisson, continuity, srh, mobility.constant]"
@@ -120,20 +121,31 @@ def test_tiny_batch_runs_two_children_through_process_pool(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("available", "mesh_check", "cores", "requested", "jobs_mem", "chosen", "warns"),
+    ("fits", "mesh_check", "cores", "requested", "jobs_mem", "chosen", "warns"),
     [
-        (16.0, True, 12, None, 7, 6, False),
-        (4.5, True, 12, None, 1, 1, False),
-        (16.0, True, 4, None, 7, 4, False),
-        (16.0, True, 12, 7, 7, 7, False),
-        (16.0, True, 12, 64, 7, 64, True),
-        (4.5, True, 12, 1, 1, 1, True),
-        (16.0, False, 12, None, 7, 7, False),
+        (7, True, 12, None, 7, 6, False),
+        (0, True, 12, None, 1, 1, False),
+        (7, True, 4, None, 7, 4, False),
+        (7, True, 12, 7, 7, 7, False),
+        (7, True, 12, 64, 7, 64, True),
+        (0, True, 12, 1, 1, 1, True),
+        (7, False, 12, None, 7, 7, False),
     ],
 )
-def test_batch_memory_jobs(tmp_path, monkeypatch, capsys, available, mesh_check, cores, requested, jobs_mem, chosen, warns):
+def test_batch_memory_jobs(tmp_path, monkeypatch, capsys, fits, mesh_check, cores, requested, jobs_mem, chosen, warns):
     long, short = load_batch(TINY_BATCH).children
     children = [dataclasses.replace(long if i < 8 else short, label=f"mem-{i}.idvg") for i in range(10)]
+    models = long.structure.physics.models
+    assert batch.ELEMENT_MODEL not in models and long.structure.dimension == 2  # 2D, element 없는 식을 쓴다
+
+    def estimate(n):  # 1D·2D 어림 식(element 없음)을 상수에서 다시 계산한다
+        return batch.MEMORY_BASE_GIB + batch.MEMORY_PER_KNODE_GIB * n / 1000
+
+    big, small = estimate(42_000), estimate(15_000)
+    estimates = [big] * 2 + [small] * 10 if mesh_check else [small] * 8 + [big] * 2
+    # 가용량: 큰 작업부터 fits개가 예약 4 GiB를 뺀 예산 안에 들고 다음 하나는 넘치게(반 개 여유) 만든다
+    ordered = sorted(estimates, reverse=True)
+    available = batch.MEMORY_RESERVE_GIB + sum(ordered[:fits]) + ordered[fits] / 2
     monkeypatch.setattr(batch, "available_memory_gib", lambda: available, raising=False)
 
     def nodes(structure, mesh):
@@ -153,7 +165,6 @@ def test_batch_memory_jobs(tmp_path, monkeypatch, capsys, available, mesh_check,
     result = run_batch(children, tmp_path, name="memory", jobs=requested, threads=1, mesh_check=mesh_check)
     parallel = load_batch_meta(result.dir)["parallel"]
     assert pool_jobs == [chosen] and parallel["jobs"] == chosen
-    estimates = [2.73] * 2 + [1.245] * 10 if mesh_check else [1.245] * 8 + [2.73] * 2
     assert parallel["memory_jobs"] == {
         "available_gib": available, "reserve_gib": 4.0, "task_estimates_gib": pytest.approx(estimates),
         "jobs_mem": jobs_mem, "cap": 6 if mesh_check else None, "chosen": chosen,
@@ -179,6 +190,24 @@ def test_batch_memory_nodes_match_semiconductor_mesh(path, mesh, tmp_path):
         lo, hi = (snap(value, nodes, 1e-12) for value in getattr(silicon, axis))
         count *= sum(lo <= node <= hi for node in nodes)
     assert batch._semiconductor_nodes(structure, mesh) == count
+
+
+def test_mesh_check_targets_only_two_dimensional_mosfets(tmp_path):
+    # 3D 자식은 mesh-check 대상이 아니다: 3D만 있으면 API는 ValueError, 명령은 종료 2다.
+    shutil.copy(MOSFET3D, tmp_path / "mosfet3d.yaml")
+    listing = tmp_path / "three-d.yaml"
+    listing.write_text("batch_version: 1\nname: three-d\nchildren:\n  - mosfet3d.yaml\n", encoding="utf-8")
+    three_d = load_batch(listing).children
+    assert {child.structure.dimension for child in three_d} == {3}
+    assert batch.mesh_targets(three_d) == []
+    two_d = load_batch(TINY_BATCH).children
+    assert batch.mesh_targets([*three_d, *two_d]) == batch.mesh_targets(two_d) != []
+    with pytest.raises(ValueError, match="dimension 2 MOSFET"):
+        run_batch(three_d, tmp_path, name="three-d", mesh_check=True)
+    assert not (tmp_path / "three-d").exists()
+    done = sim(["batch", str(listing), "--mesh-check", "--out", str(tmp_path / "runs")], tmp_path)
+    assert done.returncode == 2 and "dimension 2 MOSFET" in done.stderr
+    assert not (tmp_path / "runs").exists()
 
 
 # (a) 배치 스모크 ----------------------------------------------------------------------------
