@@ -1,8 +1,8 @@
 """점별 전류 비교 규칙: 잡음 바닥(docs/testing.md §0.3)과 점별 비교(§0.4, S1-8 변형).
 
 결과 파일(opentcad.results.Run)만 읽는다. devsim과 솔버를 부르지 않는다.
-전류는 각 스윕이 올리는 전극의 전체 전류이고(run.json sweeps[].contact), 바이어스 값은
-스윕 전극 전압에서 다른 전극 전압을 뺀 값이다.
+전류는 기본으로 각 스윕이 올리는 전극의 전체 전류이고(run.json sweeps[].contact), `current`로 다른 전극을 고를 수 있다.
+바이어스 값은 스윕 전극 전압에서 다른 전극 전압을 뺀 값이다. `scale_b`는 기준 B를 배수로 늘린다(5단계 S5-1: B = W·I_2D).
 """
 
 from __future__ import annotations
@@ -46,8 +46,13 @@ def _bias(sweep: Sweep, row: int) -> dict[str, float]:
     return {c: float(sweep.columns[f"V_{c}"][row]) for c in _contacts(sweep)}
 
 
-def compare_currents(a: Run, b: Run, *, pointwise: bool = False) -> Comparison:
+def compare_currents(a: Run, b: Run, *, pointwise: bool = False, current: str | None = None,
+                     scale_b: float = 1.0) -> Comparison:
     """A(대상)와 B(기준)를 같은 스윕·같은 point 번호끼리 비교한다. e_k = |I_A - I_B| / |I_B|.
+
+    current: 비교할 전극 전류 열 `I_<current>`(None이면 스윕 전극). 바이어스 값은 늘 스윕 전극 기준이다.
+    scale_b: B의 전류·잡음 바닥 floor_b·점별 바닥(열평형 전류·KCL 합)에 모두 곱하는 배수(기본 1이면 값이 그대로다).
+    그래서 제외 문턱은 1000 × max(I_floor,A, scale_b · I_floor,B)다.
 
     기본(§0.4): |I_B,k| < 1000 * max(I_floor,A, I_floor,B)인 점을 제외한다.
     pointwise=True(S1-8): 점별 바닥 floor_k = max over {A, B}(max_c|I_c(0 V)|, |Σ_c I_c(V_k)|)를 쓰고
@@ -55,11 +60,12 @@ def compare_currents(a: Run, b: Run, *, pointwise: bool = False) -> Comparison:
     덮개 = 비교한 점 / (계획 격자 점 수 - 열평형 점 수). 저장 안 된 점과 한쪽에만 있는 점은 비교 안 된 것(missing)이다.
     같은 점의 바이어스가 BIAS_TOL V보다 다르면 ValueError.
     """
-    floor_a, floor_b = noise_floor(a), noise_floor(b)
-    zero_a, zero_b = _zero_level(a), _zero_level(b)
+    floor_a, floor_b = noise_floor(a), noise_floor(b) * scale_b
+    zero_a, zero_b = _zero_level(a), _zero_level(b) * scale_b
     per_sweep: dict[str, dict] = {}
     for decl in a.meta["sweeps"]:
         name, contact = decl["name"], decl["contact"]
+        column = f"I_{contact if current is None else current}"
         if name not in b.sweeps:
             raise ValueError(f"스윕 {name}이 기준 실행에 없다")
         sa, sb = a.sweeps[name], b.sweeps[name]
@@ -67,7 +73,7 @@ def compare_currents(a: Run, b: Run, *, pointwise: bool = False) -> Comparison:
         rows_b = {int(p): i for i, p in enumerate(sb.columns["point"])}
         zeros = zero_bias_points(sa) | zero_bias_points(sb)
         grid = [k for k in range(decl["n_requested"]) if k not in zeros]
-        kcl_a, kcl_b = _kcl_sums(sa), _kcl_sums(sb)
+        kcl_a, kcl_b = _kcl_sums(sa), _kcl_sums(sb) * scale_b
 
         compared: list[int] = []
         excluded: list[tuple[int, str]] = []
@@ -91,8 +97,8 @@ def compare_currents(a: Run, b: Run, *, pointwise: bool = False) -> Comparison:
             else:
                 threshold = FLOOR_FACTOR * max(floor_a, floor_b)
             thresholds[k] = threshold
-            i_a = float(sa.columns[f"I_{contact}"][ra])
-            i_b = float(sb.columns[f"I_{contact}"][rb])
+            i_a = float(sa.columns[column][ra])
+            i_b = float(sb.columns[column][rb]) * scale_b
             if abs(i_b) < threshold:
                 excluded.append((k, NOISE_REASON))
                 continue
@@ -114,7 +120,7 @@ def compare_currents(a: Run, b: Run, *, pointwise: bool = False) -> Comparison:
             "e": e,
             "bias": bias,
             "thresholds": thresholds,
-            "min_abs_ref": min((abs(float(sb.columns[f"I_{contact}"][rows_b[k]])) for k in compared), default=None),
+            "min_abs_ref": min((abs(float(sb.columns[column][rows_b[k]]) * scale_b) for k in compared), default=None),
             "status": status,
         }
 
