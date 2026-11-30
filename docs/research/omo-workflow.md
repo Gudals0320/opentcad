@@ -12,23 +12,21 @@
 
 ## 모델 배정
 
-프로젝트 설정 `.omo/omo.jsonc`가 사용자 설정(`~/.omo/omo.jsonc`)을 이 저장소에서만 덮어쓴다. Claude 구독 모델(Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5)만 쓴다. `exclude_models`로 ChatGPT 구독 경로 전체(`chatgpt-subscription/*`, `gpt-*`), API 키 경로(`anthropic/*`, `openai/*`), 옛 Claude 모델을 모든 사다리에서 뺀다. 칸마다 첫 모델과 대체 모델 하나를 둔다.
+모델 배정은 사용자 전역 설정(`~/.omo/omo.jsonc`, Claude 구독 전용)을 그대로 쓴다. 프로젝트 설정 `.omo/omo.jsonc`는 동시 실행 수(`task.global_concurrency` 10, Claude 10)만 정한다. 전역 배정(첫 모델 → 대체):
 
-| 쓰임 | 첫 모델 → 대체(추론 수준) |
+| 쓰임 | 첫 모델 → 대체 |
 |---|---|
-| 메인 세션(오케스트레이터) | Opus. 띄울 때 준 `--model`과 `--thinking`이 정한다(명시 모델이 있으면 `model_profile`은 쓰이지 않는다) |
-| architect, ultrabrain, plan-consultant | Fable → Opus(xhigh) |
-| deep-high, artistry, visual-engineering, 게이트 검토(gate-reviewer) | Fable → Opus(high) |
-| unspecified-high, 코드 검토(code-reviewer), plan-reviewer | Opus → Fable(high) |
-| deep-low | Opus → Sonnet(high) |
-| writing(문서·유도 노트) | Opus → Fable(low) |
-| QA 실행(qa-executor) | Sonnet → Opus(high) |
-| unspecified-low | Sonnet → Haiku(medium) |
-| quick, explore, librarian | Haiku → Sonnet(low) |
+| 메인 세션(오케스트레이터) | Opus. 띄울 때 준 `--model`과 `--thinking`이 정한다 |
+| architect, ultrabrain, deep-high, artistry, visual-engineering, plan-consultant, gate-reviewer | Fable → Opus |
+| unspecified-high, writing, code-reviewer, plan-reviewer | Opus → Fable |
+| deep-low | Opus → Sonnet |
+| qa-executor | Sonnet → Opus |
+| unspecified-low | Sonnet → Haiku |
+| quick, explore, librarian | Haiku → Sonnet |
 
-확인: 저장소에서 `omo doctor --models`를 친다. 모든 칸의 "runs first"와 "fallback 1"이 `anthropic-subscription/`이고 GPT 후보는 "excluded"여야 한다. 이 진단은 저장된 로그인만 읽으므로 실제 인증 유효성을 보장하지 않는다. 하위 작업은 `task.global_concurrency` 10, `task.provider_concurrency` Claude 10까지 돈다. 도는 세션은 시작할 때 읽은 설정을 쓰고 run 중에는 다시 읽지 않는다(화면의 "Hot-reload deferred"). 설정은 다음 세션부터 적용된다.
+확인: 저장소에서 `omo doctor --models`. 전역 설정에는 `exclude_models`가 없어서, 위 두 모델이 모두 실패하면 내장 사다리의 다음 후보(unspecified-low의 GPT-6.2 Sol, 옛 Claude 모델)로 내려갈 수 있다. 도는 세션은 시작할 때 읽은 설정을 쓰고 run 중에는 다시 읽지 않는다(화면의 "Hot-reload deferred").
 
-`exclude_models`가 막지 못하는 것: 메인 세션이 rate limit에 걸렸을 때의 엔진 재시도 사다리. 이것은 사용자 전역 `~/.omo/agent/settings.json`의 `retry.fallbackChains`가 정한다.
+메인 세션이 rate limit에 걸렸을 때의 엔진 재시도 사다리는 사용자 전역 `~/.omo/agent/settings.json`의 `retry.fallbackChains`가 정한다.
 
 ## 일 하나의 흐름
 

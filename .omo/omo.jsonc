@@ -1,33 +1,7 @@
-// opentcad 프로젝트용 OMO 설정: Claude 구독 모델만 쓴다(사람 결정 #741, Fable·Haiku 허용).
-// 사용자 설정(~/.omo/omo.jsonc)을 이 프로젝트에서만 덮어쓴다. 확인: omo doctor --models
+// opentcad 프로젝트용 OMO 설정: 모델 배정은 사용자 전역 설정(~/.omo/omo.jsonc, Claude 구독 전용)을 그대로 쓴다(사람 결정).
+// 이 파일은 동시 실행 수만 정한다. 확인: omo doctor --models
 {
   "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
-  // 어떤 카테고리·에이전트·재시도 사다리에도 들어가면 안 되는 모델(층마다 합쳐진다): ChatGPT·API 키 경로·옛 Claude
-  "exclude_models": ["chatgpt-subscription/*","gpt-*","openai/*","anthropic/*","claude-fable-5-1","claude-fable-5","claude-haiku-4-*","claude-opus-4-*","claude-opus-5","claude-sonnet-4-*","claude-sonnet-5"],
-  "model_profiles": {"daily-normal":{"models":[{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"}]}},
-  "model_profile": "daily-normal",
-  // 칸마다 첫 모델 → 대체 모델
-  "categories": {
-    "architect": {"models":[{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"xhigh"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"xhigh"}]},
-    "ultrabrain": {"models":[{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"xhigh"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"xhigh"}]},
-    "deep-high": {"models":[{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"high"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"}]},
-    "deep-low": {"models":[{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"},{"model":"anthropic-subscription/claude-sonnet-5-5","reasoning":"high"}]},
-    "unspecified-high": {"models":[{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"},{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"high"}]},
-    "unspecified-low": {"models":[{"model":"anthropic-subscription/claude-sonnet-5-5","reasoning":"medium"},{"model":"anthropic-subscription/claude-haiku-5-5","reasoning":"medium"}]},
-    "visual-engineering": {"models":[{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"high"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"}]},
-    "artistry": {"models":[{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"high"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"}]},
-    "writing": {"models":[{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"low"},{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"low"}]},
-    "quick": {"models":[{"model":"anthropic-subscription/claude-haiku-5-5","reasoning":"low"},{"model":"anthropic-subscription/claude-sonnet-5-5","reasoning":"low"}]}
-  },
-  "agents": {
-    "plan-consultant": {"models":[{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"xhigh"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"xhigh"}]},
-    "plan-reviewer": {"models":[{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"},{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"high"}]},
-    "omo-native-code-reviewer": {"models":[{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"},{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"high"}]},
-    "omo-native-gate-reviewer": {"models":[{"model":"anthropic-subscription/claude-fable-5-2","reasoning":"high"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"}]},
-    "omo-native-qa-executor": {"models":[{"model":"anthropic-subscription/claude-sonnet-5-5","reasoning":"high"},{"model":"anthropic-subscription/claude-opus-5-5","reasoning":"high"}]},
-    "explore": {"models":[{"model":"anthropic-subscription/claude-haiku-5-5","reasoning":"low"},{"model":"anthropic-subscription/claude-sonnet-5-5","reasoning":"low"}]},
-    "librarian": {"models":[{"model":"anthropic-subscription/claude-haiku-5-5","reasoning":"low"},{"model":"anthropic-subscription/claude-sonnet-5-5","reasoning":"low"}]}
-  },
   // 구독 한도와 429를 막으려고 동시에 도는 하위 작업 수를 묶는다
   "task": {"global_concurrency":10,"provider_concurrency":{"anthropic-subscription":10}},
   "_migrations": ["2026-08-reasoning-unification"]
