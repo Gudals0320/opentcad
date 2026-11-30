@@ -44,11 +44,11 @@ def _drain(k: int) -> float:
     return I0 * 10.0 ** (k - 1)
 
 
-def _currents(k: int, floor: float) -> dict[str, float]:
+def _currents(k: int, floor: float, body_fraction: float = BODY_FRACTION) -> dict[str, float]:
     if k == 0:
         return {"gate": 0.0, "source": -floor, "drain": floor, "body": 0.0}
     i_d = _drain(k)
-    body = -BODY_FRACTION * i_d
+    body = -body_fraction * i_d
     return {"gate": 0.0, "source": -(i_d + body), "drain": i_d, "body": body}
 
 
@@ -87,7 +87,8 @@ def _fields(coords: np.ndarray, dpsi: float) -> dict[str, dict[str, np.ndarray]]
     return {"si": {"Potential": 0.1 * y / YS[-1] + dpsi * shape, "Electrons": N0 * (1.0 + DN * shape)}}
 
 
-def _write_child(path: Path, dimension: int, *, floor: float, scale: float, factors: dict[int, float]) -> Path:
+def _write_child(path: Path, dimension: int, *, floor: float, scale: float, factors: dict[int, float],
+                 body_fraction: float = BODY_FRACTION) -> Path:
     decl = {"name": "idvg", "contact": "gate", "from": 0.0, "to": float(GRID[-1]), "step": 0.1, "bias": {"drain": 0.05},
             "segments": None, "n_requested": N_REQUESTED}
     meta = {
@@ -104,7 +105,7 @@ def _write_child(path: Path, dimension: int, *, floor: float, scale: float, fact
                       region_materials={"si": "Si"}, contact_types=CONTACT_TYPES)
     for k in range(N_REQUESTED):
         bias = {"gate": 0.0 if k == 0 else float(GRID[k - 1]), "source": 0.0, "drain": 0.0 if k == 0 else 0.05, "body": 0.0}
-        total = {c: scale * factors.get(k, 1.0) * i for c, i in _currents(k, floor).items()}
+        total = {c: scale * factors.get(k, 1.0) * i for c, i in _currents(k, floor, body_fraction).items()}
         fields = {}
         if dimension == 3 and k in FIELD_POINTS:
             fields = _fields(region["coords"], DPSI if k != FIELD_POINTS[-1] else 3.0 * DPSI)
@@ -131,12 +132,12 @@ def _json(path: Path, doc: dict) -> None:
 
 def make_width_batch(tmp: Path, *, floor: float = 1e-18, factors: dict[int, float] | None = None, dvth: float | None = 0.0,
                      ss_rel: float | None = 0.0, s3_3_passed: bool = True, child_verify: bool = True,
-                     kstar: bool = True, width_compare: bool = True) -> Path:
-    """합성 폭 비교 배치 폴더. factors: 3D 자식에서 전극 전류를 모두 곱할 점별 배수."""
+                     kstar: bool = True, width_compare: bool = True, body_fraction: float = BODY_FRACTION) -> Path:
+    """합성 폭 비교 배치 폴더. factors: 3D 자식에서 전극 전류를 모두 곱할 점별 배수. body_fraction: |I_body| / I_d."""
     batch_dir = Path(tmp) / "width-batch"
     batch_dir.mkdir(parents=True)
-    _write_child(batch_dir / "d3", 3, floor=floor, scale=WIDTH, factors=factors or {})
-    _write_child(batch_dir / "d2", 2, floor=floor, scale=1.0, factors={})
+    _write_child(batch_dir / "d3", 3, floor=floor, scale=WIDTH, factors=factors or {}, body_fraction=body_fraction)
+    _write_child(batch_dir / "d2", 2, floor=floor, scale=1.0, factors={}, body_fraction=body_fraction)
     if kstar:
         _json(batch_dir / "d3" / "extract.json", {"sweeps": {"idvg": {"mu_ext": {"point": K_STAR}}}})
     if child_verify:
@@ -199,6 +200,51 @@ def test_s5_1_coverage_shortfall_is_noise_failure(tmp_path):
         assert entry["sweeps"]["idvg"]["coverage"] == pytest.approx(expected)
         assert entry["status"] == "비교 불가(잡음)"
     assert "비교 불가(잡음)" in s5_1.details["reason"]
+
+
+def _threshold(pair_row: dict, contact: str) -> float:
+    """§0.4 제외 문턱 = 1000 × max(I_floor,3D, W·I_floor,2D)(카드가 남긴 바닥 값에서)."""
+    entry = pair_row["contacts"][contact]
+    return 1000.0 * max(entry["floor_3d"], entry["floor_2d_scaled"])
+
+
+def test_s5_1_excludes_a_contact_below_the_noise_floor_everywhere(tmp_path):
+    body_fraction = 1e-14  # 3D |I_body| 최대 = 1e-14 · W · I_d,max, 문턱 1000·W·floor보다 10배 작다
+    s5_1 = _cards(make_width_batch(tmp_path, body_fraction=body_fraction))["S5-1"]
+    row = s5_1.details["pairs"]["d3|d2"]
+    body = row["contacts"]["body"]
+    i_max = body_fraction * WIDTH * _drain(N_REQUESTED - 1)
+    assert i_max < _threshold(row, "body")
+    assert body["status"] == "비교 불가(잡음)" and body["sweeps"]["idvg"]["n_compared"] == 0
+    assert body["excluded"] == "잡음 바닥 아래(판정 제외)"
+    assert body["threshold"] == pytest.approx(_threshold(row, "body"))
+    assert body["i_abs_max"] == pytest.approx(i_max, rel=1e-12)
+    assert s5_1.passed is True and row["passed"] is True
+    assert all("excluded" not in row["contacts"][c] for c in ("drain", "source"))
+    assert s5_1.value == max(row["contacts"][c]["e_max"] for c in ("drain", "source"))
+
+
+def test_s5_1_fails_when_every_contact_is_below_the_noise_floor(tmp_path):
+    floor = 1e-4  # 문턱 1000·W·floor가 3D |I_d| 최대 W · 1e-2 A/cm보다 크다
+    s5_1 = _cards(make_width_batch(tmp_path, floor=floor))["S5-1"]
+    row = s5_1.details["pairs"]["d3|d2"]
+    assert all(c["excluded"] == "잡음 바닥 아래(판정 제외)" for c in row["contacts"].values())
+    assert s5_1.passed is False and s5_1.value is None and row["passed"] is False
+    assert "판정 못 함" in s5_1.details["reason"] and "d3|d2" in s5_1.details["reason"]
+
+
+def test_s5_1_partial_noise_contact_still_fails(tmp_path):
+    body_fraction = 3e-8  # body는 V_g가 높은 점에서만 문턱을 넘는다(덮개 약 50%)
+    s5_1 = _cards(make_width_batch(tmp_path, body_fraction=body_fraction))["S5-1"]
+    row = s5_1.details["pairs"]["d3|d2"]
+    body = row["contacts"]["body"]
+    threshold = _threshold(row, "body")
+    expected = sum(body_fraction * WIDTH * _drain(k) >= threshold for k in range(1, N_REQUESTED)) / (N_REQUESTED - 1)
+    assert 0.0 < expected < 0.8
+    assert body["sweeps"]["idvg"]["coverage"] == pytest.approx(expected)
+    assert body["status"] == "비교 불가(잡음)" and "excluded" not in body
+    assert s5_1.passed is False and row["passed"] is False
+    assert "d3|d2/body: 비교 불가(잡음)" in s5_1.details["reason"]
 
 
 def test_s5_2_fails_on_3_mv_vth_difference(tmp_path):

@@ -6,7 +6,10 @@ details에 쌍(또는 3D 자식)별 값을 담는다.
 
 S5-1: 쌍마다 3D 자식의 반도체 전극(run.json mesh.contacts type ohmic)마다 `compare_currents(3D, 2D, current=<전극>, scale_b=W)`.
       W는 3D 자식 run.json device.W(cm)다. §0.4: 제외 문턱 1000 × max(I_floor,3D, W·I_floor,2D), 스윕마다(V = 0 빼고) 덮개 80%.
-      모든 쌍·전극의 status가 ok이고 e_max ≤ S5_1_LIMIT이면 통과. 값은 e_max의 최댓값.
+      스윕 모두에서 비교한 점이 0인(덮개 0, status '비교 불가(잡음)') 전극은 전 구간 잡음 바닥 아래라 판정에서 빼고
+      details에 EXCLUDED_NOISE와 제외 문턱·|I| 최댓값을 남긴다. 쌍마다 판정된 전극이 하나 이상이어야 하고(없으면 판정 못 함),
+      판정된 전극이 모두 status ok이고 e_max ≤ S5_1_LIMIT이면 통과. 0 < 덮개 < 80%인 전극은 그대로 실패다.
+      값은 판정된 전극 e_max의 최댓값.
 S5-2: batch-extract.json pairs의 |dvth| ≤ S5_2_VTH_LIMIT와 |ss_rel| ≤ S5_2_SS_LIMIT 모두. 값 = 최대 max(|dvth|/2 mV, |ss_rel|/0.02)(허용 대비).
 S5-3: 각 3D 자식 verify.json의 S3-3·S3-4가 모두 passed True면 통과(S3-3의 I_min은 3D 자식에서 이미 W배다). 값 = 최대 value/limit(허용 대비).
 S5-4(진단, warning 등급이라 종료 코드에 들지 않고 늘 통과): 3D 자식의 k* 필드(extract.json mu_ext.point가 저장된 점이 아니면 마지막 저장 점)에서
@@ -28,11 +31,12 @@ from opentcad.results import ResultsError, Run, load_run
 from opentcad.results.batch import load_batch_meta
 from opentcad.verify.card import Card, not_applicable, unjudged
 from opentcad.verify.cards_compare import _scrub, write_verify_compare
-from opentcad.verify.compare import STATUS_OK, compare_currents
+from opentcad.verify.compare import FLOOR_FACTOR, STATUS_NOISE, STATUS_OK, compare_currents
 
 WIDTH_COMPARE_KIND = "width_compare"  # batch-extract.json kind(results/format.md "폭 비교")
 
 S5_1_LIMIT = 0.02  # 점별 상대 오차(testing 5단계 표)
+EXCLUDED_NOISE = "잡음 바닥 아래(판정 제외)"  # S5-1: 전 구간 잡음 바닥 아래라 판정에서 뺀 전극
 S5_2_VTH_LIMIT = 2e-3  # V_th 차 [V]
 S5_2_SS_LIMIT = 0.02  # SS 상대 차
 
@@ -99,16 +103,27 @@ def _s5_1_pair(batch_dir: Path, meta: dict, pair: dict) -> dict:
             cmp = compare_currents(run_3d, run_2d, current=contact, scale_b=float(width))
         except (KeyError, ValueError) as exc:
             raise _Unjudged(f"전극 {contact}: {type(exc).__name__}: {exc}") from None
-        per_contact[contact] = {
+        result = per_contact[contact] = {
             "e_max": cmp.e_max, "status": cmp.status, "floor_3d": cmp.floor_a, "floor_2d_scaled": cmp.floor_b,
             "sweeps": {name: {"coverage": entry["coverage"], "n_compared": len(entry["compared"]),
                               "n_excluded": len(entry["excluded"]), "missing": entry["missing"], "status": entry["status"]}
                        for name, entry in cmp.per_sweep.items()},
         }
-    values = [c["e_max"] for c in per_contact.values() if c["e_max"] is not None]
-    return {"3d": pair["3d"], "2d": pair["2d"], "width": float(width), "contacts": per_contact,
-            "e_max": max(values) if values else None,
-            "passed": all(c["status"] == STATUS_OK and c["e_max"] <= S5_1_LIMIT for c in per_contact.values())}
+        if cmp.status == STATUS_NOISE and all(not s["compared"] for s in cmp.per_sweep.values()):
+            column = f"I_{contact}"
+            result.update(excluded=EXCLUDED_NOISE, threshold=FLOOR_FACTOR * max(cmp.floor_a, cmp.floor_b),
+                         i_abs_max=max(max(float(np.max(np.abs(run_3d.sweeps[name].columns[column]), initial=0.0)),
+                                           float(width) * float(np.max(np.abs(run_2d.sweeps[name].columns[column]),
+                                                                       initial=0.0)))
+                                       for name in cmp.per_sweep))
+    judged = [c for c in per_contact.values() if "excluded" not in c]
+    values = [c["e_max"] for c in judged if c["e_max"] is not None]
+    row = {"3d": pair["3d"], "2d": pair["2d"], "width": float(width), "contacts": per_contact,
+           "e_max": max(values) if values else None,
+           "passed": bool(judged) and all(c["status"] == STATUS_OK and c["e_max"] <= S5_1_LIMIT for c in judged)}
+    if not judged:
+        row["reason"] = f"판정된 전극이 없다(반도체 전극 모두 {EXCLUDED_NOISE})"
+    return row
 
 
 def _card_s5_1(batch_dir: Path, meta: dict, pairs: list[dict]) -> Card:
@@ -119,12 +134,17 @@ def _card_s5_1(batch_dir: Path, meta: dict, pairs: list[dict]) -> Card:
             rows[_pair_key(pair)] = _s5_1_pair(batch_dir, meta, pair)
         except _Unjudged as exc:
             errors[_pair_key(pair)] = str(exc)
+    errors.update({key: row["reason"] for key, row in rows.items() if "reason" in row})
     details: dict = {"pairs": rows, "floor_factor": 1000.0, "coverage_min": 0.8}
+    excluded = [f"{key}/{contact}" for key, row in rows.items() for contact, c in row["contacts"].items()
+                if "excluded" in c]
+    if excluded:
+        details["excluded_contacts"] = excluded
     if errors:
         details["reason"] = _reason(errors)
         return _card("S5-1", False, None, details)
     noisy = [f"{key}/{contact}: {c['status']}" for key, row in rows.items() for contact, c in row["contacts"].items()
-             if c["status"] != STATUS_OK]
+             if c["status"] != STATUS_OK and "excluded" not in c]
     if noisy:
         details["reason"] = "; ".join(noisy)
     values = [row["e_max"] for row in rows.values() if row["e_max"] is not None]
