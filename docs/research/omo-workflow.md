@@ -12,25 +12,23 @@
 
 ## 모델 배정
 
-프로젝트 설정 `.omo/omo.jsonc`가 사용자 설정(`~/.omo/omo.jsonc`)을 이 저장소에서만 덮어쓴다. Claude 구독의 Opus 5.5와 Sonnet 5.5가 지휘·설계·구현을 맡고, ChatGPT 구독 경로의 GPT-6.2 Sol과 Astra가 일반 검증·계획 검토를 맡는다. `exclude_models`로 GPT-5 계열, GPT-6 기본 계열, GPT-6.1 계열, Fable, Haiku, 옛 Claude 모델, API 키 경로(`anthropic/*`, `openai/*`)를 모든 사다리에서 뺀다.
+프로젝트 설정 `.omo/omo.jsonc`가 사용자 설정(`~/.omo/omo.jsonc`)을 이 저장소에서만 덮어쓴다. Claude 구독 모델(Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5)만 쓴다. `exclude_models`로 ChatGPT 구독 경로 전체(`chatgpt-subscription/*`, `gpt-*`), API 키 경로(`anthropic/*`, `openai/*`), 옛 Claude 모델을 모든 사다리에서 뺀다. 칸마다 첫 모델과 대체 모델 하나를 둔다.
 
-| 쓰임 | 모델(추론 수준) |
+| 쓰임 | 첫 모델 → 대체(추론 수준) |
 |---|---|
 | 메인 세션(오케스트레이터) | Opus. 띄울 때 준 `--model`과 `--thinking`이 정한다(명시 모델이 있으면 `model_profile`은 쓰이지 않는다) |
-| architect, ultrabrain | Opus(xhigh) |
-| deep-high, 게이트 검토(gate-reviewer) | Opus(high) |
-| unspecified-high, 코드 검토(code-reviewer) | GPT-6.2 Sol(high) |
-| artistry | Opus(high) |
-| writing(문서·유도 노트) | Opus(low) |
-| plan-consultant | Opus(xhigh) |
-| plan-reviewer | GPT-6.2 Astra(high) |
-| deep-low, QA 실행(qa-executor), visual-engineering | Sonnet(high) |
-| unspecified-low | Sonnet(medium) |
-| quick, explore, librarian, 메모리 보조(quick 사용) | Sonnet(low) |
+| architect, ultrabrain, plan-consultant | Fable → Opus(xhigh) |
+| deep-high, artistry, visual-engineering, 게이트 검토(gate-reviewer) | Fable → Opus(high) |
+| unspecified-high, 코드 검토(code-reviewer), plan-reviewer | Opus → Fable(high) |
+| deep-low | Opus → Sonnet(high) |
+| writing(문서·유도 노트) | Opus → Fable(low) |
+| QA 실행(qa-executor) | Sonnet → Opus(high) |
+| unspecified-low | Sonnet → Haiku(medium) |
+| quick, explore, librarian | Haiku → Sonnet(low) |
 
-확인: 저장소에서 `omo doctor --models`를 친다. `unspecified-high`와 `omo-native-code-reviewer`의 "runs first"는 `chatgpt-subscription/gpt-6.2-sol`, `plan-reviewer`는 `chatgpt-subscription/gpt-6.2-astra`여야 한다. 나머지 첫 모델은 위 표의 Claude 배정을 유지한다. GPT-6.2는 일부 기본 재시도 사다리에서도 후보가 된다. 이 진단은 저장된 로그인만 읽으므로 실제 인증 유효성을 보장하지 않는다. 하위 작업은 `task.global_concurrency`로 전체 3개, `task.provider_concurrency`로 Claude 3개·ChatGPT 2개까지 돈다.
+확인: 저장소에서 `omo doctor --models`를 친다. 모든 칸의 "runs first"와 "fallback 1"이 `anthropic-subscription/`이고 GPT 후보는 "excluded"여야 한다. 이 진단은 저장된 로그인만 읽으므로 실제 인증 유효성을 보장하지 않는다. 하위 작업은 `task.global_concurrency` 10, `task.provider_concurrency` Claude 10까지 돈다. 도는 세션은 시작할 때 읽은 설정을 쓰고 run 중에는 다시 읽지 않는다(화면의 "Hot-reload deferred"). 설정은 다음 세션부터 적용된다.
 
-`exclude_models`가 막지 못하는 것: 메인 세션이 rate limit에 걸렸을 때의 엔진 재시도 사다리(Opus 5.5 → Fable 5.2 → Opus 5). 이것은 사용자 전역 `~/.omo/agent/settings.json`의 `retry.fallbackChains`가 정한다.
+`exclude_models`가 막지 못하는 것: 메인 세션이 rate limit에 걸렸을 때의 엔진 재시도 사다리. 이것은 사용자 전역 `~/.omo/agent/settings.json`의 `retry.fallbackChains`가 정한다.
 
 ## 일 하나의 흐름
 
@@ -72,6 +70,21 @@ OMO 워커는 단계마다 저장소 옆에 새로 만든 워크트리(`git work
 
 - 계획 없는 중간 크기 일: 브리프를 `.omo/briefs/`에 두고 "mass-ulw 스킬로 이 브리프를 실행한다. 먼저 탐색하고 노드 목록, 노드마다 쓰는 파일, quick보다 높은 category의 까닭, 끝남을 증명할 검사를 몇 줄로 말한 뒤 run을 시작한다"를 보낸다. 그래프는 작게 시작하고 검사는 메인 세션이 직접 돌린다.
 - 작은 수정은 mass-ulw 없이 그냥 시킨다. 순서 없는 노드 둘은 DAG가 아니다.
+
+## 브리프와 실행 지시에 넣을 것
+
+4b 실행 2(약 20시간)에서 시간을 잃은 자리를 막는 규칙이다. 브리프와 실행 지시 글에 그대로 적는다.
+
+1. 긴 명령은 끝날 때까지 턴 안에서 기다린다. 백그라운드로 띄우고 턴을 끝내지 않는다. 도구 timeout은 예상 시간의 1.5배 이상으로 준다. 오케스트레이터는 보고 없이 끝난 노드의 하위 프로세스가 살아 있으면 10분 안에 잡아 `send`로 되살린다(60분 무진행 감지를 기다리지 않는다).
+2. 노드마다 실측에서 정한 예상 시간과 한도를 적고, 실행 전체 예산(6–8시간)도 적는다. 넘을 실행은 나눈다.
+3. 최종 검증은 착지한 파동의 결과를 다시 쓴다. 결과 바이트가 순서·스레드와 무관하다는 시험이 있으면, 그 뒤 바뀐 코드에 걸리는 배치만 다시 돈다.
+4. 벽시계를 재는 측정은 잠금 파일로 한 번에 하나만 돈다. 시간을 재지 않는 검증(F1·F2·F4)은 측정과 겹쳐 돌린다.
+5. 멈춤 감시는 걸음 반분이 최소 걸음에 닿은 뒤의 실패만 센다(반분 회복을 막지 않는다).
+6. 배치 동시 수는 모델별 실측 최대 메모리로 정한다. 시작할 때 가용 물리 메모리를 재고, 30초마다 재서 1 GiB 아래면 멈추고 묻는다.
+7. 재부팅·인터럽트 뒤에는 고아 프로세스와 부분 결과를 먼저 확인하고 이어 간다. 사람이 턴을 끊으면 goal이 blocked로 바뀌니 head가 이어 가라는 글을 보낸다.
+8. 계획 단계의 시제품 스크립트와 손 계산은 `--record`로 남긴다. 시험 기대값은 코드에 숫자로 박지 않고 노트의 식과 입력에서 다시 계산한다.
+9. 잔차 식에 불연속 스위치(`ifelse`로 값이 뛰는 꼴)를 기본으로 쓰지 않는다. 필요하면 매끄러운 꼴로 쓰고 유한 차분 Jacobian 시험을 붙인다.
+10. 사람이 정할 만한 것(모델 정의, 판정 허용치의 대안, 기본값)은 브리프에 기본값과 함께 미리 적어 실행 중 대기를 줄인다.
 
 ## 주의
 
