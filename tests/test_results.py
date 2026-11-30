@@ -438,6 +438,59 @@ def test_2d_oxide_edge_quantity_round_trip(tmp_path):
     assert np.array_equal(f.edge["ox"]["ElectricField"], want["ox"]["ElectricField"])
 
 
+def _region_3d() -> dict[str, np.ndarray]:
+    """벽돌 하나(노드 8개)를 주 대각선 0→7을 공유하는 Kuhn 사면체 6개로 나눈 합성 3D 영역."""
+    corners = [(i, j, k) for k in (0, 1) for j in (0, 1) for i in (0, 1)]
+    coords = np.array(corners, dtype=float) * np.array([1e-6, 2e-6, 0.5e-6])
+    index = {c: n for n, c in enumerate(corners)}
+    elements = []
+    for order in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)):
+        path, point = [index[(0, 0, 0)]], [0, 0, 0]
+        for axis in order:
+            point[axis] = 1
+            path.append(index[tuple(point)])
+        elements.append(path)
+    elements = np.array(elements, dtype=np.int64)
+    edges = np.array(sorted({tuple(sorted((int(a), int(b)))) for t in elements for a in t for b in t if a != b}))
+    n, e = len(coords), len(edges)
+    return {
+        "coords": coords, "edges": edges, "elements": elements,
+        "NodeVolume": np.full(n, 1e-18 / 8), "EdgeCouple": np.linspace(0.0, 1e-12, e), "EdgeLength": np.full(e, 1e-6),
+        "NetDoping": np.full(n, -1e17), "Donors": np.zeros(n), "Acceptors": np.full(n, 1e17),
+    }
+
+
+def test_3d_round_trip_bit_identical(tmp_path):
+    ref = _region_3d()
+    sweep = {"name": "idvg", "contact": "gate", "from": 0.0, "to": 0.1, "step": 0.1, "n_requested": 2,
+             "bias": None, "segments": None}
+    meta = _meta(dimension=3, device={**DEVICE_2D, "W": 0.2e-4}, sweeps=[sweep])
+    meta["units"] = {**meta["units"], "terminal_current": "A"}
+    w = RunWriter(tmp_path / "run", meta)
+    contacts = {"source": {"si": np.array([0, 2, 4, 6])}, "drain": {"si": np.array([1, 3, 5, 7])}}
+    w.write_mesh({"si": ref}, contacts, region_materials={"si": "Si"},
+                 contact_types={"source": "ohmic", "drain": "ohmic"})
+    rng = np.random.default_rng(3)
+    values = {"si": {"Potential": rng.normal(size=8), "ElectronCurrent": rng.normal(size=len(ref["edges"]))}}
+    w.add_point("idvg", 0, {"source": 0.0, "drain": 0.0}, {"source": (1e-12, 2e-13, 1.2e-12), "drain": (0.0, 0.0, -1.2e-12)},
+                values)
+    w.finish_sweep("idvg", "ok")
+    w.close("ok")
+
+    run = load_run(tmp_path / "run")
+    si = run.mesh.regions["si"]
+    assert si.coords.shape == (8, 3) and si.elements.shape == (6, 4) and si.elements.dtype == np.int64
+    assert np.array_equal(si.coords, ref["coords"]) and np.array_equal(si.elements, ref["elements"])
+    assert np.array_equal(si.edges, ref["edges"]) and np.array_equal(si.edge_couple, ref["EdgeCouple"])
+    assert np.array_equal(si.node_volume, ref["NodeVolume"]) and np.array_equal(si.static["Acceptors"], ref["Acceptors"])
+    assert np.array_equal(run.mesh.contacts["drain"]["si"], [1, 3, 5, 7])
+    f = run.fields("idvg", 0)
+    assert np.array_equal(f.node["si"]["Potential"], values["si"]["Potential"])
+    assert np.array_equal(f.edge["si"]["ElectronCurrent"], values["si"]["ElectronCurrent"])
+    assert run.sweeps["idvg"].columns["I_source"][0] == 1.2e-12
+    assert run.meta["dimension"] == 3 and run.meta["units"]["terminal_current"] == "A" and run.device["W"] == 0.2e-4
+
+
 def test_2d_device_bias_segments_field_points_n_nodes(tmp_path):
     _make_run_2d(tmp_path / "run")
     run = load_run(tmp_path / "run")

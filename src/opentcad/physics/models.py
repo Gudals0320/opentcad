@@ -35,13 +35,17 @@ _P = "opentcad.physics"
 MODELS: dict[str, ModelSpec] = {
     spec.name: spec
     for spec in (
-        ModelSpec("poisson", "Poisson 방정식(전위)", "poisson.md", f"{_P}.poisson:create_dd_charge"),
+        # 기본 모델 넷(poisson·continuity·srh·mobility.constant)만 3D를 연다. 나머지는 3D에서 검증하지 않았다.
+        ModelSpec(
+            "poisson", "Poisson 방정식(전위)", "poisson.md", f"{_P}.poisson:create_dd_charge", dimensions=frozenset({1, 2, 3})
+        ),
         ModelSpec(
             "continuity",
             "전자·정공 연속 방정식(드리프트-확산, Scharfetter–Gummel)",
             "continuity.md",
             f"{_P}.continuity:create_electron_equation",
             requires=("poisson",),
+            dimensions=frozenset({1, 2, 3}),
         ),
         ModelSpec(
             "srh",
@@ -49,6 +53,7 @@ MODELS: dict[str, ModelSpec] = {
             "srh.md",
             f"{_P}.srh:create_srh",
             requires=("continuity",),
+            dimensions=frozenset({1, 2, 3}),
         ),
         ModelSpec(
             "mobility.constant",
@@ -57,6 +62,7 @@ MODELS: dict[str, ModelSpec] = {
             None,
             requires=("continuity",),
             group="mobility.bulk",
+            dimensions=frozenset({1, 2, 3}),
         ),
         ModelSpec(
             "mobility.klaassen",

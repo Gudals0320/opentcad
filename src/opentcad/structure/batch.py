@@ -1,7 +1,7 @@
 """배치 목록 파일 읽기와 solve마다 자식 나누기.
 
 목록 파일은 구조 파일 경로의 목록이다(``batch_version: 1``, ``name``, ``children``). 모델 비교 목록에는
-``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 목록 파일 읽기(``load_batch``)가
+``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 폭 비교 목록에는 ``width_compare``(3D·2D 자식 레이블 쌍)를 쓴다. 목록 파일 읽기(``load_batch``)가
 각 구조 파일을 검사하고, solve 항목 하나마다 자식 하나로 나눈다. 자식 원문은 그 solve 하나만 가진 완전한 구조 파일이라
 목록 파일 없이 다시 돌릴 수 있다. 거부는 구조 파일과 같은 ``StructureError``이고 줄마다 ``<파일>: <위치>: <까닭>``이다.
 
@@ -56,6 +56,14 @@ class CompareEntry:
 
 
 @dataclass(frozen=True)
+class WidthEntry:
+    """폭 비교에 쓸 3D 자식과 같은 단면의 2D(gmsh) 자식 레이블 한 쌍."""
+
+    three_d: str
+    two_d: str
+
+
+@dataclass(frozen=True)
 class ReferenceDir:
     """목록에 쓴 기준 폴더 경로와 목록 파일 폴더에서 푼 절대 경로."""
 
@@ -73,6 +81,7 @@ class BatchSpec:
     compare: tuple[CompareEntry, ...] = ()
     reference: dict[str, ReferenceDir] = field(default_factory=dict)
     diagnostic: tuple[str, ...] = ()
+    width_compare: tuple[WidthEntry, ...] = ()
 
 
 class _CompareFileEntry(_Strict):
@@ -82,6 +91,11 @@ class _CompareFileEntry(_Strict):
     invariant: StrictBool = False
 
 
+class _WidthFileEntry(_Strict):
+    three_d: str = Field(alias="3d")
+    two_d: str = Field(alias="2d")
+
+
 class _BatchFile(_Strict):
     batch_version: Literal[1]
     name: RunName
@@ -89,6 +103,7 @@ class _BatchFile(_Strict):
     compare: list[_CompareFileEntry] = Field(default_factory=list, min_length=1)
     reference: dict[str, str] = Field(default_factory=dict)
     diagnostic: list[str] = Field(default_factory=list)
+    width_compare: list[_WidthFileEntry] = Field(default_factory=list)
 
     @field_validator("batch_version", mode="before")
     @classmethod
@@ -124,10 +139,10 @@ def split_by_solve(structure: Structure, raw: dict, source: str) -> list[BatchCh
 
 def _list_issue(err: dict) -> Issue:
     loc = err["loc"]
-    if loc[:1] == ("compare",) and len(loc) > 1:
+    if loc[:1] in (("compare",), ("width_compare",)) and len(loc) > 1:
         base = _schema_issue(err)
         key = f"{loc[2]}: " if len(loc) > 2 else ""
-        return Issue(f"compare.{loc[1]}", key + base.message)
+        return Issue(f"{loc[0]}.{loc[1]}", key + base.message)
     if err["type"] == "extra_forbidden":
         return Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
     return _schema_issue(err)
@@ -339,6 +354,64 @@ def _compare_options(
     return compare, reference, tuple(batch.diagnostic), issues
 
 
+def _width_view(structure: Structure) -> dict:
+    """폭 비교에서 3D·2D 자식이 같아야 하는 표: 구조 dump에서 name·dimension·z·mesh.mesher를 뺀 것."""
+    dump = structure.model_dump(exclude={"name", "dimension", "z"})
+    if isinstance(dump.get("mesh"), dict):
+        dump["mesh"].pop("mesher", None)
+    return dump
+
+
+def _first_difference(a: Any, b: Any, path: str = "") -> str | None:
+    """두 dump가 처음 다른 키 경로(점으로 잇고 목록은 번호). 같으면 None이다."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for key in [*a, *(k for k in b if k not in a)]:
+            sub = f"{path}.{key}" if path else str(key)
+            if key not in a or key not in b:
+                return sub
+            if (found := _first_difference(a[key], b[key], sub)) is not None:
+                return found
+        return None
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        if len(a) != len(b):
+            return path or "(최상위)"
+        for k, (x, y) in enumerate(zip(a, b, strict=True)):
+            if (found := _first_difference(x, y, f"{path}.{k}" if path else str(k))) is not None:
+                return found
+        return None
+    return None if a == b else (path or "(최상위)")
+
+
+def _width_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[tuple[WidthEntry, ...], list[Issue]]:
+    """width_compare 쌍을 검사한다. 위치는 ``width_compare``(다른 비교 키와 함께 씀) 또는 ``width_compare.<i>``다."""
+    entries = tuple(WidthEntry(e.three_d, e.two_d) for e in batch.width_compare)
+    issues: list[Issue] = []
+    if entries and (batch.compare or batch.reference or batch.diagnostic):
+        issues.append(Issue("width_compare", "width_compare는 compare·reference·diagnostic과 함께 쓸 수 없다"))
+    used: set[str] = set()
+    for i, entry in enumerate(entries):
+        loc = f"width_compare.{i}"
+        for label in (entry.three_d, entry.two_d):
+            if label in used:
+                issues.append(Issue(loc, "레이블은 width_compare에 한 번만 쓴다"))
+            used.add(label)
+        unknown = [label for label in dict.fromkeys((entry.three_d, entry.two_d)) if label not in children]
+        issues.extend(Issue(loc, f"모르는 자식 레이블: {label}") for label in unknown)
+        if unknown:
+            continue
+        three, two = children[entry.three_d], children[entry.two_d]
+        shape_ok = True
+        if three.dimension != 3:
+            issues.append(Issue(loc, "3d 자식은 dimension 3이어야 한다"))
+            shape_ok = False
+        if two.dimension != 2 or two.mesh.mesher != "gmsh":
+            issues.append(Issue(loc, "2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다"))
+            shape_ok = False
+        if shape_ok and (diff := _first_difference(_width_view(three), _width_view(two))) is not None:
+            issues.append(Issue(loc, f"3d와 2d 자식의 단면·물리·스윙이 다르다: {diff}"))
+    return entries, issues
+
+
 def load_batch(path: str | Path) -> BatchSpec:
     """목록 파일을 읽어 자식으로 나눈다. 거부하면 ``StructureError``(위치 ``children.<i>``는 목록의 i번째 구조 파일)."""
     source = str(path)
@@ -385,9 +458,11 @@ def load_batch(path: str | Path) -> BatchSpec:
     if issues:
         raise StructureError(source, issues)
     assert batch is not None
-    compare, reference, diagnostic, issues = _compare_options(
-        batch, {child.label: child.structure for child in children}, Path(path).parent
-    )
+    structures = {child.label: child.structure for child in children}
+    width_compare, issues = _width_options(batch, structures)
     if issues:
         raise StructureError(source, issues)
-    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic)
+    compare, reference, diagnostic, issues = _compare_options(batch, structures, Path(path).parent)
+    if issues:
+        raise StructureError(source, issues)
+    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare)

@@ -109,6 +109,9 @@ def test_children_start_largest_first_and_batch_json_keeps_list_order(tmp_path, 
     assert [c["label"] for c in load_batch_meta(result.dir)["children"]] == [child.label for child in children]
     estimates = load_batch_meta(result.dir)["parallel"]["memory_jobs"]["task_estimates_gib"]
     assert len(estimates) == len(order)  # 메모리 어림은 지금처럼 작업 목록 순서(LPT 정렬 전)다
+    listed = (nodes if mesh_check else []) + nodes  # 네 자식의 L이 같아 모두 mesh-half 대상이고 반분 작업이 먼저다
+    models = children[0].structure.physics.models
+    assert estimates == pytest.approx([batch.task_memory_gib(n, 2, models) for n in listed])
 
 
 @pytest.mark.parametrize(

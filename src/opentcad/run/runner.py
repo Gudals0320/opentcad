@@ -7,6 +7,8 @@
 ``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
+3D는 2D와 같은 필드 점 규칙을 따른다. 3D(그리고 2D ``mesh.mesher: gmsh``)는 메쉬를 결과 폴더의 ``mesh.msh``로 쓰고 읽는다.
+3D는 load_devsim 직후 MKL CBWR을 켜고 스레드 몫을 MKL에도 준다(``configure_threads(dimension=3)``).
 DEVSIM 전역 상태를 쓰므로 호출자 스레드 하나에서만 부른다.
 """
 
@@ -27,6 +29,7 @@ from opentcad.engine import (
     MAX_MODEL_THREADS,
     configure_threads,
     default_threads,
+    enable_cbwr,
     engine_info,
     load_devsim,
     set_precision,
@@ -37,7 +40,7 @@ from opentcad.physics.params import CONSTANTS
 from opentcad.results import RunWriter, extraction
 from opentcad.results.writer import KIND
 from opentcad.run import extract
-from opentcad.run.device import DeviceInfo, build_device, structure_spec
+from opentcad.run.device import DeviceInfo, build_device, structure_spec, uses_gmsh
 from opentcad.run.sweep import SolveOutcome, grid, ramp
 from opentcad.structure import Structure, mosfet_geometry
 
@@ -46,8 +49,9 @@ from opentcad.structure import Structure, mosfet_geometry
 EQUILIBRIUM_MAX_ITERATIONS = 50
 EQUILIBRIUM = "equilibrium"
 
-# D-12: 단자 전류는 1D가 단위 넓이당, 2D가 단위 폭당(W = 1 cm)이다.
-_TERMINAL_CURRENT = {1: "A/cm^2", 2: "A/cm"}
+# D-12: 단자 전류는 1D가 단위 넓이당, 2D가 단위 폭당(W = 1 cm), 3D가 소자 전체(W = z 폭)다.
+_TERMINAL_CURRENT = {1: "A/cm^2", 2: "A/cm", 3: "A"}
+MSH_FILE = "mesh.msh"
 
 
 def run_structure(
@@ -79,11 +83,15 @@ def run_structure(
     if threads is None:
         threads = default_threads(jobs)
     ds = load_devsim()
+    dimension = structure.dimension
+    if dimension == 3:
+        # 3D는 어떤 solve·모델 평가보다도 먼저 CBWR을 켠다(MKL 계산 뒤에는 켤 수 없어 EngineError다).
+        enable_cbwr(ds)
     with (out_dir / "engine.log").open("w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
         try:
             ds.reset_devsim()
             set_precision(ds, True)
-            parallel = {**configure_threads(ds, threads), "jobs": jobs}
+            parallel = {**configure_threads(ds, threads, dimension=dimension), "jobs": jobs}
             if thread_value is not None:
                 parallel["thread_changes"] = []
             _Run(
@@ -177,7 +185,7 @@ class _Run:
 
     def execute(self) -> None:
         meta = self._meta()
-        self.linear_sweep = extraction.linear_gate_sweep(meta) if self.structure.dimension == 2 else None
+        self.linear_sweep = extraction.linear_gate_sweep(meta) if self.structure.dimension >= 2 else None
         self.writer = RunWriter(self.out_dir, meta)
         try:
             self._execute()
@@ -239,8 +247,10 @@ class _Run:
             "max_retries": s.max_retries,
             "equilibrium_max_iterations": EQUILIBRIUM_MAX_ITERATIONS,
         }
-        if self.structure.dimension == 2:
+        if self.structure.dimension >= 2:
             solver_settings["mesh"] = self.mesh
+        if uses_gmsh(self.structure):
+            solver_settings["mesher"] = "gmsh"  # 2D devsim 메셔의 run.json에는 키가 없다
         # 이전 run.json과 같은 구조 덤프를 위해 새 키의 기본값만 생략한다.
         default_extraction = {i: {"extract_vth_ss"} for i, entry in enumerate(self.structure.solve) if entry.extract_vth_ss}
         return {
@@ -271,7 +281,7 @@ class _Run:
 
     def _execute(self) -> None:
         self.writer.write_input(self.source_text)
-        self.info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh)
+        self.info = self._build()
         regions, contacts = extract.mesh_arrays(self.ds, self.info)
         self.writer.write_mesh(
             regions,
@@ -332,9 +342,15 @@ class _Run:
         """소자를 새로 만들고 열평형을 다시 푼다(``self.state``가 None이면 실패)."""
         self.ds.reset_devsim()
         set_precision(self.ds, True)
-        configure_threads(self.ds, self.threads)
-        self.info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh)
+        # MKL 스레드(3D)는 시작 값 그대로 두고 threads_available만 지금 값으로 돌린다(B-20).
+        configure_threads(self.ds, self.start_threads, dimension=self.structure.dimension)
+        self.ds.set_parameter(name="threads_available", value=self.threads)
+        self.info = self._build()
         self.state = self._equilibrate()
+
+    def _build(self) -> DeviceInfo:
+        msh_path = self.out_dir / MSH_FILE if uses_gmsh(self.structure) else None
+        return build_device(self.ds, self.structure, self.spec, mesh=self.mesh, msh_path=msh_path)
 
     # 스윕 -----------------------------------------------------------------
 
@@ -521,7 +537,7 @@ class _FieldPoints:
         self.last = len(points) - 1 + offset
         self.watch = run.linear_sweep == sweep and mobility
         self.drain = run.structure.device.drain if self.watch else None
-        self.i_crit = extraction.critical_current(run.geometry.L) if self.watch else None
+        self.i_crit = extraction.critical_current(run.geometry.L, run.geometry.W) if self.watch else None
         self.vg: list[float] = []
         self.i_d: list[float] = []
         self.k: int | None = None

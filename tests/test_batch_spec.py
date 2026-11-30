@@ -594,3 +594,91 @@ def test_compare_fulljac_켬_쪽이_다른_모델이면_거부된다(tmp_path, o
     issues = _reject(_put_yaml(tmp_path / "batch.yaml", _fulljac_list(tmp_path, text.replace(old, new))))
     assert issues, "거부해야 한다"
     assert any(loc.startswith(("compare.", "children.", "physics.models")) for loc, _ in issues), issues
+
+
+# --- (g) 폭 비교 목록(width_compare) ----------------------------------------
+
+STAGE5 = ROOT / "tests" / "data" / "stage5"
+W3D, W2D = "mosfet-3d-tiny", "mosfet-2d-gmsh-tiny"
+WIDTH_CONFLICT = "width_compare는 compare·reference·diagnostic과 함께 쓸 수 없다"
+
+
+def _width_list(tmp_path, pairs, *, two_d_text=None, extra=None) -> Path:
+    """tmp_path에 stage5 tiny3d·tiny2d-gmsh 복사본(2D는 two_d_text로 바꿀 수 있다)과 width_compare 목록을 둔다."""
+    shutil.copy(STAGE5 / "tiny3d.yaml", tmp_path / "tiny3d.yaml")
+    text = (STAGE5 / "tiny2d-gmsh.yaml").read_text(encoding="utf-8") if two_d_text is None else two_d_text
+    (tmp_path / "tiny2d-gmsh.yaml").write_text(text, encoding="utf-8")
+    batch = {"batch_version": 1, "name": "width", "children": ["tiny3d.yaml", "tiny2d-gmsh.yaml"],
+             "width_compare": pairs, **(extra or {})}
+    return _put_yaml(tmp_path / "batch.yaml", batch)
+
+
+def _two_d_with(old: str, new: str) -> str:
+    text = (STAGE5 / "tiny2d-gmsh.yaml").read_text(encoding="utf-8")
+    assert old in text
+    return text.replace(old, new)
+
+
+def _wpair(three: str, two: str) -> dict:
+    return {"3d": three, "2d": two}
+
+
+def test_width_compare_loads_pairs(tmp_path):
+    from opentcad.structure.batch import WidthEntry
+
+    pairs = [_wpair(f"{W3D}.lin", f"{W2D}.lin"), _wpair(f"{W3D}.sat", f"{W2D}.sat")]
+    spec = load_batch(_width_list(tmp_path, pairs))
+    assert spec.width_compare == (WidthEntry(f"{W3D}.lin", f"{W2D}.lin"), WidthEntry(f"{W3D}.sat", f"{W2D}.sat"))
+    assert (spec.compare, spec.reference, spec.diagnostic) == ((), {}, ())
+
+
+def test_width_compare_absent_is_empty(spec):
+    assert spec.width_compare == ()
+
+
+@pytest.mark.parametrize(("pairs", "two_d", "extra", "issues"), [
+    ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], None, {"diagnostic": [f"{W3D}.sat"]}, [("width_compare", WIDTH_CONFLICT)]),
+    ([_wpair(f"{W3D}.lin", "nothere.lin")], None, None, [("width_compare.0", "모르는 자식 레이블: nothere.lin")]),
+    ([_wpair(f"{W2D}.lin", f"{W2D}.sat")], None, None, [("width_compare.0", "3d 자식은 dimension 3이어야 한다")]),
+    ([_wpair(f"{W3D}.lin", f"{W3D}.sat")], None, None,
+     [("width_compare.0", "2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다")]),
+    ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], ("mesher: gmsh", "mesher: devsim"), None,
+     [("width_compare.0", "2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다")]),
+    ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], ("  mesher: gmsh\n", ""), None,  # 생략한 2D mesher는 devsim이다
+     [("width_compare.0", "2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다")]),
+    ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], ("temperature: 300 K", "temperature: 310 K"), None,
+     [("width_compare.0", "3d와 2d 자식의 단면·물리·스윙이 다르다: temperature")]),
+    ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], ("conc: 1e17", "conc: 2e17"), None,
+     [("width_compare.0", "3d와 2d 자식의 단면·물리·스윙이 다르다: doping.0.conc")]),
+    ([_wpair(f"{W3D}.lin", f"{W2D}.lin"), _wpair(f"{W3D}.lin", f"{W2D}.sat")], None, None,
+     [("width_compare.1", "레이블은 width_compare에 한 번만 쓴다"),
+      ("width_compare.1", "3d와 2d 자식의 단면·물리·스윙이 다르다: solve.0.name")]),
+])
+def test_width_compare_rejects(tmp_path, pairs, two_d, extra, issues):
+    text = None if two_d is None else _two_d_with(*two_d)
+    assert _reject(_width_list(tmp_path, pairs, two_d_text=text, extra=extra)) == issues
+
+
+@pytest.mark.parametrize(("pairs", "loc", "word"), [
+    ([{"3d": f"{W3D}.lin"}], "width_compare.0", "2d"),
+    ([{**_wpair(f"{W3D}.lin", f"{W2D}.lin"), "w": 1}], "width_compare.0", "w"),
+    ([{"3d": 3, "2d": f"{W2D}.lin"}], "width_compare.0", "3d"),
+    (f"{W3D}.lin", "width_compare", "목록"),
+])
+def test_width_compare_rejects_malformed_entries(tmp_path, pairs, loc, word):
+    _assert_issue(_reject(_width_list(tmp_path, pairs)), loc, word)
+
+
+def test_width_compare_sweep_difference_names_the_first_key(tmp_path):
+    # V_d만 바꾸면 처음 다른 키는 solve.0.bias.drain이다.
+    text = _two_d_with("bias: {drain: 0.05 V}", "bias: {drain: 0.1 V}")
+    issues = _reject(_width_list(tmp_path, [_wpair(f"{W3D}.lin", f"{W2D}.lin")], two_d_text=text))
+    assert issues == [("width_compare.0", "3d와 2d 자식의 단면·물리·스윙이 다르다: solve.0.bias.drain")]
+
+
+def test_width_compare_rejected_by_sim_batch(tmp_path, capsys):
+    text = _two_d_with("mesher: gmsh", "mesher: devsim")
+    path = _width_list(tmp_path, [_wpair(f"{W3D}.lin", f"{W2D}.lin")], two_d_text=text)
+    assert cli.main(["batch", str(path), "--out", str(tmp_path / "out")]) == 1
+    assert "mesh.mesher가 gmsh여야 한다" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()

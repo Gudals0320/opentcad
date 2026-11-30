@@ -75,7 +75,7 @@ REJECTIONS = [
     ("02-모르는단위", {"mesh.x.0.at": "0 furlong"}, [("mesh.x.0.at", "쓸 수 없는 단위")]),
     # (3) dimension 2·3
     ("03a-dimension2", {"dimension": 2}, [("mesh.y", "mesh.y"), ("device", "mosfet")]),
-    ("03b-dimension3", {"dimension": 3}, [("dimension", "아직 지원하지 않음")]),
+    ("03b-dimension3", {"dimension": 3}, [("z", "dimension 3에는 z"), ("mesh.y", "dimension 3에는 mesh.y"), ("device", "mosfet")]),
     # (4) 메쉬 축 없음, 선 2개 미만
     ("04a-메쉬축없음", {"mesh.x": DEL}, [("mesh.x", "필요")]),
     ("04b-메쉬선1개", {"mesh.x": [{"at": "0 um", "spacing": "10 nm"}]}, [("mesh.x", "2개 이상")]),
@@ -361,7 +361,7 @@ def test_겹침_줄이_다중영역_줄보다_먼저_나온다():
     assert overlap < multi
 
 
-def test_3D_구조는_스키마를_통과한_뒤_아직_지원하지_않음_한_줄로만_거부():
+def test_3D_다이오드는_스키마를_통과한_뒤_z와_mosfet_규칙으로_거부():
     data = base()
     data["dimension"] = 3
     data["mesh"]["y"] = [{"at": "0 um", "spacing": "10 nm"}, {"at": "1 um", "spacing": "10 nm"}]
@@ -369,8 +369,9 @@ def test_3D_구조는_스키마를_통과한_뒤_아직_지원하지_않음_한_
     for d in data["doping"]:
         d["y"] = ["0 um", "1 um"]
     issues = issues_of(data)
-    assert [(i.loc, "아직 지원하지 않음" in i.message) for i in issues] == [("dimension", True)]
-    assert not any("모르는 키" in i.message for i in issues)
+    assert ("z", "dimension 3에는 z(width와 layers 또는 spacing)가 필요하다") in [(i.loc, i.message) for i in issues]
+    assert any(i.loc == "device" and "dimension 3은 device.kind: mosfet" in i.message for i in issues)
+    assert not any("모르는 키" in i.message or "아직 지원하지 않음" in i.message for i in issues)
 
 
 def test_1D에서_y축을_쓰면_거부():
@@ -475,7 +476,7 @@ REJECTIONS_2D = [
     ("R2D-24-segments와to", {"solve.0.sweep.to": "2.5 V", "solve.0.sweep.step": "10 mV"}, [("solve.0.sweep", "segments와 to·step을 함께 쓸 수 없다")]),
     ("R2D-25-segments방향", {"solve.0.sweep.segments.1.to": "0.5 V"}, [("solve.0.sweep.segments.1.to", "같은 방향")]),
     ("R2D-26-segments정수", {"solve.0.sweep.segments.1.step": "7 mV"}, [("solve.0.sweep.segments.1.step", "정수가 아니다")]),
-    ("R2D-27-dimension3", {"dimension": 3}, [("dimension", "아직 지원하지 않음")]),
+    ("R2D-27-dimension3", {"dimension": 3}, [("z", "dimension 3에는 z")]),
     (
         "R2D-28-요소모델없이vsat",
         {"physics.models": [*B2["physics"]["models"], "velocity_saturation.philips"]},
@@ -544,9 +545,10 @@ def test_포화_속도_덮어쓰기는_philips도_fulljac도_꺼져_있으면_�
     assert [(i.loc, "모델 'velocity_saturation.philips'이 꺼져 있어 쓰이지 않는다" in i.message) for i in issues] == [("physics.params.Si.vsat_e", True)]
 
 
-def test_3D는_아직_지원하지_않음_한_줄만():
+def test_2D_기준소자를_dimension_3으로_바꾸면_z_필요_한_줄만():
     issues = issues_of(apply_edits(B2, {"dimension": 3}))
-    assert [(i.loc, "3D는 아직 지원하지 않음" in i.message) for i in issues] == [("dimension", True)]
+    assert [(i.loc, i.message) for i in issues] == [("z", "dimension 3에는 z(width와 layers 또는 spacing)가 필요하다")]
+    validate_structure(apply_edits(B2, {"dimension": 3, "z": {"width": "1 um", "layers": 2}}), "t.yaml")
 
 
 def test_2D_기준소자는_통과하고_기하가_정의_그대로다():

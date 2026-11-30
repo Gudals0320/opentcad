@@ -18,6 +18,13 @@ MAX_MODEL_THREADS = 6
 # ``configure_threads``가 받는 스레드 수의 범위.
 THREADS_RANGE = (1, 64)
 
+# MKL CBWR(조건부 수치 재현성) 모드: AUTO(2) | STRICT(65536). 계획 실측에서 MKL_CBWR_Get(-1) = 65538이다.
+# CBWR이 꺼진 기본값은 MKL_CBWR_Get(-1) = 1(MKL_CBWR_OFF)이다.
+MKL_CBWR_AUTO = 2
+MKL_CBWR_STRICT = 65536
+CBWR_MODE = MKL_CBWR_AUTO | MKL_CBWR_STRICT
+MKL_CBWR_OFF = 1
+
 # extended 정밀도를 켜는 DEVSIM 전역 파라미터(solve·모델 평가·방정식 조립 각각).
 EXTENDED_PARAMETERS = ("extended_solver", "extended_model", "extended_equation")
 
@@ -65,37 +72,105 @@ def default_threads(jobs: int) -> int:
     return min(MAX_MODEL_THREADS, max(1, core_budget() // max(1, jobs)))
 
 
-def configure_threads(ds: types.ModuleType, threads: int) -> dict:
-    """모델 평가 스레드 수를 정하고 MKL 스레드를 1로 맞춘다. ``{threads, mkl_num_threads}``를 돌려준다.
+def configure_threads(ds: types.ModuleType, threads: int, *, dimension: int = 2) -> dict:
+    """모델 평가 스레드 수와 MKL 스레드를 정한다. ``{threads, mkl_num_threads}``를 돌려준다.
 
+    1D·2D는 MKL 1, 3D는 CBWR(AUTO,STRICT) + 스레드 몫이다(근거: 계획 실측 7절).
     ``threads``는 ``THREADS_RANGE`` 안의 정수여야 하며, 어기면 ``ds``를 건드리기 전에 ValueError다.
-    MKL을 1로 두는 이유: 환경 변수가 4여도 extended 정밀도 풀이는 빨라지지 않고 마지막 자리가 바뀐다
-    (docs/experiments/devsim-parallel.md). ``load_devsim()``에서 하지 않고 실행 레이어가 ``reset_devsim()`` 뒤마다
-    부른다(tests/libs가 ``load_devsim()`` 직후의 MKL 환경 변수 효과를 비교하기 때문이다).
-    MKL이 아니거나 기호가 없으면 ``mkl_num_threads``는 None이다.
+
+    - 1D·2D: MKL을 1로 둔다. 환경 변수가 4여도 extended 정밀도 풀이는 빨라지지 않고 마지막 자리가 바뀐다
+      (docs/experiments/devsim-parallel.md). CBWR은 2D 결과 바이트를 바꾸므로 꺼져 있어야 한다:
+      MKL이 있고 ``MKL_CBWR_Get(-1)``이 기본값이 아니면(같은 프로세스에서 3D를 돌린 뒤) EngineError다.
+    - 3D: ``threads_available``과 MKL 스레드를 모두 ``threads``(같은 몫)로 하고, 돌려주는 dict에
+      ``mkl_cbwr``("AUTO,STRICT", MKL이 없으면 None)를 더한다. CBWR은 ``enable_cbwr``가 켜며 MKL 계산 전이어야 한다.
+      MKL 스레드 수는 그 실행이 시작할 때의 값으로 고정한다(실행 중 바꾸는 경로는 재지 않았다).
+
+    ``load_devsim()``에서 하지 않고 실행 레이어가 ``reset_devsim()`` 뒤마다 부른다(tests/libs가 ``load_devsim()``
+    직후의 MKL 환경 변수 효과를 비교하기 때문이다). MKL이 아니거나 기호가 없으면 ``mkl_num_threads``는 None이다.
     """
     low, high = THREADS_RANGE
     if isinstance(threads, bool) or not isinstance(threads, int) or not low <= threads <= high:
         raise ValueError(f"threads는 {low}-{high} 정수여야 한다: {threads!r}")
+    if dimension == 3:
+        cbwr = enable_cbwr(ds)
+        ds.set_parameter(name="threads_available", value=threads)
+        return {
+            "threads": threads,
+            "mkl_num_threads": _set_mkl_threads(ds, threads),
+            "mkl_cbwr": None if cbwr is None else "AUTO,STRICT",
+        }
+    mode = _cbwr_mode(ds)
+    if mode is not None and mode != MKL_CBWR_OFF:
+        raise EngineError(
+            f"1D·2D 실행은 CBWR이 꺼진 프로세스에서 돈다(지금 {mode}): 새 프로세스에서 돈다"
+        )
     ds.set_parameter(name="threads_available", value=threads)
     return {"threads": threads, "mkl_num_threads": _set_mkl_threads(ds, 1)}
 
 
-def _set_mkl_threads(ds: types.ModuleType, count: int) -> int | None:
-    """DEVSIM이 쓰는 MKL의 스레드 수를 ``count``로 정하고 읽은 값을 돌려준다. MKL이 아니면 None."""
+def _mkl_library(ds: types.ModuleType, *symbols: str) -> ctypes.CDLL | None:
+    """DEVSIM 수학 라이브러리 중 ``symbols``를 모두 가진 MKL(이름에 mkl)을 연다. 없으면 None."""
     for name in ds.get_parameter(name="info")["math_libraries"]:
         if "mkl" not in str(name).lower():
             continue
         try:
             lib = ctypes.CDLL(str(name))
-            setter, getter = lib.MKL_Set_Num_Threads, lib.MKL_Get_Max_Threads
+            for symbol in symbols:
+                getattr(lib, symbol)
         except (OSError, AttributeError):
             continue
-        setter.argtypes = [ctypes.c_int]
-        getter.restype = ctypes.c_int
-        setter(count)
-        return int(getter())
+        return lib
     return None
+
+
+def _set_mkl_threads(ds: types.ModuleType, count: int) -> int | None:
+    """DEVSIM이 쓰는 MKL의 스레드 수를 ``count``로 정하고 읽은 값을 돌려준다. MKL이 아니면 None."""
+    lib = _mkl_library(ds, "MKL_Set_Num_Threads", "MKL_Get_Max_Threads")
+    if lib is None:
+        return None
+    lib.MKL_Set_Num_Threads.argtypes = [ctypes.c_int]
+    lib.MKL_Get_Max_Threads.restype = ctypes.c_int
+    lib.MKL_Set_Num_Threads(count)
+    return int(lib.MKL_Get_Max_Threads())
+
+
+def _cbwr_mode(ds: types.ModuleType) -> int | None:
+    """지금 MKL CBWR 모드(``MKL_CBWR_Get(-1)``). MKL이 아니거나 기호가 없으면 None."""
+    lib = _mkl_library(ds, "MKL_CBWR_Get")
+    if lib is None:
+        return None
+    lib.MKL_CBWR_Get.argtypes = [ctypes.c_int]
+    lib.MKL_CBWR_Get.restype = ctypes.c_int
+    return int(lib.MKL_CBWR_Get(-1))
+
+
+def enable_cbwr(ds: types.ModuleType) -> int | None:
+    """MKL CBWR을 ``CBWR_MODE``(AUTO,STRICT)로 켜고 읽은 값을 돌려준다. MKL이 없으면 None.
+
+    이미 ``CBWR_MODE``이면 아무것도 하지 않는다(멱등: ``runner._rebuild``가 계산 뒤 다시 불러도 안전하다).
+    MKL이 계산을 한 뒤에는 ``MKL_CBWR_Set``이 실패(-8)하므로 3D는 새 프로세스에서 돈다.
+    환경 변수 MKL_CBWR은 전역이라 쓰지 않는다.
+    """
+    lib = _mkl_library(ds, "MKL_CBWR_Get", "MKL_CBWR_Set")
+    if lib is None:
+        return None
+    lib.MKL_CBWR_Get.argtypes = [ctypes.c_int]
+    lib.MKL_CBWR_Get.restype = ctypes.c_int
+    lib.MKL_CBWR_Set.argtypes = [ctypes.c_int]
+    lib.MKL_CBWR_Set.restype = ctypes.c_int
+    if int(lib.MKL_CBWR_Get(-1)) == CBWR_MODE:
+        return CBWR_MODE
+    code = int(lib.MKL_CBWR_Set(CBWR_MODE))
+    if code != 0:
+        raise EngineError(
+            f"3D 실행은 MKL 계산 전에 CBWR을 켜야 한다(MKL_CBWR_Set = {code}): 3D는 새 프로세스에서 돈다"
+        )
+    got = int(lib.MKL_CBWR_Get(-1))
+    if got != CBWR_MODE:
+        raise EngineError(
+            f"3D 실행은 MKL 계산 전에 CBWR을 켜야 한다(MKL_CBWR_Get = {got}): 3D는 새 프로세스에서 돈다"
+        )
+    return got
 
 
 def engine_info(ds: types.ModuleType) -> dict:

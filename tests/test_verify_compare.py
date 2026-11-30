@@ -183,6 +183,56 @@ def test_pointwise_floor_uses_per_point_kcl_instead_of_global_floor():
     assert pointwise.status == "비교 불가(잡음)"
 
 
+def _mos_run(i_d: np.ndarray, floor: float, n_requested: int) -> Run:
+    """gate를 스윙하는 MOSFET 꼴 합성 실행. 점 0은 열평형(drain·source 전류 ±floor), 나머지는 V_d = 0.05 V.
+
+    gate(산화막 전극) 전류는 0, drain = i_d, source = −i_d(키르히호프 합 0)."""
+    n = len(i_d)
+    points = np.arange(n)
+    v_gate = np.concatenate([[0.0], np.round(np.arange(n - 1) * 0.1, 12)])
+    v_drain = np.where(points == 0, 0.0, 0.05)
+    i_drain = np.where(points == 0, floor, i_d)
+    columns = {"point": points, "V_gate": v_gate, "V_drain": v_drain, "V_source": np.zeros(n),
+               "I_gate": np.zeros(n), "I_drain": i_drain, "I_source": -i_drain}
+    sweep = Sweep(name="idvg", contact="gate", status="ok", failure=None, columns=columns)
+    decl = {"name": "idvg", "contact": "gate", "n_requested": n_requested}
+    return Run(path=Path("."), meta={"sweeps": [decl]}, mesh=Mesh(regions={}, contacts={}), sweeps={"idvg": sweep})
+
+
+def test_current_and_scale_b_compare_drain_against_width_times_reference():
+    width = 0.5e-4
+    floor = 1e-18
+    i_2d = np.concatenate([[0.0], 1e-12 * 10.0 ** np.arange(6)])  # 점 0은 열평형(값은 floor로 바뀜)
+    a = _mos_run(width * i_2d * 1.01, width * floor, 7)
+    b = _mos_run(i_2d, floor, 7)
+    # 스윙 전극(gate) 전류는 0이라 기본 호출은 비교할 점이 없다
+    assert compare_currents(a, b).status == "비교 불가(잡음)"
+    cmp = compare_currents(a, b, current="drain", scale_b=width)
+    entry = cmp.per_sweep["idvg"]
+    assert cmp.floor_b == pytest.approx(width * floor, rel=1e-12)
+    assert cmp.floor_a == pytest.approx(width * floor, rel=1e-12)
+    assert entry["compared"] == list(range(1, 7)) and entry["thresholds"][1] == pytest.approx(1000.0 * width * floor)
+    assert cmp.e_max == pytest.approx(0.01, rel=1e-9)
+    assert entry["min_abs_ref"] == pytest.approx(width * 1e-12, rel=1e-12)
+    assert entry["bias"][3] == pytest.approx(0.2 - 0.05)  # 바이어스는 스윙 전극(gate) 기준
+    assert cmp.status == "ok"
+    # scale_b가 없으면 B는 2D 값 그대로라 상대차가 |W·1.01 − 1|이다
+    assert compare_currents(a, b, current="drain").e_max == pytest.approx(abs(width * 1.01 - 1.0), rel=1e-9)
+
+
+def test_scale_b_scales_the_reference_floor_in_the_exclusion_threshold():
+    width = 0.5e-4
+    floor = 2e-9  # B 바닥 2e-9 A/cm -> 문턱 1000 × W × 2e-9(어느 점과도 같지 않다)
+    i_2d = np.concatenate([[0.0], 1e-7 * 10.0 ** np.arange(6)])
+    a = _mos_run(width * i_2d, 0.0, 7)
+    b = _mos_run(i_2d, floor, 7)
+    entry = compare_currents(a, b, current="drain", scale_b=width).per_sweep["idvg"]
+    threshold = 1000.0 * width * floor
+    assert entry["thresholds"][1] == pytest.approx(threshold)
+    assert entry["compared"] == [k for k in range(1, 7) if width * i_2d[k] >= threshold]
+    assert [p for p, _ in entry["excluded"]] == [k for k in range(1, 7) if width * i_2d[k] < threshold]
+
+
 def test_pointwise_floor_takes_larger_of_the_two_runs():
     points, volts = _grid(3)
     i = np.array([1e-20, 1e-6, 1e-3])

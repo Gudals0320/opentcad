@@ -12,6 +12,7 @@ runs/<name>/
   run.json              실행 요약(아래). 시작 때 status running으로 쓰고 끝에 바꿔 쓴다
   input.yaml            실행에 쓴 구조 파일 원문
   mesh.npz              메쉬·정적 양(영역별)
+  mesh.msh              Gmsh 메쉬 경로(3D, 2D mesh.mesher: gmsh)만. msh 2.2, 같은 입력이면 바이트가 같다
   <sweep>.iv.csv        스윕별 I-V 표(수렴한 요청 점만)
   solver_log.csv        모든 시도의 수렴 기록(long 형식)
   engine.log            엔진 출력(선택)
@@ -38,11 +39,11 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `dimension` | 1, 2, 3 |
 | `device` | 소자 메타 dict 또는 null(아래 "device"). 읽는 쪽은 null·키 없음을 `{"kind": "diode"}`로 본다 |
 | `status` | `"running"`(시작 때), `"ok"`, `"failed"`. running인 실행도 읽히며 `Run.meta["status"]`로 보인다 |
-| `units` | `{length: cm, potential: V, concentration: cm^-3, edge_current_density: A/cm^2, terminal_current: A/cm^2(1D) 또는 A/cm(2D)}`(아래 "단자 전류 단위") |
+| `units` | `{length: cm, potential: V, concentration: cm^-3, edge_current_density: A/cm^2, terminal_current: A/cm^2(1D), A/cm(2D) 또는 A(3D)}`(아래 "단자 전류 단위") |
 | `current_method` | `"contact_current"`(DEVSIM) 또는 `"recombination_integral"`(참조 솔버) |
 | `precision` | `{extended_solver, extended_model, extended_equation}`(없으면 null) |
 | `solver_settings` | 수렴 허용치·반복 상한·최소 스텝 등 자유 dict(없으면 null) |
-| `parallel` | `{threads, mkl_num_threads, jobs[, thread_changes]}`. DEVSIM 모델 평가 스레드 수(시작 값), 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. `thread_changes`는 배치가 스레드를 동적으로 나눠 준 실행(batch.json `parallel.threads_policy`가 `"dynamic"`)에만 있고, solve 직전에 공유 값이 달라져 스레드 수를 바꾼 기록 `[solve 차례 번호, 그 solve의 바이어스 점 번호 또는 null, 새 값]`의 목록이다(차례 번호는 열평형 solve부터 센 1부터의 모든 solve, 점 번호는 solver_log.csv의 point 칸과 같아 열평형과 반분 중간 시도는 null, 바뀐 적이 없으면 빈 목록). 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
+| `parallel` | `{threads, mkl_num_threads, jobs[, mkl_cbwr][, thread_changes]}`. `mkl_cbwr`는 3D에만 있다(아래 "3D"). DEVSIM 모델 평가 스레드 수(시작 값), 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. `thread_changes`는 배치가 스레드를 동적으로 나눠 준 실행(batch.json `parallel.threads_policy`가 `"dynamic"`)에만 있고, solve 직전에 공유 값이 달라져 스레드 수를 바꾼 기록 `[solve 차례 번호, 그 solve의 바이어스 점 번호 또는 null, 새 값]`의 목록이다(차례 번호는 열평형 solve부터 센 1부터의 모든 solve, 점 번호는 solver_log.csv의 point 칸과 같아 열평형과 반분 중간 시도는 null, 바뀐 적이 없으면 빈 목록). 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
 | `temperature` | K |
 | `parameters` | `{재료: {이름: {value, unit, source}}}`. 실제로 쓴 값과 출처 |
 | `structure` | 검증된 구조의 내부 단위 dump |
@@ -118,9 +119,19 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 `Electrons`·`Holes`·`USRH`·전류 edge 양은 없다). 읽는 쪽은 영역마다 있는 양만 `Fields.node`·`Fields.edge`에 담고, 각 배열 길이를
 그 영역의 노드·edge 수와 대조한다(어긋나면 `ResultsError` "배열 길이 불일치").
 
+## 3D
+
+3D 실행도 같은 파일·키를 쓴다. 영역마다 `coords`는 (N, 3)(x, y, z, cm), `elements`는 (M, 4) 사면체의 노드 번호(영역 안 번호)다.
+사면체는 x–y 단면의 삼각형을 z 층마다 Kuhn 순서로 셋씩 나눈 것이고(`structure/gmsh_mesh.md` 식 (2)), 전극·계면 요소는 삼각형이다.
+메쉬는 결과 폴더의 `mesh.msh`로 쓰고 DEVSIM이 그 파일을 읽는다(공기 영역 없음). 필드 저장 점은 2D 규칙(점 0·격자 마지막 점·선형 게이트 스윕의 k*)이다.
+`run.json` `parallel`에 `mkl_cbwr`(MKL CBWR 모드 `"AUTO,STRICT"`, MKL이 아니면 null)가 더해지고, `mkl_num_threads`는 스레드 몫(`threads`와 같은 값)이다.
+`solver_settings`에는 2D와 같은 `mesh`와 `mesher: "gmsh"`가 있다. 2D도 `mesh.mesher: gmsh`로 돌린 실행만 `mesher`와 `mesh.msh`가 있고,
+DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
+
 ## 단자 전류 단위
 
-`units.terminal_current`는 1D가 `A/cm^2`, 2D가 `A/cm`(소자 폭 W = 1 cm당 전류)이다. `units.edge_current_density`는 둘 다 `A/cm^2`다.
+`units.terminal_current`는 1D가 `A/cm^2`, 2D가 `A/cm`(소자 폭 W = 1 cm당 전류), 3D가 `A`(z 폭 W인 소자 전체 전류)다.
+같은 단면이면 3D 전류는 W × 2D 전류다. `units.edge_current_density`는 모두 `A/cm^2`다.
 
 ## 산화막 전극
 
@@ -146,7 +157,7 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 
 `run.json` `device`: 1D는 `{"kind": "diode"}`(또는 null·키 없음). MOSFET은
 `{kind, channel, roles: {gate, source, drain, body}, L, t_ox, W, C_ox, x_j, n_a, n_d, gate_region, semiconductor_region}`이고
-길이 cm, `C_ox` F/cm^2, 농도 cm^-3, `W` = 1.0 cm이다. `L`은 source 쪽 n+ 상자 끝과 drain 쪽 n+ 상자 시작 사이의 거리,
+길이 cm, `C_ox` F/cm^2, 농도 cm^-3이다. `W`는 3D가 구조 파일의 z 폭(`z.width`), 1D·2D가 1.0 cm이다. `L`은 source 쪽 n+ 상자 끝과 drain 쪽 n+ 상자 시작 사이의 거리,
 `t_ox`는 gate 전극이 놓인 절연체 영역의 y 폭, `C_ox` = ε_ox/`t_ox`다. `Run.device`는 값이 없으면 `{"kind": "diode"}`를 준다.
 
 ## mesh-half 하위 실행
@@ -222,8 +233,12 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 `exit_code`는 끝나기 전 null, `reason`은 실패 까닭(아니면 null). `mesh_half`는 mesh-check를 하지 않았거나 대상이 아니면 null이고
 아니면 `{path, status, reason}`이다(`path`는 `<label>/mesh-half`).
 
-`parallel.memory_jobs`: 작업 메모리 어림은 `0.42 + 0.055 × (반도체 영역 노드 수 / 1000)` GiB다. extended·스레드 1에서 Si 12835 노드 1.20 GB,
-15385 노드 1.26–1.33 GB, 반분 42419 노드 2.94 GB를 잰 값에 맞췄다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
+`parallel.memory_jobs`: 작업 메모리 어림은 N = 반도체 영역 노드 수(반분 작업은 반분 메쉬, 3D는 x–y 단면 노드 × z 노드 층)로
+1D·2D는 `1.55 + (0.055 + 0.05 × [continuity.electron_element를 켰는가]) × N / 1000` GiB, 3D는 `1.55 + 6.57 × (N / 74000)^1.24` GiB다.
+바탕 1.55 GiB와 element 계수는 4b 모델 비교 배치에서 잰 spawn 자식 프로세스 트리의 private 최대(1D 다이오드 약 1.54 GiB, L 0.5 µm 끔 1.90 GiB,
+속도 포화 켬 2.82 GiB, L 2 µm 끔 2.02 GiB, density gradient 켬 2.32 GiB)에서, 기울기 0.055는 extended·스레드 1의 Si 12835 노드 1.20 GB,
+15385 노드 1.26–1.33 GB, 반분 42419 노드 2.94 GB에서 왔다. 3D 꼴(지수 1.24)은 Gmsh 3D MOS 상자 측정이고, 계수는 Si 79,050 노드
+7.74–8.39 GB와 약 42,000 노드 4.68 GB 실측에 맞췄다. 이 모든 실측에서 어림이 실측 이상이다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다. 어림이 큰 작업부터 더해 가용량에서 4 GiB를 뺀 예산을 넘지 않는 개수를
 `jobs_mem`으로 기록한다(최소 1). 기본 `jobs`는 작업 수·코어 예산·`jobs_mem`·mesh-check 상한(해당할 때)의 최솟값이다.
 `--jobs`를 명시하면 그대로 실행하되 어림 합계가 예산을 넘으면 stdout에 경고 한 줄을 쓴다.
@@ -264,8 +279,8 @@ L 행: L(상대 1e-9로 같은 값을 묶음) 내림차순으로 `{L, labels: {l
 
 ### 바이트 불변과 `parallel`
 
-같은 입력이면 스레드 수·동시 자식 수가 달라도 같아야 하는 파일은 자식의 `<sweep>.iv.csv`, `fields/<sweep>/*.npz`, `mesh.npz`, `solver_log.csv`,
-`extract.json`과 배치의 `batch-extract.json`, `verify.json`이다(npz도 파일 바이트로 비교한다). 시각·호스트·경과 시간·병렬 설정이 든
+같은 입력이면 스레드 수·동시 자식 수가 달라도 같아야 하는 파일은 자식의 `<sweep>.iv.csv`, `fields/<sweep>/*.npz`, `mesh.npz`, `mesh.msh`(Gmsh 경로만), `solver_log.csv`,
+`extract.json`과 배치의 `batch-extract.json`, `verify.json`이다(npz도 파일 바이트로 비교한다). 3D 실행도 대상이다(MKL CBWR이 스레드 수와 무관하게 같은 결과를 낸다). 시각·호스트·경과 시간·병렬 설정이 든
 `run.json`, `batch.json`, `engine.log`, `report.html`은 대상이 아니다. 그래서 batch-extract.json에는 시각·호스트·절대 경로를 쓰지 않는다.
 
 batch.json의 `parallel`은 배치 전체의 동시 실행 설정이고, 자식 `run.json`의 `parallel`(`{threads, mkl_num_threads, jobs[, thread_changes]}`)은 그 자식이 돌 때의
@@ -315,6 +330,48 @@ I–V 바이어스 조회는 `V_<전극>`이 목표에서 1e-9 V 이내인 행 �
 `dg_diode_range=DG_DIODE_RANGE`(0.3–0.6 V)로 넘긴다. 범위 안의 열평형 점은 빼고, §0.4의 잡음 바닥
 제외 뒤 80% 이상이 비교되어야 한다. 필드나 범위의 요청 점이 빠졌거나 분모가 0이어서 계산할 수 없으면
 정상적인 0으로 대체하지 않는다.
+
+### 폭 비교
+
+폭 비교 배치는 3D 자식과 같은 단면의 2D(Gmsh) 자식을 나란히 돌려 I_3D = W·I_2D(5단계)를 확인한다.
+목록 파일에 `width_compare: [{3d: <3D 자식 레이블>, 2d: <2D 자식 레이블>}, …]`를 쓴다(항목마다 두 키만, 레이블은
+"자식 레이블"의 `<구조 name>.<solve name>`). batch.json에는 같은 차례의 `width_compare: [{"3d", "2d"}, …]`가 남는다.
+
+`load_batch`의 검사(위치 `width_compare.<i>`, 첫 줄만 `width_compare`):
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `width_compare는 compare·reference·diagnostic과 함께 쓸 수 없다` | 모델 비교 키와 함께 썼다 |
+| `모르는 자식 레이블: <이름>` | 목록의 자식에 없는 레이블이다 |
+| `3d 자식은 dimension 3이어야 한다` | `3d` 자식이 3D가 아니다 |
+| `2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다` | `2d` 자식이 2D가 아니거나 `mesh.mesher: gmsh`를 쓰지 않았다 |
+| `3d와 2d 자식의 단면·물리·스윙이 다르다: <키 경로>` | 두 자식 구조 dump에서 `name`·`dimension`·`z`·`mesh.mesher`를 뺀 표가 다르다. 경로는 처음 다른 키(예: `solve.0.bias.drain`) |
+| `레이블은 width_compare에 한 번만 쓴다` | 같은 레이블을 두 번 이상 썼다(두 번째 항목의 위치) |
+
+`write_width_extraction`이 `extract_width`의 결과를 같은 이름의 `batch-extract.json`에 원자적으로 쓴다. L별·모델 비교 형식은 그대로다.
+
+```json
+{"schema_version": 1, "kind": "width_compare", "pairs": [{"3d": "mosfet-3d-tiny.lin", "2d": "mosfet-2d-gmsh-tiny.lin",
+  "sweep": "lin", "v_d": 0.05, "width": 2e-05, "vth_3d": 0.81, "vth_2d": 0.809, "dvth": 0.001,
+  "ss_3d": 81.0, "ss_2d": 80.0, "ss_rel": 0.0125, "points": {"3d": [40, 41], "2d": [40, 41]}, "reason": null}]}
+```
+
+`pairs`는 `width_compare`의 선언 순서다. 값은 각 자식 `extract.json`의 유일한 게이트 스윕에서 읽는다(L별 추출의 자식 행과 같은 방식).
+`sweep`·`v_d`는 3D 자식 값(못 읽으면 2D 자식 값), `width`는 3D 자식 `run.json` `device.W`(cm), `vth_*`·`dvth` = `vth_3d − vth_2d`는 V,
+`ss_*`는 mV/dec, `ss_rel` = `ss_3d / ss_2d − 1`(무차원), `points`는 양쪽 V_th 보간에 쓴 point 번호다(2D는 A/cm, 3D는 A라 I_crit이
+각각 W = 1과 device.W로 정해져 V_th는 바로 비교된다). 못 구한 값은 null이고 `reason`에 `<3d|2d> <레이블>: <까닭>`을 `; `로 잇는다
+(자식 실패, extract.json 없음, 게이트 스윕이 1개가 아님, 값 없음, device.W 없음, 두 자식의 스윕 이름·V_d가 다름). 한쪽 값이 있으면 그 값은 남는다.
+batch.json에 `width_compare`가 없거나 비어 있으면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다.
+
+폭 비교 배치의 `verify.json` 카드(`opentcad.verify.cards_width`, docs/testing.md 5단계):
+
+| 카드 | 내용 |
+| --- | --- |
+| S5-1 | 쌍마다 3D 자식의 반도체 전극별 I_3D 대 W·I_2D 점별 상대 오차(§0.4). 허용 0.02 |
+|  | 모든 점이 잡음 바닥 아래라 비교 점이 0인 전극은 판정에서 빼고 `excluded` "잡음 바닥 아래(판정 제외)"·`threshold`·`i_abs_max`(A)를 남긴다. 쌍마다 판정된 전극이 하나 이상이어야 하고(없으면 판정 못 함), 0 < 덮개 < 80%인 전극은 실패다 |
+| S5-2 | 이 파일 `pairs`의 \|dvth\| ≤ 2 mV와 \|ss_rel\| ≤ 0.02 |
+| S5-3 | 각 3D 자식 verify.json의 S3-3(열평형)·S3-4(키르히호프) 통과 |
+| S5-4 | 진단(warning): 3D 자식 k* 필드의 같은 (x, y) 열마다 z 방향 ψ·n 편차의 최댓값 |
 
 ## 확장 방침
 

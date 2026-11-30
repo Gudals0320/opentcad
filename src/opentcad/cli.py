@@ -4,7 +4,7 @@
 ``batch``의 종료 코드는 ``run``과 같은 표이고(E-14) ``opentcad.batch.exit_code``가 정한다.
 
 종료 코드: 0 성공(통과 못 한 카드 없음, 해당 없음(null) 카드는 실패가 아니다), 1 입력 오류(구조 검사 실패,
-출력 폴더 거부), 2 사용법 오류(MOSFET이 아닌 구조의 ``--mesh-check`` 포함), 3 스윕 실패(리포트는 만든다),
+출력 폴더 거부), 2 사용법 오류(dimension 2 MOSFET이 아닌 구조의 ``--mesh-check`` 포함), 3 스윕 실패(리포트는 만든다),
 4 카드 실패(리포트는 만든다), 5 내부·엔진 오류(예외). 우선순위는 5 > 3 > 4다. 등급이 경고(severity warning)인 카드는
 실패해도 종료 코드에 넣지 않는다(CLI 줄과 리포트에는 "경고"로 보인다). ``check``는 0·1·2만 내고 devsim을 불러오지 않는다.
 
@@ -100,22 +100,33 @@ def _semiconductor_stats(structure: Structure) -> dict[str, AxisStats]:
 
 
 def _summary_2d(structure: Structure) -> list[str]:
+    """2D·3D MOSFET 요약. 3D는 x·y 단면 줄에 z 메쉬·메셔·3D 노드 수를 더하고 W는 z 폭이다."""
     device = structure.device
     geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)
+    stats = _semiconductor_stats(structure)
     mesh = []
-    for axis, stats in _semiconductor_stats(structure).items():
+    for axis, found in stats.items():
         mesh.append(
             f"메쉬 {axis}: 선 {len(getattr(structure.mesh, axis))}개, 노드 {len(nodes[axis])}개, "
-            f"최소 간격 {stats.min_spacing * 1e7:.4g} nm, 최대 이웃비 {stats.max_ratio:.4g}"
+            f"최소 간격 {found.min_spacing * 1e7:.4g} nm, 최대 이웃비 {found.max_ratio:.4g}"
         )
+    width = f"{geometry.W:g} cm"
+    if structure.dimension == 3:
+        layers = structure.z.n_layers
+        width = format_length(structure.z.width)
+        mesh.append(f"메쉬 z: 폭 {width}, 층 {layers}, 노드 {layers + 1}개")
+    if structure.dimension == 3 or structure.mesh.mesher == "gmsh":
+        mesh.append("메셔: gmsh")
+    if structure.dimension == 3:
+        mesh.append(f"3D 노드: {stats['x'].n_nodes * stats['y'].n_nodes * (layers + 1)}개")
     return [
         "영역:",
         *(f"  {r.name}: 재료 {r.material}, x {_span(r.x)}, y {_span(r.y)}" for r in structure.regions),
         "도핑:",
         *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, x {_span(d.x)}, y {_span(d.y)}" for d in structure.doping),
         f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, body {device.body}",
-        f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, W = {geometry.W:g} cm",
+        f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, W = {width}",
         *mesh,
         "계면: " + ", ".join(f"{name}({semi}\u2013{insulator})" for name, semi, insulator in interfaces(structure)),
         "전극:",
@@ -129,7 +140,7 @@ def _summary(structure: Structure) -> str:
         f"차원: {structure.dimension}D",
         f"온도: {structure.temperature:g} K",
     ]
-    if structure.dimension == 2:
+    if structure.dimension in (2, 3):
         lines.extend(_summary_2d(structure))
     else:
         lines.extend(
@@ -204,6 +215,8 @@ def _check(args: argparse.Namespace) -> int:
             print(_child_line(child))
         for entry in spec.compare:
             print(f"  compare: {entry.model} off {entry.off} on {entry.on}")
+        for pair in spec.width_compare:
+            print(f"  width_compare: 3d {pair.three_d} 2d {pair.two_d}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -215,7 +228,8 @@ def _check(args: argparse.Namespace) -> int:
 def _card_line(card: Card) -> str:
     value = "-" if card.value is None else f"{card.value:.3e}"
     label = "경고" if card.passed is False and card.severity == "warning" else CARD_LABEL[card.passed]
-    line = f"{card.id}  {label}  값 {value}  허용 {card.limit:.3e} {card.unit}  {card.title}"
+    limit = "-" if card.limit is None else f"{card.limit:.3e}"  # 진단 카드(S5-4)는 허용치가 없다
+    line = f"{card.id}  {label}  값 {value}  허용 {limit} {card.unit}  {card.title}"
     reason = card.details.get("reason")
     return f"{line}  ({reason})" if reason else line
 
@@ -224,8 +238,8 @@ def _run(args: argparse.Namespace) -> int:
     structure = _load(args.structure)
     if structure is None:
         return EXIT_INPUT
-    if args.mesh_check and not (structure.device is not None and structure.device.kind == "mosfet"):
-        print("sim run: --mesh-check는 MOSFET(dimension 2)에만 쓴다", file=sys.stderr)
+    if args.mesh_check and not (structure.dimension == 2 and structure.device is not None and structure.device.kind == "mosfet"):
+        print("sim run: --mesh-check는 dimension 2 MOSFET에만 쓴다", file=sys.stderr)
         return EXIT_USAGE
     out_dir = Path(args.out) / structure.name
     try:
@@ -272,8 +286,8 @@ def _batch(args: argparse.Namespace) -> int:
     spec = _load_batch(args.list)
     if spec is None:
         return EXIT_INPUT
-    if args.mesh_check and not any(batch.is_mosfet(child) for child in spec.children):
-        print("sim batch: --mesh-check는 MOSFET 자식이 있는 목록에만 쓴다", file=sys.stderr)
+    if args.mesh_check and not batch.mesh_targets(spec.children):
+        print("sim batch: --mesh-check는 dimension 2 MOSFET 자식이 있는 목록에만 쓴다", file=sys.stderr)
         return EXIT_USAGE
     start = time.monotonic()
     try:
@@ -282,6 +296,7 @@ def _batch(args: argparse.Namespace) -> int:
                 spec.children, Path(args.out), name=spec.name, jobs=args.jobs, threads=args.threads,
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
+                width_compare=spec.width_compare,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)
@@ -356,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
         "--threads", type=_threads, default=None, help="자식마다 DEVSIM 모델 평가 스레드 수(1–64, 기본은 돌고 있는 자식끼리 코어 예산을 나눠 띄울 때·끝날 때마다 다시 정하는 동적 배분, 자식마다 1–6)"
     )
     batch_cmd.add_argument(
-        "--mesh-check", action="store_true", help="L이 가장 짧은 MOSFET 자식마다 메쉬 간격을 반으로 줄인 하위 실행을 더해 S4-3을 판정"
+        "--mesh-check", action="store_true", help="L이 가장 짧은 dimension 2 MOSFET 자식마다 메쉬 간격을 반으로 줄인 하위 실행을 더해 S4-3을 판정"
     )
     batch_cmd.set_defaults(handler=_batch)
     args = parser.parse_args(argv)

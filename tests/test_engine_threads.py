@@ -123,6 +123,53 @@ def test_mkl_is_one_inside_run_when_environment_asks_for_four(runs, tmp_path):
             assert (one / name).read_bytes() == (out / name).read_bytes(), name
 
 
+def test_configure_threads_dimension_3_keys_and_share():
+    """3D: threads_available = MKL = threads, mkl_cbwr 키가 붙는다. 2D는 키가 늘지 않는다(하위 프로세스: CBWR은 프로세스 전역)."""
+    script = (
+        "import json\n"
+        "from opentcad.engine import configure_threads, load_devsim\n"
+        "ds = load_devsim()\n"
+        "out = configure_threads(ds, 3, dimension=3)\n"
+        "out['threads_available'] = ds.get_parameter(name='threads_available')\n"
+        "print('RESULT ' + json.dumps(out))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "MKL_NUM_THREADS": "1"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(next(s for s in done.stdout.splitlines() if s.startswith("RESULT "))[len("RESULT "):])
+    assert out["threads"] == out["threads_available"] == 3
+    if os.name == "nt":
+        assert out["mkl_num_threads"] == 3
+        assert out["mkl_cbwr"] == "AUTO,STRICT"
+    else:
+        assert out["mkl_cbwr"] in ("AUTO,STRICT", None)
+
+
+def test_configure_threads_dimension_2_keys_unchanged():
+    script = (
+        "from opentcad.engine import configure_threads, load_devsim\n"
+        "print('KEYS', sorted(configure_threads(load_devsim(), 2, dimension=2)))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "MKL_NUM_THREADS": "1"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "KEYS ['mkl_num_threads', 'threads']" in done.stdout
+
+
 def test_shared_ds_fixture_sets_threads_to_one_after_reset(ds):
     """B-16: fixture가 reset한 뒤 첫 조립 전에 모델 평가 스레드가 1이다(리셋이 기본값으로 되돌리므로 실제 값을 읽는다)."""
     assert ds.get_parameter(name="threads_available") == 1

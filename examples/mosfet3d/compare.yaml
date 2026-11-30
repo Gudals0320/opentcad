@@ -1,0 +1,10 @@
+# 3D = 2D × 폭 비교 배치(docs/testing.md 5단계): 3D MOSFET(L = 1 um)과 같은 단면의 2D Gmsh 자식을 나란히 풀고
+# S5-1…S5-4로 I_3D = W·I_2D, V_th·SS 차, 열평형·키르히호프, z 균일성을 본다. 쌍은 solve마다 하나(V_d = 0.05 V, V_DD).
+batch_version: 1
+name: mosfet3d-width
+children:
+  - mosfet3d.yaml
+  - mosfet2d-gmsh.yaml
+width_compare:
+  - {3d: mosfet-3d-L1p00.idvg, 2d: mosfet-2d-gmsh-L1p00.idvg}
+  - {3d: mosfet-3d-L1p00.idvg-sat, 2d: mosfet-2d-gmsh-L1p00.idvg-sat}

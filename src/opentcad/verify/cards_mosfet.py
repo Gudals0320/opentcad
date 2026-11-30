@@ -47,7 +47,7 @@ CARDS_S3: dict[str, tuple] = {
 }
 _card = card_factory(CARDS_S3)
 
-I_MIN_COEFF = 1e-10  # S3-3 I_min = 1e-10/L (A/cm), 허용치 = 1e-3 × I_min(기준 소자 L = 2 µm에서 5e-10)
+I_MIN_COEFF = 1e-10  # S3-3 I_min = 1e-10/L × W (2D A/cm, W = 1; 3D A, W = z 폭), 허용치 = 1e-3 × I_min(기준 소자 L = 2 µm에서 5e-10)
 I_MIN_FRACTION = 1e-3
 MESH_TOL = {"d_ss": 0.01, "d_mu": 0.01, "d_vth": 0.002}  # S3-5 허용(상대, 상대, V)
 VTH_TESTING = 0.946  # testing 3단계 표의 V_th 기준값(S3-6 details)
@@ -169,7 +169,7 @@ def premises(run: Run, extraction: dict) -> dict[str, str | None]:
 @dataclasses.dataclass
 class _Reference:
     vg: np.ndarray  # 선형 스윕 V_g 격자 [V]
-    i_d: np.ndarray  # Pao–Sah I_d/W [A/cm] = (I_d L/W)/L
+    i_d: np.ndarray  # Pao–Sah I_d [run.json units.terminal_current] = (I_d L/W)/L × W(2D W = 1이라 A/cm, 3D A)
     inputs: MosInputs
     i_crit: float
     length: float
@@ -191,7 +191,8 @@ def _reference(run: Run) -> _Reference:
         q=CONSTANTS["q"].value, k=CONSTANTS["k"].value, eps_0=CONSTANTS["eps_0"].value,
         eps_si_r=_param(run, si, "eps_r"), eps_ox_r=_param(run, ox, "eps_r"), n_i=_param(run, si, "n_i"),
     )
-    return _Reference(vg, drain_current(vg, inputs) / device["L"], inputs,
+    # 실행 전류·I_crit와 같은 단위가 되게 W를 곱한다(I_crit = 1e-7 W/L)
+    return _Reference(vg, drain_current(vg, inputs) / device["L"] * device["W"], inputs,
                       critical_current(device["L"], device["W"]), device["L"], device["W"])
 
 
@@ -233,7 +234,7 @@ def card_s3_2(d: Run, extraction: dict):
 
 @_card("S3-3")
 def _judge_s3_3(d: Run):
-    i_min = I_MIN_COEFF / d.device["L"]
+    i_min = I_MIN_COEFF / d.device["L"] * d.device["W"]
     per_contact: dict[str, float] = {}
     for sweep in d.sweeps.values():
         zeros = zero_bias_points(sweep)
@@ -248,13 +249,15 @@ def _judge_s3_3(d: Run):
 
 
 def card_s3_3(d: Run) -> Card:
-    """모든 스윕의 모든 전극 0 V 점에서 전극마다 |I_c|의 최댓값. 허용치는 1e-3 I_min, I_min = 1e-10/L(A/cm)다.
+    """모든 스윕의 모든 전극 0 V 점에서 전극마다 |I_c|의 최댓값. 허용치는 1e-3 I_min, I_min = 1e-10/L × W다.
+    단위는 run.json ``units.terminal_current``다(2D A/cm는 W = 1 cm당, 3D A는 W = z 폭).
 
     표의 5e-10은 기준 소자(L = 2 µm)의 값이고, 카드의 limit는 그 실행의 L로 다시 구한다.
     """
     card = _judge_s3_3(d)
     if "i_min" in card.details:
         card.limit = I_MIN_FRACTION * card.details["i_min"]
+    card.unit = d.meta["units"]["terminal_current"]
     return card
 
 

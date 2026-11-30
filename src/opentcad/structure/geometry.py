@@ -229,7 +229,7 @@ def mosfet_geometry(structure: Structure) -> MosfetGeometry:
     return MosfetGeometry(
         L=length,
         t_ox=t_ox,
-        W=1.0,
+        W=structure.z.width if structure.dimension == 3 else 1.0,  # 3D는 z 폭, 1D·2D는 단위 폭 1 cm
         x_j=x_j,
         n_a=n_a,
         n_d=source.conc,
