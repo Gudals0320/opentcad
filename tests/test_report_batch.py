@@ -536,3 +536,20 @@ def test_fulljac_section_has_the_same_content_as_the_philips_section(tmp_path):
     assert TURN_ON_ORDER in sections[fulljac]
     renamed = sections[fulljac].replace(fulljac, philips).replace(re.sub(r"[^A-Za-z0-9]+", "-", fulljac), re.sub(r"[^A-Za-z0-9]+", "-", philips))
     assert renamed == sections[philips]
+
+
+def test_width_contact_table_shows_excluded_electrode_as_excluded_not_failed():
+    """S5-1이 잡음 바닥 아래로 뺀 전극은 중립 행의 '판정 제외'이고, 일부만 덮인 실패 전극은 그대로 fail 행이다."""
+    sweep = {"coverage": 1.0, "n_compared": 5, "n_excluded": 0}
+    excluded_text = "잡음 바닥 아래(판정 제외)"
+    card = {"details": {"pairs": {"w": {"contacts": {
+        "gate": {"status": "비교 불가(잡음)", "e_max": None, "sweeps": {"s": sweep},
+                 "excluded": excluded_text, "threshold": 1.5e-12, "i_abs_max": 3.0e-14},
+        "drain": {"status": "ok", "e_max": 0.5, "sweeps": {"s": {"coverage": 0.4, "n_compared": 2, "n_excluded": 3}}},
+    }}}}}
+    rows = {m.group(1): m.group(0) for m in re.finditer(r'<tr[^>]*><th scope="row">(\w+)</th>.*?</tr>',
+                                                         report_batch._width_contact_rows(card, "w", "s"), re.S)}
+    assert 'class="fail"' not in rows["gate"]
+    assert "판정 제외" in rows["gate"] and excluded_text in rows["gate"]
+    assert report_batch._num(3.0e-14) in rows["gate"] and report_batch._num(1.5e-12) in rows["gate"]
+    assert 'class="fail"' in rows["drain"]

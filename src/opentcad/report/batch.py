@@ -945,6 +945,13 @@ def _width_contact_rows(card: dict | None, key: str, solve: str | None) -> str:
         sweep = (info.get("sweeps") or {}).get(solve) or {}
         coverage = _finite(sweep.get("coverage"))
         e_max = _finite(info.get("e_max"))
+        if info.get("excluded"):
+            # 전 스윕이 잡음 바닥 아래라 S5-1이 판정에서 뺀 전극: 실패가 아니라 중립 행이다.
+            out.append(f'<tr><th scope="row">{_esc(contact)}</th>{_cell(e_max)}'
+                       f'<td class="num">{"-" if coverage is None else f"{coverage:.1%}"}</td>{_cell(sweep.get("n_compared"))}'
+                       f'{_cell(sweep.get("n_excluded"))}<td>{_badge("na", "판정 제외")}<small>{_esc(info["excluded"])}; '
+                       f'max |I| {_num(_finite(info.get("i_abs_max")))} A, 문턱 {_num(_finite(info.get("threshold")))} A</small></td></tr>')
+            continue
         ok = info.get("status") == "ok" and e_max is not None and e_max <= S5_1_LIMIT
         kind, text = STATUS_LABEL[ok]
         out.append(f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(contact)}</th>{_cell(e_max)}'
