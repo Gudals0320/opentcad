@@ -215,6 +215,8 @@ def _check(args: argparse.Namespace) -> int:
             print(_child_line(child))
         for entry in spec.compare:
             print(f"  compare: {entry.model} off {entry.off} on {entry.on}")
+        for pair in spec.width_compare:
+            print(f"  width_compare: 3d {pair.three_d} 2d {pair.two_d}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -226,7 +228,8 @@ def _check(args: argparse.Namespace) -> int:
 def _card_line(card: Card) -> str:
     value = "-" if card.value is None else f"{card.value:.3e}"
     label = "경고" if card.passed is False and card.severity == "warning" else CARD_LABEL[card.passed]
-    line = f"{card.id}  {label}  값 {value}  허용 {card.limit:.3e} {card.unit}  {card.title}"
+    limit = "-" if card.limit is None else f"{card.limit:.3e}"  # 진단 카드(S5-4)는 허용치가 없다
+    line = f"{card.id}  {label}  값 {value}  허용 {limit} {card.unit}  {card.title}"
     reason = card.details.get("reason")
     return f"{line}  ({reason})" if reason else line
 
@@ -293,6 +296,7 @@ def _batch(args: argparse.Namespace) -> int:
                 spec.children, Path(args.out), name=spec.name, jobs=args.jobs, threads=args.threads,
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
+                width_compare=spec.width_compare,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)

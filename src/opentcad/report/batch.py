@@ -7,6 +7,8 @@ Liu 참고값(ΔV_th·DIBL)만 카드와 같은 함수(`verify.analytic.liu_inpu
 
 모델 비교 배치(batch-extract.json kind `model_compare`, 계획 B-15)는 같은 머리·카드·자식 절에 L 절 대신 모델마다 한 절(겹친 곡선, 차이 표, 바뀌지 않을 곳,
 그 모델 카드, 점별 Newton 반복)과 진단 자식 표를 쓴다. 4a 배치의 출력 바이트는 그대로다.
+폭 비교 배치(kind `width_compare`, 5단계)는 같은 머리·카드·자식 절에 width_compare 쌍마다 한 절(I_3D와 W·I_2D 겹친 I_d–V_g, 점별 e_k,
+전극별 S5-1, V_th·SS 표, S5-4 표)을 쓴다. 전류 단위는 A다(2D 자식 전류 A/cm에 3D 자식 W(cm)를 곱한다).
 """
 
 from __future__ import annotations
@@ -41,11 +43,13 @@ from opentcad.report.html import (
     _num,
 )
 from opentcad.results import ResultsError, Run, load_batch_meta, load_run
-from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND
+from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND, WIDTH_COMPARE_KIND
 from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fixed_bias_rows
 from opentcad.structure import load_structure
 from opentcad.verify.analytic import liu_inputs, liu_reference
 from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VS_FULLJAC, VTH_L0P50_LIN
+from opentcad.verify.cards_width import S5_1_LIMIT
+from opentcad.verify.compare import compare_currents
 
 UM_PER_CM = 1e4
 NM_PER_CM = 1e7
@@ -885,6 +889,167 @@ def _compare_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict])
     )
 
 
+# 폭 비교(5단계) ---------------------------------------------------------------------------------
+
+WIDTH_PAGE = Template(_PAGE_HEAD + "$pairs\n" + _PAGE_CHILDREN)
+WIDTH_SIDES = ("3d", "2d")
+
+
+def _width_curves(runs: dict[str, tuple[Run | None, str | None]], pair: dict, solve: str | None,
+                  width: float | None) -> tuple[dict[str, Curve | None], list[str]]:
+    """쌍 하나의 (I_3D, W·I_2D) 드레인 곡선(A)과 못 그린 쪽의 까닭. W가 없으면 2D 곡선은 그리지 않는다."""
+    curves: dict[str, Curve | None] = {}
+    reasons = []
+    for side in WIDTH_SIDES:
+        run, why = runs[side]
+        curves[side] = None
+        if run is not None:
+            try:
+                curve = _sweep_curve(run, solve, role="drain")
+                if side == "2d":
+                    if width is None:
+                        raise _Unreadable("3D 자식 W가 없어 W·I_2D를 낼 수 없다")
+                    curve = Curve(curve.x, curve.y * width)
+                curves[side] = curve
+            except _READ_ERRORS as exc:
+                why = f"{pair[side]}: {_read_reason(exc)}"
+        if why:
+            reasons.append(why)
+    return curves, reasons
+
+
+def _width_errors(runs: dict[str, tuple[Run | None, str | None]], solve: str | None, width: float | None) -> dict[str, Curve]:
+    """3D 자식 반도체 전극마다 점별 e_k = |I_3D − W·I_2D| / |W·I_2D| 대 V_g. S5-1과 같은 `compare_currents`로 바닥 아래 점은 뺀다."""
+    run3, run2 = runs["3d"][0], runs["2d"][0]
+    if run3 is None or run2 is None:
+        raise _Unreadable("; ".join(why for _, why in runs.values() if why))
+    if width is None:
+        raise _Unreadable("3D 자식 W가 없다")
+    volts = _point_biases(run3, solve)
+    series = {}
+    for contact in (c["name"] for c in run3.meta["mesh"]["contacts"] if c.get("type") == "ohmic"):
+        entry = compare_currents(run3, run2, current=contact, scale_b=width).per_sweep[solve]
+        points = [k for k in entry["compared"] if k in volts]
+        series[contact] = Curve(np.array([volts[k] for k in points]), np.array([entry["e"][k] for k in points]))
+    return series
+
+
+def _width_contact_rows(card: dict | None, key: str, solve: str | None) -> str:
+    """S5-1 카드 세부에서 이 쌍의 전극마다 e_max·덮개·비교한 점·제외한 점·상태 한 줄."""
+    details = (card or {}).get("details") or {}
+    row = (details.get("pairs") or {}).get(key)
+    if not row:
+        return f'<tr><td colspan="6">{_esc(details.get("reason") or "S5-1 카드에 이 쌍이 없다")}</td></tr>'
+    out = []
+    for contact, info in (row.get("contacts") or {}).items():
+        sweep = (info.get("sweeps") or {}).get(solve) or {}
+        coverage = _finite(sweep.get("coverage"))
+        e_max = _finite(info.get("e_max"))
+        ok = info.get("status") == "ok" and e_max is not None and e_max <= S5_1_LIMIT
+        kind, text = STATUS_LABEL[ok]
+        out.append(f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(contact)}</th>{_cell(e_max)}'
+                   f'<td class="num">{"-" if coverage is None else f"{coverage:.1%}"}</td>{_cell(sweep.get("n_compared"))}'
+                   f'{_cell(sweep.get("n_excluded"))}<td>{_badge(kind, text)}<small>{_esc(info.get("status"))}</small></td></tr>')
+    return "\n".join(out) or '<tr><td colspan="6">전극이 없다</td></tr>'
+
+
+def _width_value_row(row: dict | None, check: dict | None) -> str:
+    """batch-extract.json 쌍 행(V_th V, SS mV/dec)과 S5-2 판정 한 줄."""
+    if row is None:
+        return '<tr><td colspan="10">batch-extract.json에 이 쌍이 없다</td></tr>'
+    dvth = _finite(row.get("dvth"))
+    if check is None or "passed" not in check:
+        judge = f'<td>{_badge("na", "해당 없음")}</td>'
+    else:
+        kind, label = STATUS_LABEL[bool(check["passed"])]
+        judge = f"<td>{_badge(kind, label)}</td>"
+    return (f'<tr><th scope="row">{_esc(row.get("sweep") or "-")}</th>{_cell(row.get("v_d"))}{_cell(row.get("vth_3d"))}'
+            f'{_cell(row.get("vth_2d"))}{_cell(None if dvth is None else dvth * 1e3)}{_cell(row.get("ss_3d"))}'
+            f'{_cell(row.get("ss_2d"))}{_cell(row.get("ss_rel"))}{judge}<td>{_esc(row.get("reason") or "-")}</td></tr>')
+
+
+def _xy_um(at: dict | None) -> str:
+    if not at or not isinstance(at.get("xy"), list):
+        return "-"
+    return f"{at.get('region')} (" + ", ".join(_num(v * UM_PER_CM) for v in at["xy"]) + ")"
+
+
+def _width_uniformity_row(card: dict | None, label: str) -> str:
+    """S5-4 카드 세부에서 3D 자식 하나의 z 방향 최대 차(진단) 한 줄. 위치는 영역과 (x, y) µm다."""
+    details = (card or {}).get("details") or {}
+    row = (details.get("children") or {}).get(label)
+    if not row:
+        return f'<tr><td colspan="6">{_esc(details.get("reason") or "S5-4 카드에 이 자식이 없다")}</td></tr>'
+    return (f'<tr><th scope="row">{_esc(row.get("sweep"))}</th>{_cell(row.get("point"))}{_cell(row.get("dpsi_max"))}'
+            f'<td>{_esc(_xy_um(row.get("dpsi_at")))}</td>{_cell(row.get("dn_rel_max"))}<td>{_esc(_xy_um(row.get("dn_at")))}</td></tr>')
+
+
+def _width_section(index: int, batch_dir: Path, children: dict[str, dict], pair: dict, row: dict | None,
+                   cards: dict[str, dict]) -> str:
+    """width_compare 쌍 하나의 절: 겹친 I_d–V_g(A), 점별 e_k, 전극별 S5-1, V_th·SS 표, S5-4 표."""
+    runs = {side: _compare_run(batch_dir, children, pair[side]) for side in WIDTH_SIDES}
+    solve = (children.get(pair["3d"]) or {}).get("solve")
+    width = _finite((row or {}).get("width"))
+    key = f"{pair['3d']}|{pair['2d']}"
+    bias = _bias_text({"off": runs["3d"], "on": runs["2d"]}, {"off": solve, "on": (children.get(pair["2d"]) or {}).get("solve")})
+    width_text = "-" if width is None else _num(width * UM_PER_CM)
+
+    curves, reasons = _width_curves(runs, pair, solve, width)
+    overlay = _figure(
+        figures_compare.overlay(curves["3d"], curves["2d"], xlabel="$V_g$ (V)", ylabel="$|I_d|$ (A)", title="Id-Vg (log)",
+                                log_y=True, labels=("3D", "W x 2D")),
+        ("I_3D와 W·I_2D 겹친 |I_d|–V_g 로그 그래프",
+         f"|I_d|–V_g(로그 축, A). 3D 자식 점·실선, 2D 자식 전류(A/cm) × W = {width_text} µm x·파선.{bias}"),
+        "; ".join(reasons))
+    try:
+        series, why = _width_errors(runs, solve, width), ""
+    except (*_READ_ERRORS, TypeError) as exc:
+        series, why = {}, _read_reason(exc)
+    if not why and not any(len(c.x) for c in series.values()):
+        why = "바닥 위에서 비교한 점이 없다"
+    errors = _figure(
+        figures_compare.pointwise_error(series, limit=S5_1_LIMIT, xlabel="$V_g$ (V)"),
+        ("점별 상대 오차 e_k 대 V_g 로그 그래프",
+         (f"전극마다 e_k = |I_3D − W·I_2D| / |W·I_2D| 대 V_g(로그 축). 일점쇄선은 허용 {S5_1_LIMIT:.0%}. "
+          "잡음 바닥(1000 × max(I_floor,3D, W·I_floor,2D)) 아래 점과 e_k = 0인 점은 뺀다.")),
+        why)
+    check = ((cards.get("S5-2") or {}).get("details") or {}).get("pairs", {}).get(f"{key}|{(row or {}).get('sweep')}")
+    parts = [
+        f'<section id="width-{index}">', f"<h2>{_esc(pair['3d'])} ↔ {_esc(pair['2d'])}</h2>",
+        f'<p class="sub">W = {width_text} µm(3D 자식 run.json device.W). 전류 단위 A.</p>',
+        "<h3>겹친 I_d–V_g와 점별 오차</h3>", f'<div class="figs">\n{overlay}\n{errors}\n</div>',
+        "<h3>전극별 S5-1</h3>",
+        _table(_headers("전극", "e_max", "덮개", "비교한 점", "제외한 점", "판정"), _width_contact_rows(cards.get("S5-1"), key, solve)),
+        "<h3>V_th·SS</h3>",
+        _table(_headers("스윌", "V_d (V)", "V_th 3D (V)", "V_th 2D (V)", "ΔV_th (mV)", "SS 3D (mV/dec)", "SS 2D (mV/dec)",
+                        "SS 상대차", "S5-2", "까닭"), _width_value_row(row, check), "wide xwide"),
+        "<h3>z 균일성(S5-4, 진단)</h3>",
+        _table(_headers("스윌", "점", "max Δψ_z (V)", "위치 (µm)", "max Δn/n", "위치 (µm)"),
+               _width_uniformity_row(cards.get("S5-4"), pair["3d"])),
+        "</section>",
+    ]
+    return "\n".join(parts)
+
+
+def _width_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) -> str:
+    children = {c["label"]: c for c in meta["children"]}
+    pairs = [p for p in meta.get("width_compare") or [] if isinstance(p, dict)]
+    rows = [r for r in extract.get("pairs") or [] if isinstance(r, dict)]
+    by_id = {c["id"]: c for c in cards}
+    sections = [
+        _width_section(i, batch_dir, children, pair,
+                       next((r for r in rows if (r.get("3d"), r.get("2d")) == (pair["3d"], pair["2d"])), None), by_id)
+        for i, pair in enumerate(pairs)
+    ]
+    stats, _ = _summary(meta, cards)
+    return WIDTH_PAGE.substitute(
+        title=_esc(meta["name"]), css=CSS + MOSFET_CSS + BATCH_CSS + COMPARE_CSS,
+        subtitle=f"폭 비교 배치 · 쌍 {len(pairs)}개", stats=stats,
+        cards="\n".join(_card_row(c) for c in cards), pairs="\n".join(sections),
+        children="\n".join(_child_row(batch_dir, c, {}) for c in meta["children"]),
+    )
+
+
 def _write_report(batch_dir: Path, page: str) -> Path:
     path = batch_dir / "report.html"
     with path.open("w", encoding="utf-8", newline="\n") as fh:
@@ -904,6 +1069,8 @@ def build_batch_report(batch_dir: Path) -> Path:
     cards = verify["cards"]
     if extract.get("kind") == MODEL_COMPARE_KIND:
         return _write_report(batch_dir, _compare_page(batch_dir, meta, extract, cards))
+    if extract.get("kind") == WIDTH_COMPARE_KIND:
+        return _write_report(batch_dir, _width_page(batch_dir, meta, extract, cards))
     children = {c["label"]: c for c in meta["children"]}
     points, liu_why = _points(batch_dir, children, extract)
     v_dd = _finite(extract.get("v_dd"))

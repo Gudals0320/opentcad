@@ -9,6 +9,8 @@
 
 모델 비교 배치(``compare``·``reference``·``diagnostic``이 있는 목록, B-12)는 같은 순서에서 배치 추출을 ``extract_comparisons``(batch-extract.json
 ``model_compare``), 배치 카드를 S4-4·S4-5(``run_cards_compare``)로 바꾼다. 4a L 추출과 S4-1…S4-3은 만들지 않는다.
+폭 비교 배치(``width_compare``가 있는 목록, 5단계)는 배치 추출을 ``write_width_extraction``(batch-extract.json ``width_compare``),
+배치 카드를 S5-1…S5-4(``run_cards_width``)로 바꾼다.
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 작업은 큰 것부터 띄우고(LPT) ``threads``를 주지 않으면 돌고 있는 자식의 스레드 수를 띄울 때·끝날 때마다 공유 값으로 다시 나눠
@@ -52,13 +54,21 @@ from opentcad.results import (
     write_batch_meta,
     write_comparison_extraction,
 )
-from opentcad.results.batch import LENGTH_RTOL, load_batch_meta
+from opentcad.results.batch import LENGTH_RTOL, load_batch_meta, write_width_extraction
 from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
-from opentcad.structure.batch import _RESERVED_LABELS
+from opentcad.structure.batch import _RESERVED_LABELS, WidthEntry
 from opentcad.structure.mesh import TOLERANCE
 from opentcad.structure.schema import MeshLine, RunName
-from opentcad.verify import Card, run_cards_batch, run_cards_compare, write_verify_batch, write_verify_compare
+from opentcad.verify import (
+    Card,
+    run_cards_batch,
+    run_cards_compare,
+    run_cards_width,
+    write_verify_batch,
+    write_verify_compare,
+    write_verify_width,
+)
 from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
 
 NOT_REGISTERED = "기준 실패로 등록 안 함"
@@ -481,6 +491,7 @@ def run_batch(
     compare: Sequence[CompareEntry] = (),
     reference: Mapping[str, ReferenceDir] | None = None,
     diagnostic: Sequence[str] = (),
+    width_compare: Sequence[WidthEntry] = (),
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
@@ -492,11 +503,16 @@ def run_batch(
     ``compare``·``reference``·``diagnostic``(``BatchSpec``의 같은 이름 필드, 기본은 4a 호출)가 하나라도 있으면 모델 비교 배치다:
     batch.json에 세 값을 남기고(``reference``는 목록에 쓴 경로 ``path``와 풀어 쓴 절대 경로 ``path_abs``, 검토 r10 B2) 배치 추출·카드는
     비교 쪽(``extract_comparisons``, S4-4·S4-5)이다. 진단 자식은 종료 코드와 batch.json ``status``에서 빠진다.
+    ``width_compare``(``BatchSpec``의 같은 이름 필드)가 있으면 폭 비교 배치다: batch.json에 ``width_compare: [{"3d", "2d"}]``를 남기고
+    배치 추출·카드는 폭 비교 쪽(``write_width_extraction``, S5-1…S5-4)이다. 종료 코드 규칙은 같다(경고 카드 S5-4는 넣지 않는다).
+    모델 비교 키와 함께 주면 ValueError다.
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
     reference = dict(reference or {})
     comparing = bool(compare or reference or diagnostic)
+    if comparing and width_compare:
+        raise ValueError("width_compare는 compare·reference·diagnostic과 함께 쓸 수 없다")
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
         raise ValueError("mesh_check는 dimension 2 MOSFET 자식이 있어야 한다")
@@ -557,6 +573,8 @@ def run_batch(
         meta["compare"] = [{"model": e.model, "off": e.off, "on": e.on, "invariant": e.invariant} for e in compare]
         meta["reference"] = {label: {"path": ref.path, "path_abs": str(ref.resolved)} for label, ref in reference.items()}
         meta["diagnostic"] = list(diagnostic)
+    if width_compare:
+        meta["width_compare"] = [{"3d": e.three_d, "2d": e.two_d} for e in width_compare]
     write_batch_meta(batch_dir, meta)
     try:
         _run_pool(schedule, jobs, None if dynamic else threads)
@@ -582,6 +600,10 @@ def run_batch(
             write_comparison_extraction(batch_dir, ii_diode_range=II_DIODE_RANGE, dg_diode_range=DG_DIODE_RANGE)
             cards = run_cards_compare(batch_dir)
             write_verify_compare(batch_dir, cards)
+        elif width_compare:
+            write_width_extraction(batch_dir)
+            cards = run_cards_width(batch_dir)
+            write_verify_width(batch_dir, cards)
         else:
             write_batch_extraction(batch_dir)
             cards = run_cards_batch(batch_dir)

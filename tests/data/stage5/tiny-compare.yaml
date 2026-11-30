@@ -1,0 +1,8 @@
+# 5단계 폭 비교 스모크: tiny3d.yaml과 같은 단면의 tiny2d-gmsh.yaml을 나란히 풀어 S5-1…S5-4를 본다(전체 스윕, slow).
+batch_version: 1
+name: tiny-width
+children:
+  - tiny3d.yaml
+  - tiny2d-gmsh.yaml
+width_compare:
+  - {3d: mosfet-3d-tiny.lin, 2d: mosfet-2d-gmsh-tiny.lin}
