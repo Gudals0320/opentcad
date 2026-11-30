@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 5단계 준비: Gmsh 3D 브리프(폭 방향 균일 3D MOSFET, 3D = 2D × 폭 검증 S5-1…S5-4). 3D 스레드 규칙(MKL 다중 스레드)과 메모리로 정하는 동시 수를 함께 정한다(`docs/experiments/devsim-parallel.md` "3D와 지표 추출")
+- 5단계 계획(OMO ulw-plan, 브리프 `.omo/briefs/m5-3d.md`): Gmsh 3D 구조·메쉬, S5-1…S5-4(3D = 2D × 폭), 3D 스레드·메모리 규칙, 메모리 어림 계수를 실측에 맞게 키움(사람 결정)
 
 ## 다음
 
@@ -15,8 +15,6 @@
 
 ## 열린 결정
 
-- DEVSIM upstream 제안 둘: Fermi.cc의 Joyce–Dixon 계수 결함, mos_physics.py의 Eparallel Electrons·Holes 도함수 누락(fulljac로 1e-12 이차 수렴이 근거). 언제·어떻게 올릴지 정한다
-- B-16 메모리 어림 고침(사람 확인 필요): 모델 켠 자식의 실측이 어림의 1.6–2.5배(1D 약 3.5배)다(`docs/experiments/devsim-parallel.md` "모델 켠 자식의 메모리"). 계수를 모델 켠 자식에 맞출지, 운용 규칙(가용 − 1 GiB ≥ 2.9 × jobs)으로 둘지 정한다. 기본값이 바뀐다
 - 배치 스케줄 재측정: meshcheck 배치 전후(1.117배 느림, 원인 못 가름)를 전·후 번갈아 두 번씩, 다른 프로세스 CPU를 함께 기록하며 다시 잰다
 - density gradient 역방향 수렴: 판정 밖 진단이다. 보장할지 정한다
 - 급접합 모서리 메쉬 연구: S4-3 반분 차가 x·y 두 축에서 비슷하게 온다. 접합 모서리 국소 세분을 언제 볼지 정한다

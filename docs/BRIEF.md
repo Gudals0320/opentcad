@@ -62,3 +62,4 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 구조 파일 형식 | `examples/diode1d.yaml`(공통)·`examples/mosfet2d.yaml`(2D) 머리의 규칙: 축별 구간, 반열린 구간 [시작, 끝), 단위 표기, 구조·물리·스윕을 한 파일에. 2D는 x·y 상자, 선분 전극(게이트 `oxide`), `device:` MOSFET 역할, 고정 바이어스 `bias:`, 구간 간격 `segments:`. 배치 목록은 `batch_version`과 구조 파일 목록이고 solve마다 자식 하나다 | 1D·2D·3D가 같은 형식을 쓰고 `sim run <파일>` 하나로 돈다 |
 | 작업 방식 | head 세션이 구조, 판정 기준, 라이브러리 검증, 문서·결정, 검토와 main 병합을 맡는다. 기능 구현은 OMO 워커가 단계마다 새로 만든 별도 워크트리(브랜치 `omo/<단계>`)에서 하고, 병합 뒤 보드 merger가 그 워크트리를 지운다. 에이전트 규칙은 AGENTS.md에 둔다 | 실행은 체크아웃된 브랜치에 바로 합치므로 main과 떼어 둔다. main은 단계가 끝날 때 origin(GitHub 공개 저장소)에 올린다 |
 | 만들지 않을 것 | 공정 시뮬레이션, 원자 단위 계산, NEGF 양자 수송(양자 효과는 density gradient까지), 구조 GUI 편집기(v1), 상용 TCAD 파일 형식 호환, 필요성이 입증되기 전의 엔진 재작성 | 범위 고정 |
+| DEVSIM upstream | 찾은 DEVSIM 결함(Fermi.cc 계수, mos_physics.py Eparallel 도함수 누락)은 `docs/research/devsim-upstream.md`에 재현 값과 함께 두고, opentcad가 안정된 뒤 이슈·PR로 올린다 | DEVSIM 위에서 계속 고쳐 가므로 지금은 자체 식으로 피해 가고 기록만 잘 남긴다 |
