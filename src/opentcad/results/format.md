@@ -12,6 +12,7 @@ runs/<name>/
   run.json              실행 요약(아래). 시작 때 status running으로 쓰고 끝에 바꿔 쓴다
   input.yaml            실행에 쓴 구조 파일 원문
   mesh.npz              메쉬·정적 양(영역별)
+  mesh.msh              Gmsh 메쉬 경로(3D, 2D mesh.mesher: gmsh)만. msh 2.2, 같은 입력이면 바이트가 같다
   <sweep>.iv.csv        스윕별 I-V 표(수렴한 요청 점만)
   solver_log.csv        모든 시도의 수렴 기록(long 형식)
   engine.log            엔진 출력(선택)
@@ -38,11 +39,11 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `dimension` | 1, 2, 3 |
 | `device` | 소자 메타 dict 또는 null(아래 "device"). 읽는 쪽은 null·키 없음을 `{"kind": "diode"}`로 본다 |
 | `status` | `"running"`(시작 때), `"ok"`, `"failed"`. running인 실행도 읽히며 `Run.meta["status"]`로 보인다 |
-| `units` | `{length: cm, potential: V, concentration: cm^-3, edge_current_density: A/cm^2, terminal_current: A/cm^2(1D) 또는 A/cm(2D)}`(아래 "단자 전류 단위") |
+| `units` | `{length: cm, potential: V, concentration: cm^-3, edge_current_density: A/cm^2, terminal_current: A/cm^2(1D), A/cm(2D) 또는 A(3D)}`(아래 "단자 전류 단위") |
 | `current_method` | `"contact_current"`(DEVSIM) 또는 `"recombination_integral"`(참조 솔버) |
 | `precision` | `{extended_solver, extended_model, extended_equation}`(없으면 null) |
 | `solver_settings` | 수렴 허용치·반복 상한·최소 스텝 등 자유 dict(없으면 null) |
-| `parallel` | `{threads, mkl_num_threads, jobs[, thread_changes]}`. DEVSIM 모델 평가 스레드 수(시작 값), 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. `thread_changes`는 배치가 스레드를 동적으로 나눠 준 실행(batch.json `parallel.threads_policy`가 `"dynamic"`)에만 있고, solve 직전에 공유 값이 달라져 스레드 수를 바꾼 기록 `[solve 차례 번호, 그 solve의 바이어스 점 번호 또는 null, 새 값]`의 목록이다(차례 번호는 열평형 solve부터 센 1부터의 모든 solve, 점 번호는 solver_log.csv의 point 칸과 같아 열평형과 반분 중간 시도는 null, 바뀐 적이 없으면 빈 목록). 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
+| `parallel` | `{threads, mkl_num_threads, jobs[, mkl_cbwr][, thread_changes]}`. `mkl_cbwr`는 3D에만 있다(아래 "3D"). DEVSIM 모델 평가 스레드 수(시작 값), 실행 중 MKL 스레드 수(MKL이 아니면 null), 이 실행이 속한 동시 실행 수. `thread_changes`는 배치가 스레드를 동적으로 나눠 준 실행(batch.json `parallel.threads_policy`가 `"dynamic"`)에만 있고, solve 직전에 공유 값이 달라져 스레드 수를 바꾼 기록 `[solve 차례 번호, 그 solve의 바이어스 점 번호 또는 null, 새 값]`의 목록이다(차례 번호는 열평형 solve부터 센 1부터의 모든 solve, 점 번호는 solver_log.csv의 point 칸과 같아 열평형과 반분 중간 시도는 null, 바뀐 적이 없으면 빈 목록). 기록용이며 시험·카드는 이 키를 판정에 쓰지 않는다(없으면 null) |
 | `temperature` | K |
 | `parameters` | `{재료: {이름: {value, unit, source}}}`. 실제로 쓴 값과 출처 |
 | `structure` | 검증된 구조의 내부 단위 dump |
@@ -118,9 +119,19 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 `Electrons`·`Holes`·`USRH`·전류 edge 양은 없다). 읽는 쪽은 영역마다 있는 양만 `Fields.node`·`Fields.edge`에 담고, 각 배열 길이를
 그 영역의 노드·edge 수와 대조한다(어긋나면 `ResultsError` "배열 길이 불일치").
 
+## 3D
+
+3D 실행도 같은 파일·키를 쓴다. 영역마다 `coords`는 (N, 3)(x, y, z, cm), `elements`는 (M, 4) 사면체의 노드 번호(영역 안 번호)다.
+사면체는 x–y 단면의 삼각형을 z 층마다 Kuhn 순서로 셋씩 나눈 것이고(`structure/gmsh_mesh.md` 식 (2)), 전극·계면 요소는 삼각형이다.
+메쉬는 결과 폴더의 `mesh.msh`로 쓰고 DEVSIM이 그 파일을 읽는다(공기 영역 없음). 필드 저장 점은 2D 규칙(점 0·격자 마지막 점·선형 게이트 스윌의 k*)이다.
+`run.json` `parallel`에 `mkl_cbwr`(MKL CBWR 모드 `"AUTO,STRICT"`, MKL이 아니면 null)가 더해지고, `mkl_num_threads`는 스레드 몫(`threads`와 같은 값)이다.
+`solver_settings`에는 2D와 같은 `mesh`와 `mesher: "gmsh"`가 있다. 2D도 `mesh.mesher: gmsh`로 돌린 실행만 `mesher`와 `mesh.msh`가 있고,
+DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
+
 ## 단자 전류 단위
 
-`units.terminal_current`는 1D가 `A/cm^2`, 2D가 `A/cm`(소자 폭 W = 1 cm당 전류)이다. `units.edge_current_density`는 둘 다 `A/cm^2`다.
+`units.terminal_current`는 1D가 `A/cm^2`, 2D가 `A/cm`(소자 폭 W = 1 cm당 전류), 3D가 `A`(z 폭 W인 소자 전체 전류)다.
+같은 단면이면 3D 전류는 W × 2D 전류다. `units.edge_current_density`는 모두 `A/cm^2`다.
 
 ## 산화막 전극
 
@@ -146,7 +157,7 @@ run이 메쉬 바깥에 두르는 공기 영역(D-6)은 실행 안에서만 쓰�
 
 `run.json` `device`: 1D는 `{"kind": "diode"}`(또는 null·키 없음). MOSFET은
 `{kind, channel, roles: {gate, source, drain, body}, L, t_ox, W, C_ox, x_j, n_a, n_d, gate_region, semiconductor_region}`이고
-길이 cm, `C_ox` F/cm^2, 농도 cm^-3, `W` = 1.0 cm이다. `L`은 source 쪽 n+ 상자 끝과 drain 쪽 n+ 상자 시작 사이의 거리,
+길이 cm, `C_ox` F/cm^2, 농도 cm^-3이다. `W`는 3D가 구조 파일의 z 폭(`z.width`), 1D·2D가 1.0 cm이다. `L`은 source 쪽 n+ 상자 끝과 drain 쪽 n+ 상자 시작 사이의 거리,
 `t_ox`는 gate 전극이 놓인 절연체 영역의 y 폭, `C_ox` = ε_ox/`t_ox`다. `Run.device`는 값이 없으면 `{"kind": "diode"}`를 준다.
 
 ## mesh-half 하위 실행
@@ -264,8 +275,8 @@ L 행: L(상대 1e-9로 같은 값을 묶음) 내림차순으로 `{L, labels: {l
 
 ### 바이트 불변과 `parallel`
 
-같은 입력이면 스레드 수·동시 자식 수가 달라도 같아야 하는 파일은 자식의 `<sweep>.iv.csv`, `fields/<sweep>/*.npz`, `mesh.npz`, `solver_log.csv`,
-`extract.json`과 배치의 `batch-extract.json`, `verify.json`이다(npz도 파일 바이트로 비교한다). 시각·호스트·경과 시간·병렬 설정이 든
+같은 입력이면 스레드 수·동시 자식 수가 달라도 같아야 하는 파일은 자식의 `<sweep>.iv.csv`, `fields/<sweep>/*.npz`, `mesh.npz`, `mesh.msh`(Gmsh 경로만), `solver_log.csv`,
+`extract.json`과 배치의 `batch-extract.json`, `verify.json`이다(npz도 파일 바이트로 비교한다). 3D 실행도 대상이다(MKL CBWR이 스레드 수와 무관하게 같은 결과를 낸다). 시각·호스트·경과 시간·병렬 설정이 든
 `run.json`, `batch.json`, `engine.log`, `report.html`은 대상이 아니다. 그래서 batch-extract.json에는 시각·호스트·절대 경로를 쓰지 않는다.
 
 batch.json의 `parallel`은 배치 전체의 동시 실행 설정이고, 자식 `run.json`의 `parallel`(`{threads, mkl_num_threads, jobs[, thread_changes]}`)은 그 자식이 돌 때의

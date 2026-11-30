@@ -9,6 +9,11 @@
 소자를 두께 ``AIR``의 공기 영역으로 두르고 전극을 영역과 공기 사이 선에 둔다(격자 바깥 경계 선의 전극은 만들어지지
 않는다, ``tests/libs/test_devsim_2d.py``). DEVSIM은 전극을 못 만들어도 오류를 내지 않으므로 소자를 만든 뒤 영역·전극의
 노드 수를 축 노드에서 계산한 예측과 대조한다.
+
+Gmsh 경로(3D, 또는 2D의 ``mesh.mesher: gmsh``): 같은 축 노드로 ``structure.gmsh_mesh.write_msh``가 msh 2.2를 쓰고(3D는 z 폭
+``z.width``를 ``z.n_layers``층으로 쌓은 Kuhn 사면체) DEVSIM ``create_gmsh_mesh``로 읽는다. 공기 영역은 없다(전극은 msh의
+경계 요소다). 소자를 만든 뒤 노드 수와 box 방법 항등식(gmsh_mesh.md 식 (3))·전극 측도·음수 EdgeCouple을 검사한다.
+도핑은 노드의 x·y로 정한다(3D도 z 방향으로 균일하다).
 """
 
 from __future__ import annotations
@@ -16,13 +21,14 @@ from __future__ import annotations
 import math
 import types
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from opentcad.physics import assemble
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, InterfaceSpec, RegionSpec
 from opentcad.physics.params import MATERIAL_CLASS, parse_overrides
-from opentcad.structure import Structure, axis_nodes, interfaces, net_doping
+from opentcad.structure import Structure, axis_nodes, gmsh_mesh, interfaces, net_doping
 from opentcad.structure.geometry import LENGTH_REL_TOL, contact_region
 from opentcad.structure.mesh import bisect, explicit_lines, snap
 
@@ -35,6 +41,8 @@ MESHES = ("base", "bisect")
 AIR = 1e-7
 AIR_REGION = "air"
 _AXES = ("x", "y")
+# Gmsh 메쉬 기하 검사(box 방법 항등식, 전극 측도)의 상대 허용치. 계획 실측의 Kuhn 사면체는 1e-15 수준이다.
+GEOMETRY_REL_TOL = 1e-9
 
 
 @dataclass(frozen=True)
@@ -65,7 +73,7 @@ def structure_spec(structure: Structure) -> DeviceSpec:
         )
     return DeviceSpec(
         device=DEVICE,
-        dimension=2,
+        dimension=structure.dimension,
         models=tuple(structure.physics.models),
         regions=tuple(RegionSpec(r.name, r.material) for r in structure.regions),
         contacts=tuple(ContactSpec(c.name, contact_region(structure, c), c.type) for c in structure.contacts),
@@ -75,10 +83,24 @@ def structure_spec(structure: Structure) -> DeviceSpec:
     )
 
 
-def build_device(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, *, mesh: str = "base") -> DeviceInfo:
-    """구조로 DEVSIM 소자를 만들고 도핑과 재료 파라미터를 넣는다. ``mesh``가 ``bisect``이면 축 노드를 이분한다(2D만)."""
+def uses_gmsh(structure: Structure) -> bool:
+    """Gmsh 메쉬 경로인가: 3D는 늘, 2D는 ``mesh.mesher``가 ``gmsh``일 때."""
+    return structure.dimension == 3 or (structure.dimension == 2 and structure.mesh.mesher == "gmsh")
+
+
+def build_device(
+    ds: types.ModuleType, structure: Structure, spec: DeviceSpec, *, mesh: str = "base", msh_path: Path | None = None
+) -> DeviceInfo:
+    """구조로 DEVSIM 소자를 만들고 도핑과 재료 파라미터를 넣는다. ``mesh``가 ``bisect``이면 축 노드를 이분한다(2D·3D).
+
+    Gmsh 경로(``uses_gmsh``)는 ``msh_path``에 msh 파일을 쓰고 읽으므로 그 경로가 있어야 한다.
+    """
     if mesh not in MESHES:
         raise ValueError(f"mesh는 {MESHES} 중 하나여야 한다: {mesh!r}")
+    if uses_gmsh(structure):
+        if msh_path is None:
+            raise ValueError("Gmsh 메쉬 경로는 msh_path가 필요하다")
+        return _build_gmsh(ds, structure, spec, mesh, Path(msh_path))
     if structure.dimension == 2:
         return _build_2d(ds, structure, spec, mesh)
     if mesh != "base":
@@ -173,7 +195,11 @@ def _build_2d(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh
     ds.create_device(mesh=MESH, device=DEVICE)
 
     _check_nodes(ds, structure, grid, contact_regions)
+    return _finish(ds, structure, spec, contact_regions)
 
+
+def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contact_regions: dict[str, str]) -> DeviceInfo:
+    """2D·3D 공통: 반도체 영역의 노드 x·y로 도핑을 넣고(z 무관) 재료 파라미터를 넣는다."""
     semiconductors = [r.name for r in structure.regions if MATERIAL_CLASS.get(r.material) == assemble.SEMICONDUCTOR]
     for region in semiconductors:
         x, y = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in _AXES)
@@ -188,6 +214,91 @@ def _build_2d(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh
         contact_regions,
         {c.name: c.type for c in structure.contacts},
     )
+
+
+def _build_gmsh(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh: str, msh_path: Path) -> DeviceInfo:
+    grid = _Grid(structure, mesh)
+    three_d = structure.dimension == 3
+    width = structure.z.width if three_d else None
+    layers = structure.z.n_layers if three_d else None
+    gmsh_mesh.write_msh(structure, grid.nodes, msh_path, width=width, layers=layers)
+    contact_regions = {c.name: c.region for c in spec.contacts}
+
+    ds.create_gmsh_mesh(mesh=MESH, file=str(msh_path))
+    for r in structure.regions:
+        ds.add_gmsh_region(mesh=MESH, gmsh_name=r.name, region=r.name, material=r.material)
+    for c in structure.contacts:
+        ds.add_gmsh_contact(mesh=MESH, gmsh_name=c.name, region=contact_regions[c.name], name=c.name, material="metal")
+    for name, semiconductor, insulator in interfaces(structure):
+        ds.add_gmsh_interface(mesh=MESH, gmsh_name=name, region0=semiconductor, region1=insulator, name=name)
+    ds.finalize_mesh(mesh=MESH)
+    ds.create_device(mesh=MESH, device=DEVICE)
+
+    _check_gmsh(ds, structure, grid, contact_regions, width, layers)
+    return _finish(ds, structure, spec, contact_regions)
+
+
+def check_region_geometry(region: str, node_volume: np.ndarray, edge_couple: np.ndarray, box_volume: float) -> None:
+    """영역 하나의 box 방법 항등식(gmsh_mesh.md 식 (3)): Σ NodeVolume = 상자 부피(2D 넓이) 상대 ``GEOMETRY_REL_TOL``,
+    min EdgeCouple ≥ 0. 어기면 RuntimeError(위치·값)."""
+    ratio = float(np.sum(node_volume)) / box_volume
+    if not abs(ratio - 1.0) <= GEOMETRY_REL_TOL:
+        raise RuntimeError(
+            f"영역 '{region}'의 box 부피 합이 상자 부피와 다르다(비 {ratio!r}): 사면체 분할을 본다(gmsh_mesh.md 식 3)"
+        )
+    smallest = float(np.min(edge_couple)) if len(edge_couple) else 0.0
+    if smallest < 0.0:
+        raise RuntimeError(f"영역 '{region}'에 음수 EdgeCouple이 있다(최솟값 {smallest!r}): 사면체 분할을 본다(gmsh_mesh.md 식 3)")
+
+
+def check_contact_measure(contact: str, measure: float, expected: float) -> None:
+    """전극 하나의 측도: 전극 노드의 Σ ContactSurfaceArea = 구간 길이(3D는 × W) 상대 ``GEOMETRY_REL_TOL``."""
+    ratio = measure / expected
+    if not abs(ratio - 1.0) <= GEOMETRY_REL_TOL:
+        raise RuntimeError(
+            f"전극 '{contact}'의 ContactSurfaceArea 합 {measure!r}이 구간 측도 {expected!r}와 다르다(비 {ratio!r}): "
+            "전극 경계 요소를 본다(gmsh_mesh.md 식 2)"
+        )
+
+
+def _check_gmsh(
+    ds: types.ModuleType,
+    structure: Structure,
+    grid: _Grid,
+    contact_regions: dict[str, str],
+    width: float | None,
+    layers: int | None,
+) -> None:
+    """Gmsh 소자 검사: 영역 노드 수 = x 수 × y 수(× (layers+1)), 전극 노드 수 = 구간 노드 수(× (layers+1)),
+    전극 측도, 영역마다 box 방법 항등식과 음수 EdgeCouple 없음.
+
+    ContactSurfaceArea는 영역의 노드 모델이고 그 영역의 모든 전극 몫이 섞여 있어 그 전극 요소의 노드만 더한다.
+    """
+    z_nodes = 1 if layers is None else layers + 1
+    depth = 1.0 if width is None else width
+    for r in structure.regions:
+        n = len(ds.get_node_model_values(device=DEVICE, region=r.name, name="x"))
+        expected = grid.count("x", r.x) * grid.count("y", r.y) * z_nodes
+        if n != expected:
+            raise RuntimeError(f"영역 '{r.name}'의 메쉬 노드 수 {n}이 예측 {expected}와 다르다")
+        (xl, xh), (yl, yh) = grid.span("x", r.x), grid.span("y", r.y)
+        node_volume = np.asarray(ds.get_node_model_values(device=DEVICE, region=r.name, name="NodeVolume"))
+        edge_couple = np.asarray(ds.get_edge_model_values(device=DEVICE, region=r.name, name="EdgeCouple"))
+        check_region_geometry(r.name, node_volume, edge_couple, (xh - xl) * (yh - yl) * depth)
+    made = set(ds.get_contact_list(device=DEVICE))
+    for c in structure.contacts:
+        if c.name not in made:
+            raise RuntimeError(f"전극 '{c.name}'가 메쉬에 없다")
+        region = contact_regions[c.name]
+        axis = "x" if isinstance(c.x, tuple) else "y"
+        elements = ds.get_element_node_list(device=DEVICE, region=region, contact=c.name)
+        found = sorted({n for element in elements for n in element})
+        expected = grid.count(axis, getattr(c, axis)) * z_nodes
+        if len(found) != expected:
+            raise RuntimeError(f"전극 '{c.name}'가 메쉬 노드를 잡지 못했다: 노드 {len(found)}개, 예측 {expected}개")
+        area = np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name="ContactSurfaceArea"))
+        lo, hi = grid.span(axis, getattr(c, axis))
+        check_contact_measure(c.name, float(area[found].sum()), (hi - lo) * depth)
 
 
 def _check_nodes(ds: types.ModuleType, structure: Structure, grid: _Grid, contact_regions: dict[str, str]) -> None:

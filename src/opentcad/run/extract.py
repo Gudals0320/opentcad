@@ -38,7 +38,7 @@ def _dimension(ds: types.ModuleType, info: DeviceInfo) -> int:
 def mesh_arrays(
     ds: types.ModuleType, info: DeviceInfo
 ) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, dict[str, np.ndarray]]]:
-    """``RunWriter.write_mesh``에 줄 (영역별 배열, 전극별 노드 번호). 1D 요소는 edge, 2D 요소는 삼각형 (M, 3)이다.
+    """``RunWriter.write_mesh``에 줄 (영역별 배열, 전극별 노드 번호). 1D 요소는 edge, 2D 요소는 삼각형 (M, 3), 3D 요소는 사면체 (M, 4)다.
 
     절연체 영역의 NetDoping·Donors·Acceptors는 0 배열이다(D-12).
     """
@@ -53,7 +53,8 @@ def mesh_arrays(
             coords = _node(ds, info, name, "x")[:, None]
             elements = edges
         else:
-            coords = np.column_stack([_node(ds, info, name, "x"), _node(ds, info, name, "y")])
+            axes = ("x", "y", "z")[:dimension]
+            coords = np.column_stack([_node(ds, info, name, axis) for axis in axes])
             elements = np.asarray(ds.get_element_node_list(device=info.device, region=name), dtype=np.int64)
         data = {
             "coords": coords,
@@ -71,7 +72,7 @@ def mesh_arrays(
     for contact in info.contacts:
         region = info.contact_regions[contact]
         elements = ds.get_element_node_list(device=info.device, region=region, contact=contact)
-        # 2D 전극 요소는 선분이라 노드가 이웃 선분과 겹친다: 처음 나온 순서로 한 번씩만 센다.
+        # 전극 요소(2D 선분, 3D 삼각형)는 노드가 이웃 요소와 겹친다: 처음 나온 순서로 한 번씩만 센다.
         unique = dict.fromkeys(n for element in elements for n in element)
         nodes[contact] = {region: np.array(list(unique), dtype=np.int64)}
     return regions, nodes
@@ -90,7 +91,7 @@ def fields(ds: types.ModuleType, info: DeviceInfo) -> dict[str, dict[str, np.nda
 
 
 def currents(ds: types.ModuleType, info: DeviceInfo) -> dict[str, tuple[float, float, float]]:
-    """전극별 (In, Ip, I) = (전자, 정공, 합). ``get_contact_current``, 전극 → 소자 방향이 +, 1D A/cm^2, 2D A/cm.
+    """전극별 (In, Ip, I) = (전자, 정공, 합). ``get_contact_current``, 전극 → 소자 방향이 +, 1D A/cm^2, 2D A/cm, 3D A.
 
     type oxide 전극은 DC에서 캐리어 방정식이 없어 전류가 정의상 0이다(D-8).
     """
