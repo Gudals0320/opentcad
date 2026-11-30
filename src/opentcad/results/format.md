@@ -345,7 +345,7 @@ I–V 바이어스 조회는 `V_<전극>`이 목표에서 1e-9 V 이내인 행 �
 | `모르는 자식 레이블: <이름>` | 목록의 자식에 없는 레이블이다 |
 | `3d 자식은 dimension 3이어야 한다` | `3d` 자식이 3D가 아니다 |
 | `2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다` | `2d` 자식이 2D가 아니거나 `mesh.mesher: gmsh`를 쓰지 않았다 |
-| `3d와 2d 자식의 단면·물리·스윕이 다르다: <키 경로>` | 두 자식 구조 dump에서 `name`·`dimension`·`z`·`mesh.mesher`를 뺀 표가 다르다. 경로는 처음 다른 키(예: `solve.0.bias.drain`) |
+| `3d와 2d 자식의 단면·물리·스윙이 다르다: <키 경로>` | 두 자식 구조 dump에서 `name`·`dimension`·`z`·`mesh.mesher`를 뺀 표가 다르다. 경로는 처음 다른 키(예: `solve.0.bias.drain`) |
 | `레이블은 width_compare에 한 번만 쓴다` | 같은 레이블을 두 번 이상 썼다(두 번째 항목의 위치) |
 
 `write_width_extraction`이 `extract_width`의 결과를 같은 이름의 `batch-extract.json`에 원자적으로 쓴다. L별·모델 비교 형식은 그대로다.

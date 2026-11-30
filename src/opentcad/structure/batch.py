@@ -408,7 +408,7 @@ def _width_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[t
             issues.append(Issue(loc, "2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다"))
             shape_ok = False
         if shape_ok and (diff := _first_difference(_width_view(three), _width_view(two))) is not None:
-            issues.append(Issue(loc, f"3d와 2d 자식의 단면·물리·스윕이 다르다: {diff}"))
+            issues.append(Issue(loc, f"3d와 2d 자식의 단면·물리·스윙이 다르다: {diff}"))
     return entries, issues
 
 
