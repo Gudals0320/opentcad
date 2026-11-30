@@ -2,7 +2,7 @@
 
 코드·데이터·흐름의 지금 구조. 길을 찾는 데 필요한 것만 적고, 조율 값(수치·상한)과 지난 경위는 적지 않는다.
 
-4a단계까지 구현되어 있다: 1D·2D 구조 검사, DEVSIM 1D 실행과 2D 내장 메셔 실행, 1D 참조 솔버, 공통 결과 형식(2D 메쉬·extract.json 포함), 파라미터 추출, 장채널 Pao–Sah 계산, 검증 카드 S1-1…S1-8·S3-1…S3-7, report.html(다이오드·MOSFET), L 스윕 배치 실행(프로세스 풀)과 배치 카드 S4-1…S4-3·배치 리포트, DEVSIM 물리를 옮긴 모델 카탈로그(8개)와 조립 API. 3D 자리(Gmsh)는 해당 단계에서 이 배치에 더한다.
+4단계까지 구현되어 있다: 1D·2D 구조 검사, DEVSIM 1D 실행과 2D 내장 메셔 실행, 1D 참조 솔버, 공통 결과 형식(2D 메쉬·extract.json 포함), 파라미터 추출, 장채널 Pao–Sah 계산, 검증 카드 S1-1…S1-8·S3-1…S3-7, report.html(다이오드·MOSFET), L 스윕 배치 실행(프로세스 풀)과 배치 카드 S4-1…S4-3·배치 리포트, 모델 카탈로그(DEVSIM 물리 8개, 확장 모델 다섯)와 조립 API, 켬·끔 비교 배치(S4-4·S4-5).
 
 ## 흐름
 
@@ -20,11 +20,11 @@ run이 results writer로 점마다 저장하고, verify·report는 results reade
 |---|---|
 | `src/opentcad/cli.py` | `sim check`(검사·요약, 2D는 축별 노드 수·최소 간격·최대 이웃비, devsim 안 부름), `sim run`(실행 → 다이오드면 참조 솔버 → 소자별 카드 → 리포트, `--mesh-check`면 이분 반분 하위 실행을 별도 프로세스로 동시에), `sim batch`(`--jobs`·`--threads`·`--mesh-check`), 종료 코드 0…5(경고 카드는 빼고) |
 | `src/opentcad/pipeline.py` | 실행 하나의 사슬(실행 → 참조 솔버 → 카드 → 리포트, mesh-half 수거) |
-| `src/opentcad/batch.py` | 배치 실행: (이름, 구조, 원문) 목록 API, 프로세스 풀, 자식 실패 기록, batch.json |
+| `src/opentcad/batch.py` | 배치 실행: (이름, 구조, 원문) 목록 API, 프로세스 풀, 자식 실패 기록, batch.json. 작업은 반도체 노드 수가 큰 것부터 띄운다(LPT). `--threads`가 없으면 자식이 뜨고 끝날 때마다 도는 자식끼리 코어 예산을 다시 나누고, 자식은 solve 직전에 공유 값(`multiprocessing.Value`)을 읽어 `threads_available`만 바꾼다 |
 | `src/opentcad/units.py` | 단위 문자열 해석·표기(`20 nm` ↔ cm), 내부 단위 표 |
 | `src/opentcad/engine/` | DEVSIM 불러오기(고정 버전·수학 라이브러리 확인), `set_precision`(extended 켜고 끄기), 모델 평가 스레드·MKL 1 설정 |
 | `src/opentcad/structure/` | `schema.py`(pydantic 스키마), `validate.py`(YAML 읽기·거부 규칙, 축당 노드 수 상한), `doping.py`(노드 도핑), `mesh.py`(DEVSIM 메셔 간격 규칙 복제, 조각 간격 검사, 이분 반분)와 유도 노트 `mesh.md`, `geometry.py`(MOSFET 역할에서 L·t_ox 등 소자 기하), `batch.py`(배치 목록 읽기·거부 규칙). 1D·2D |
-| `src/opentcad/physics/` | `models.py`(카탈로그: 모델 이름과 켜기 규칙, `sim check`와 공유), `assemble.py`(`DeviceSpec` → 전위만·드리프트-확산 단계를 원본 예제와 같은 순서로 조립), `params.py`(재료값과 출처, 켜진 모델의 파라미터만), 모델 모듈 `poisson`·`continuity`·`srh`·`mobility_constant`·`klaassen`·`element_continuity`·`philips_surface`·`velocity_saturation`·`current_direction`·`contacts`·`interfaces`, 확장 모델 `bandgap_narrowing`·`fermi_dirac`과 그 공통 유효 전위 전류 `effective_potential`, 식 도우미 `model_create`, 모듈마다 옆의 유도 노트 `<모델>.md` |
+| `src/opentcad/physics/` | `models.py`(카탈로그: 모델 이름과 켜기 규칙, `sim check`와 공유), `assemble.py`(`DeviceSpec` → 전위만·드리프트-확산 단계를 원본 예제와 같은 순서로 조립), `params.py`(재료값과 출처, 켜진 모델의 파라미터만), 모델 모듈 `poisson`·`continuity`·`srh`·`mobility_constant`·`klaassen`·`element_continuity`·`philips_surface`·`velocity_saturation`·`current_direction`·`contacts`·`interfaces`, 확장 모델 `bandgap_narrowing`·`fermi_dirac`·`impact_ionization`·`density_gradient`과 공통 유효 전위 전류 `effective_potential`, 식 도우미 `model_create`, 모듈마다 옆의 유도 노트 `<모델>.md` |
 | `src/opentcad/run/` | `device.py`(DEVSIM 1D 소자, 2D는 명시 노드 메쉬·공기 두르기·빈 전극 검사), `sweep.py`(바이어스 격자·구간 간격, 고정 바이어스 램프, 스텝 반분 재시도), `extract.py`(점별 필드·전류·solve 기록), `runner.py`(열평형 → 고정 바이어스 → 스윕, 2D 필드 저장 점 선택, engine.log, 결과 쓰기) |
 | `src/opentcad/results/` | `writer.py`·`reader.py`(공통 결과 형식 쓰기·읽기, `load_run`, 하위 실행 등록 `register_child`), `extraction.py`(§0.8 V_th·SS·g_m 이동도·최대 g_m 외삽·DIBL·Ion/Ioff 순수 함수, 쓴 점 번호를 함께 돌려줌), `batch.py`(batch.json·batch-extract.json)와 형식 명세 `format.md`(2D, extract.json, 배치) |
 | `src/opentcad/verify/` | `compare.py`(점별 비교·덮개), `analytic.py`(짧은 다이오드 식, Liu ΔV_th·DIBL 참고값), `reference.py`(참조 솔버 실행 `ref/`·`ref-fine/`), `card.py`(공용 `Card`·severity·해당 없음·판정 못 함), `cards.py`(카드 S1-1…S1-8, verify.json), `cards_mosfet.py`(카드 S3-1…S3-7, 전제 P1…P5), `cards_batch.py`(카드 S4-1…S4-3), `cards_compare.py`(모델 켬·끔 비교 카드 S4-4·S4-5) |
@@ -44,6 +44,18 @@ run이 results writer로 점마다 저장하고, verify·report는 results reade
 | `.omo/omo.jsonc` | OMO 워커의 프로젝트 설정: 모델 배정(Claude 지휘·구현, GPT-6.2 검토)과 동시 실행 수 |
 | `docs/research/omo-workflow.md` | OMO 워커 운용: 역할, 모델 배정, 계획→실행 흐름, 주의 |
 | `NOTICE` | DEVSIM 출처 표기 |
+
+## 확장 모델
+
+`models.EXTENDED`(S4-4 "모두 끔"의 대상)는 카탈로그 순서로 `velocity_saturation.philips`, `bandgap_narrowing.slotboom`, `statistics.fermi_dirac`, 그리고 아래 세 행이다.
+
+| 이름 | 모듈 | requires | 차원 |
+|---|---|---|---|
+| `velocity_saturation.philips_fulljac` | `velocity_saturation`: philips 잔차 + 빠진 Eparallel Electrons·Holes 도함수 | `continuity.electron_element` | 2 |
+| `impact_ionization.vanoverstraeten` | `impact_ionization`: van Overstraeten–de Man, 매끄러운 E∥J 사영 구동력 | `continuity` | 1, 2 |
+| `density_gradient.electron` | `density_gradient`: 전자 Λ_n, 산화막 경계 Garcia-Loureiro | `continuity` | 1, 2 |
+
+켜기 규칙(거부 문구는 카탈로그 순서): R8 `EDGE_ONLY`(BGN·FD·II·DG)는 `continuity.electron_element`와 함께 켜지 않는다(fulljac은 대상 밖). R9 DG는 FD·BGN과 함께 켜지 않는다. R10 BGN은 도핑 없는 반도체를 거부한다. fulljac은 philips와 함께 켜지 않는다(같은 모델의 두 Jacobian).
 
 ## 경계
 

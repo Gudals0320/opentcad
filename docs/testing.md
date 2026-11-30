@@ -68,7 +68,7 @@ n채널 평면형, 단위 폭당. Si x ∈ [0, 3] µm, 깊이 y ∈ [0, 1] µm(y
 
 판정 기준값: SS_ref·V_th,ref는 그 실행의 파라미터(N_A, t_ox, T, μ_n, V_d, 상수)와 V_g 격자로 같은 물리의 장채널 1D Pao–Sah를 풀어 §0.8로 맞춘 값이다(기준 소자 79.8 mV/dec, 0.946 V). BRIEF 식 ln10·V_t·(1 + C_dep/C_ox) = 76.4 mV/dec는 함께 보고만 한다. 계산식과 입력은 basis "SS_ref 재현".
 
-해석식 전제: (P1) L ≥ 2 × Brews L_min, (P2) 균일 기판(acceptor 상자 하나가 반도체 전체, donor는 source·drain n+ 둘), (P3) 상수 이동도(srh는 있어도 됨), (P4) 일함수 없음, (P5) 선형 게이트 스윕(gate를 올리며 source·body 0 V, drain 고정 0.05 V). 어기면 S3-1·S3-2·S3-6(P1–P5), S3-7(P1–P4)은 "해당 없음"과 어긴 전제를 적는다. S3-3은 늘 판정, S3-4는 추출 점이 없으면, S3-5는 선형 게이트 스윕이 없거나(P5) 단채널이면(P1, 메쉬 수렴은 S4-3) `--mesh-check`보다 먼저 해당 없음이고, 장채널 선형 실행은 반분이 없으면 해당 없음, 반분이 실패하면 판정 못 함이다. 전제는 run.json만 읽는다.
+해석식 전제: (P1) L ≥ 2 × Brews L_min, (P2) 균일 기판(acceptor 상자 하나가 반도체 전체, donor는 source·drain n+ 둘), (P3) 상수 이동도(srh는 있어도 됨)이고 확장 모델이 없다, (P4) 일함수 없음, (P5) 선형 게이트 스윕(gate를 올리며 source·body 0 V, drain 고정 0.05 V). 어기면 S3-1·S3-2·S3-6(P1–P5), S3-7(P1–P4)은 "해당 없음"과 어긴 전제를 적는다. S3-3은 늘 판정, S3-4는 추출 점이 없으면, S3-5는 선형 게이트 스윕이 없거나(P5) 단채널이면(P1, 메쉬 수렴은 S4-3) `--mesh-check`보다 먼저 해당 없음이고, 장채널 선형 실행은 반분이 없으면 해당 없음, 반분이 실패하면 판정 못 함이다. 전제는 run.json만 읽는다.
 
 | 번호 | 무엇 | 방법 | 허용 |
 |---|---|---|---|
@@ -96,15 +96,20 @@ n채널 평면형, 단위 폭당. Si x ∈ [0, 3] µm, 깊이 y ∈ [0, 1] µm(y
 
 | 모델 | 조건 | 켰을 때 | 바뀌지 않을 곳 |
 |---|---|---|---|
-| 속도 포화 | L = 0.5 µm, V_g = V_d = 1.5 V | Ion 감소 | V_d = 0.05 V I_d ≤ 5% |
+| 속도 포화(`philips_fulljac`) | L = 0.5 µm, V_g = V_d = 1.5 V | Ion 감소 | V_d = 0.05 V I_d ≤ 5% |
 | 밴드갭 축소 | n 쪽 1e20인 1단계 다이오드, 0.5 V | 순방향 전류 증가 | — |
 | Fermi–Dirac | 같은 n+/p, 열평형 | V_bi 증가 | 1e17 영역 ψ ≤ 1 mV |
-| 충돌 이온화 | 3단계 소자 L = 0.5 µm, V_g = V_d = 1.5 V | body 전류, I_d 증가 | 1단계 다이오드 0–0.6 V ≤ 1% |
+| 충돌 이온화 | 3단계 소자 L = 0.5 µm, V_g = V_d = 1.5 V | body 전류(섭동 어림과 0.3–3배), I_d 증가 | 1단계 다이오드 0–0.6 V ≤ 1% |
 | density gradient | 3단계 소자 L = 2 µm, V_d = 0.05 V | V_th 증가, 계면 n 감소 | 1단계 다이오드 순방향 0.3–0.6 V ≤ 1% |
 
-Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4단계 참고값"). density gradient 근거 예제는 devsim/devsim_density_gradient(58bc1bb). 전류가 흐르는 조건의 결과는 진단으로 본다. S4-5 실행 조건: 속도 포화·충돌 이온화 쌍은 L = 0.5 µm에서 V_g 0 → 1.5 V를 0.1 V 간격, 반복 상한 100으로 돌리고 V_th·SS를 추출하지 않는다. 켠 쪽과 끈 쪽은 같은 허용치·같은 바이어스 경로를 쓰고, 켜는 모델은 끈 열평형에서 시작한다. 속도 포화 쌍은 relative_error 1e-10(§0.7 허용 끝)이다. 충돌 이온화 크기의 어림은 섭동 어림이다(basis).
+Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4단계 참고값"). density gradient 근거 예제는 devsim/devsim_density_gradient(58bc1bb). 전류가 흐르는 조건의 결과는 진단으로 본다. S4-5 실행 조건: 속도 포화·충돌 이온화 쌍은 L = 0.5 µm에서 V_g 0 → 1.5 V를 0.1 V 간격, 반복 상한 100으로 돌리고 V_th·SS를 추출하지 않는다. 켠 쪽과 끈 쪽은 같은 허용치·같은 바이어스 경로를 쓰고, 켜는 모델은 끈 열평형에서 시작한다. 모든 쌍은 relative_error 1e-12다.
 
-시험: S4-1·S4-2는 `-m slow`(기준 배치 `examples/shortchannel/batch.yaml` 한 번), S4-3은 `-m meshcheck`(`--mesh-check` 배치). 기본 묶음에는 S4 판정 없이 작은 배치 스모크와 합성 데이터 시험만 둔다. 결과 불변: 같은 입력이면 jobs·threads가 달라도 `<sweep>.iv.csv`, 필드 npz, `mesh.npz`, `solver_log.csv`, `extract.json`, `batch-extract.json`, 배치 `verify.json`이 바이트로 같다(run.json·batch.json·engine.log·report.html은 시각·병렬 설정이 들어 있어 대상이 아니다). 배치의 L = 2 µm, V_d = 0.05 V 자식은 3단계 기준 실행과 바이트로 같다.
+- 속도 포화: 쌍은 sat(V_d 1.5 V)·lin(V_d 0.05 V)이고 켠 쪽은 `continuity.electron_element` + `velocity_saturation.philips_fulljac`다. 원본 Jacobian인 `velocity_saturation.philips`는 1e-12에서 수렴하지 않아 판정에 쓰지 않는다(basis "모델 켬·끔 조건(S4-5)의 까닭").
+- 충돌 이온화: 쌍은 sat 하나(V_d 1.5 V)이고 구동력은 매끄러운 E∥J 사영이다(`impact_ionization.md`). 크기는 끈 자식 필드로 계산한 섭동 어림과 켠 자식 body 전류의 비로 판정한다. I_d 증가는 V_g = V_d = 1.5 V에서 부호만 본다. Hu 해석식 비는 리포트 진단이고 판정이 아니다.
+- density gradient: 쌍은 L 2 µm에서 4a 격자를 2.5 V까지 쓴다. 어림은 노트의 V_th 이동이고, 다이오드 불변은 순방향 0.3–0.6 V만 본다(역방향은 진단). 모듈은 원본 devsim_density_gradient `test_1d.py` 전자 경로의 MOSCAP(t_ox 1.5·3 nm, N_A 1e17·1e18·1e19, −1.1 → 5 V)을 점마다 재현한다: max\|Δψ\|·max\|ΔΛ\| ≤ 1e-6 V, max\|Δn\|/n ≤ 1e-6(`tests/stage4b/test_dg_moscap.py`, slow, 원본 소스가 없으면 실패).
+- 긴 배치의 멈춤 감시(QA 도구, 판정 아님)는 한 목표에서 반분 걸음이 바닥(step < 2 × min_step)에 닿은 시도가 네 번 실패할 때만 멈춘다. 바닥 위 실패, 고정 바이어스 ramp 실패, 진단 자식의 실패, 스윕이나 목표가 바뀐 뒤의 실패는 세지 않는다. 벽시계 한도(7200 s)는 따로 둔다.
+
+시험: S4-1·S4-2는 `-m slow`(기준 배치 `examples/shortchannel/batch.yaml` 한 번), S4-4·S4-5는 `-m slow`(비교 배치 `examples/models/compare.yaml` 한 번), S4-3은 `-m meshcheck`(`--mesh-check` 배치). 기본 묶음에는 S4 판정 없이 작은 배치 스모크와 합성 데이터 시험만 둔다. 결과 불변: 같은 입력이면 jobs·threads가 달라도 `<sweep>.iv.csv`, 필드 npz, `mesh.npz`, `solver_log.csv`, `extract.json`, `batch-extract.json`, 배치 `verify.json`이 바이트로 같다(run.json·batch.json·engine.log·report.html은 시각·병렬 설정이 들어 있어 대상이 아니다). 배치의 L = 2 µm, V_d = 0.05 V 자식은 3단계 기준 실행과 바이트로 같다.
 
 ## 5단계: 3D 구조와 메쉬
 

@@ -5,3 +5,12 @@ This product includes software derived from DEVSIM
 (https://github.com/devsim/devsim), Copyright 2013 DEVSIM LLC,
 licensed under the Apache License, Version 2.0.
 Files containing such derived code state their origin in their header.
+
+This product includes software derived from devsim_density_gradient
+(https://github.com/devsim/devsim_density_gradient, commit 58bc1bb),
+Copyright 2013 DEVSIM LLC, licensed under the Apache License, Version 2.0:
+src/opentcad/physics/density_gradient.py and the edge volume form in
+src/opentcad/physics/impact_ionization.py.
+
+src/opentcad/physics/effective_potential.py is derived from DEVSIM 2.12.0
+python_packages simple_dd.py and simple_physics.py.
