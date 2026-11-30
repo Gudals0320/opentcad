@@ -24,7 +24,7 @@
 | unspecified-low | Sonnet → Haiku |
 | quick, explore, librarian | Haiku → Sonnet |
 
-확인: 저장소에서 `omo doctor --models`. 전역 설정에는 `exclude_models`가 없어서, 위 두 모델이 모두 실패하면 내장 사다리의 다음 후보(unspecified-low의 GPT-6.2 Sol, 옛 Claude 모델)로 내려갈 수 있다. 도는 세션은 시작할 때 읽은 설정을 쓰고 run 중에는 다시 읽지 않는다(화면의 "Hot-reload deferred").
+전역 설정의 `exclude_models`가 ChatGPT 구독 경로(`chatgpt-subscription/*`, `gpt-*`), API 키 경로(`anthropic/*`, `openai/*`), 옛 Claude 모델을 모든 사다리에서 뺀다. 확인: 저장소에서 `omo doctor --models`. 모든 칸이 위 두 모델뿐이어야 한다. 도는 세션은 시작할 때 읽은 설정을 쓰고 run 중에는 다시 읽지 않는다(화면의 "Hot-reload deferred").
 
 메인 세션이 rate limit에 걸렸을 때의 엔진 재시도 사다리는 사용자 전역 `~/.omo/agent/settings.json`의 `retry.fallbackChains`가 정한다.
 
