@@ -27,10 +27,10 @@ N20_SMALL = Path(__file__).resolve().parent / "data" / "stage4b" / "n20-small.ya
 
 # (이름, requires, group, dimensions, note)
 TABLE = [
-    ("poisson", (), None, {1, 2}, "poisson.md"),
-    ("continuity", ("poisson",), None, {1, 2}, "continuity.md"),
-    ("srh", ("continuity",), None, {1, 2}, "srh.md"),
-    ("mobility.constant", ("continuity",), "mobility.bulk", {1, 2}, "mobility_constant.md"),
+    ("poisson", (), None, {1, 2, 3}, "poisson.md"),
+    ("continuity", ("poisson",), None, {1, 2, 3}, "continuity.md"),
+    ("srh", ("continuity",), None, {1, 2, 3}, "srh.md"),
+    ("mobility.constant", ("continuity",), "mobility.bulk", {1, 2, 3}, "mobility_constant.md"),
     ("mobility.klaassen", ("continuity",), "mobility.bulk", {1, 2}, "klaassen.md"),
     ("continuity.electron_element", ("continuity",), None, {2}, "element_continuity.md"),
     (

@@ -1,0 +1,79 @@
+# 2D n채널 MOSFET(L = 1 um), Gmsh 메셔: testing 5단계에서 3D 예제(mosfet3d.yaml)와 짝을 이루는 같은 단면(docs/testing.md 5단계).
+#
+# 좌표·단면 규칙은 examples/mosfet2d.yaml 머리와 같다(x는 채널 방향, y는 깊이 방향, y = 0이 Si/SiO2 계면).
+# device·regions·doping·contacts·physics·y 메쉬 선은 examples/shortchannel/mosfet2d-L1p00.yaml 그대로이고,
+# x 메쉬 선은 같은 위치에 spacing 20 nm(1 um 선만 60 nm)다(사람 결정 #814, c20 단면).
+# 계획 실측: 이 c20 단면은 4단계 메쉬(spacing 10 nm·45 nm) 대비 V_th가 +0.3 mV 다르다.
+# solve idvg는 V_d = 0.05 V, idvg-sat는 V_DD = 1.5 V.
+# mesh.mesher: gmsh는 같은 메쉬 선으로 Gmsh 삼각형 메쉬를 만든다(생략하거나 devsim이면 DEVSIM 내장 메셔).
+
+name: mosfet-2d-gmsh-L1p00
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  mesher: gmsh
+  x:
+    - {at: 0 um,    spacing: 20 nm}
+    - {at: 0.4 um,  spacing: 20 nm}
+    - {at: 0.5 um,  spacing: 20 nm}
+    - {at: 0.6 um,  spacing: 20 nm}
+    - {at: 1 um,    spacing: 60 nm}
+    - {at: 1.4 um,  spacing: 20 nm}
+    - {at: 1.5 um,  spacing: 20 nm}
+    - {at: 1.6 um,  spacing: 20 nm}
+    - {at: 2 um,    spacing: 20 nm}
+  y:
+    - {at: -10 nm, spacing: 1 nm}
+    - {at: -1 nm,  spacing: 1 nm}
+    - {at: 0 nm,   spacing: 0.1 nm}
+    - {at: 91 nm,  spacing: 10 nm}
+    - {at: 0.1 um, spacing: 10 nm}
+    - {at: 0.2 um, spacing: 10 nm}
+    - {at: 1 um,   spacing: 50 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 2 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 1.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 2 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [1.5 um, 2 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 1.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [1.6 um, 2 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 2 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.6 V, step: 50 mV}
+        - {to: 1.0 V, step: 10 mV}
+        - {to: 2.5 V, step: 50 mV}
+  - name: idvg-sat
+    bias: {drain: 1.5 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.6 V, step: 50 mV}
+        - {to: 1.0 V, step: 10 mV}
+        - {to: 2.5 V, step: 50 mV}

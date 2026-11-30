@@ -1,0 +1,67 @@
+# 5단계 기본 묶음용 아주 작은 2D 소자, Gmsh 메셔(docs/testing.md 5단계): tiny3d.yaml과 같은 단면을 mesh.mesher: gmsh로 푼다.
+# 상자·도핑·전극·메쉬 선은 tests/data/stage3/mosfet2d_tiny.yaml 그대로다. solve는 tiny3d.yaml과 같다.
+
+name: mosfet-2d-gmsh-tiny
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  mesher: gmsh
+  x:
+    - {at: 0 um,   spacing: 100 nm}
+    - {at: 0.4 um, spacing: 50 nm}
+    - {at: 0.5 um, spacing: 50 nm}
+    - {at: 1.5 um, spacing: 250 nm}
+    - {at: 2.5 um, spacing: 50 nm}
+    - {at: 2.6 um, spacing: 50 nm}
+    - {at: 3 um,   spacing: 100 nm}
+  y:
+    - {at: -10 nm, spacing: 5 nm}
+    - {at: -5 nm,  spacing: 5 nm}
+    - {at: 0 nm,   spacing: 2 nm}
+    - {at: 0.1 um, spacing: 50 nm}
+    - {at: 1 um,   spacing: 250 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 3 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [2.5 um, 3 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 2.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [2.6 um, 3 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 3 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: lin
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.5 V, step: 0.1 V}
+        - {to: 1.2 V, step: 10 mV}
+  - name: sat
+    bias: {drain: 1.5 V}
+    extract_vth_ss: false
+    sweep:
+      contact: gate
+      from: 0 V
+      to: 1.5 V
+      step: 0.5 V

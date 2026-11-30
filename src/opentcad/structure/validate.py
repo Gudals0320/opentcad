@@ -10,8 +10,8 @@ pydantic 스키마(schema.py)가 필드 하나로 알 수 있는 오류를 걸�
 하되 모두 보고한다. 스키마 오류가 있어도 나머지 검사는 값을 하나씩 느슨하게 읽어(읽히지 않는 값은
 건너뛰고) 계속한다. 같은 오류를 두 번 말하지 않는다.
 
-구간 검사는 1D(축 x)와 2D(상자 영역·선분 전극, 축 x·y)에서 한다. 3D는 "아직 지원하지 않음" 한 줄로
-거부하고 구간은 보지 않는다.
+구간 검사는 1D(축 x)와 2D·3D(상자 영역·선분 전극, 축 x·y)에서 한다. 3D는 x·y 단면을 2D 규칙으로
+보고, 최상위 ``z``(폭·층)와 ``mesh.mesher``는 ``_z_issues``가 본다.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from opentcad.structure.geometry import (
 )
 from opentcad.structure.mesh import SLIVER_ABS, on_node, slivers
 from opentcad.structure.mesh import axis_nodes as mesh_nodes
-from opentcad.structure.schema import AXES, Structure, _conv, _extent, _interval
+from opentcad.structure.schema import AXES, Structure, _conv, _extent, _interval, z_layers
 from opentcad.units import format_length
 
 # 점 수 검사(상대)와 구간 비교(소자 길이에 대한 상대) 허용치.
@@ -132,7 +132,7 @@ def validate_structure(data: Any, source: str) -> Structure:
     except ValidationError as e:
         issues.extend(_schema_issue(err) for err in e.errors())
     issues.extend(_cross_checks(data))
-    if structure is not None and not issues and structure.dimension == 2:
+    if structure is not None and not issues and structure.dimension in (2, 3):
         issues.extend(_mosfet_issues(structure))
     if issues:
         raise StructureError(source, issues)
@@ -253,7 +253,7 @@ def _alias(sweep: dict, key: str, alias: str) -> object:
 
 def _cross_checks(raw: dict) -> list[Issue]:
     dimension = raw.get("dimension")
-    geometry = _geometry(raw) if dimension == 1 else _geometry_2d(raw) if dimension == 2 else []
+    geometry = _geometry(raw) if dimension == 1 else _geometry_2d(raw, dimension) if dimension in (2, 3) else []
     # 전극 종류가 지정한 영역 종류와 다른 전극(contacts.<i>.type 이슈)은 device 역할 이슈에도 쓴다.
     misplaced = {int(i.loc.split(".")[1]) for i in geometry if re.fullmatch(r"contacts\.\d+\.type", i.loc)}
     return [*geometry, *_consistency(raw), *_limits(raw, dimension, misplaced)]
@@ -290,7 +290,7 @@ def _mesh_axis(
             continue
         if spacing is not None and spacing > 0:
             pairs.append((at, spacing))
-            if dimension == 2 and spacing < SLIVER_ABS:
+            if dimension in (2, 3) and spacing < SLIVER_ABS:
                 # 조각 간격 하한 밑 spacing은 좌표가 늘지 않는 등간격 생성을 만들 수 있어 메쉬를 만들기 전에 막는다(D-4).
                 issues.append(
                     Issue(f"mesh.{axis}.{i}.spacing", f"spacing은 {format_length(SLIVER_ABS)} 이상이어야 한다(조각 간격 하한): {format_length(spacing)}")
@@ -310,7 +310,7 @@ def _mesh_axis(
             issues.append(Issue(loc, f"마지막 메쉬 선은 소자 끝({format_length(hi)})과 같은 위치여야 한다"))
         elif at < lo - eps or at > hi + eps:
             issues.append(Issue(loc, f"소자 범위 {_span(extent)} 밖이다: {format_length(at)}"))
-    if dimension == 2 and not issues and len(pairs) == len(lines):
+    if dimension in (2, 3) and not issues and len(pairs) == len(lines):
         # 복제가 진행하지 못하는 spacing(좌표에 더해도 같은 수, x + spacing == x)은 좌표 배열을 만들기 전에 막는다(무진행 반복 방지).
         resolution = _ULP_MARGIN * math.ulp(max(abs(at) for at, _ in pairs))
         stalled = [
@@ -406,19 +406,23 @@ def _contact_nodes(segment: tuple[int, float, tuple[float, float]], nodes: tuple
     return {(fixed_index, k) if axis == 0 else (k, fixed_index) for k in along}
 
 
-def _geometry_2d(raw: dict) -> list[Issue]:
-    """2D 구간 검사: 축, 메쉬 선·조각 간격, 상자 영역, 도핑 상자, 선분 전극, 전극 노드 공유."""
+def _geometry_2d(raw: dict, dimension: int = 2) -> list[Issue]:
+    """2D·3D 단면 구간 검사: 축, 메쉬 선·조각 간격, 상자 영역, 도핑 상자, 선분 전극, 전극 노드 공유.
+
+    3D는 x·y 단면을 z 방향으로 균일하게 늘이므로 단면 규칙이 2D와 같다(z는 최상위 ``z``로만 쓴다).
+    """
     issues: list[Issue] = []
     mesh = raw.get("mesh")
+    z_message = "2D에서는 z 축을 쓰지 않는다" if dimension == 2 else "3D의 z는 최상위 z(폭·층)로만 쓴다(z 방향으로 균일하다)"
     for section in ("regions", "doping", "contacts"):
         for i, d in _items(raw, section):
             if d.get("z") is not None:
-                issues.append(Issue(f"{section}.{i}.z", "2D에서는 z 축을 쓰지 않는다"))
+                issues.append(Issue(f"{section}.{i}.z", z_message))
             for axis in ("x", "y"):
                 if d.get(axis) is None:
-                    issues.append(Issue(f"{section}.{i}.{axis}", f"dimension 2에는 {axis}가 필요하다"))
+                    issues.append(Issue(f"{section}.{i}.{axis}", f"dimension {dimension}에는 {axis}가 필요하다"))
     if isinstance(mesh, dict) and mesh.get("z") is not None:
-        issues.append(Issue("mesh.z", "2D에서는 z 축을 쓰지 않는다"))
+        issues.append(Issue("mesh.z", z_message))
 
     regions = _region_boxes(raw)
     extent = None
@@ -432,7 +436,7 @@ def _geometry_2d(raw: dict) -> list[Issue]:
     nodes = []
     if isinstance(mesh, dict):
         for a, axis in enumerate(("x", "y")):
-            axis_issues, lines = _mesh_axis(mesh, axis, extent[a] if extent else None, eps, 2)
+            axis_issues, lines = _mesh_axis(mesh, axis, extent[a] if extent else None, eps, dimension)
             issues.extend(axis_issues)
             if lines is None:
                 nodes.append(None)
@@ -452,7 +456,7 @@ def _geometry_2d(raw: dict) -> list[Issue]:
     if regions and None not in classes:
         semiconductors = [r for r, c in zip(regions, classes) if c == "semiconductor"]
         if len(semiconductors) != 1:
-            issues.append(Issue("regions", f"2D 실행은 반도체 영역은 하나여야 한다(지금 {len(semiconductors)}개)"))
+            issues.append(Issue("regions", f"{dimension}D 실행은 반도체 영역은 하나여야 한다(지금 {len(semiconductors)}개)"))
         for r, c in zip(regions, classes):
             if c == "insulator" and not any(shares_edge(r[3], s[3], eps) or boxes_overlap(r[3], s[3], eps) for s in semiconductors):
                 issues.append(Issue(f"regions.{r[0]}", f"절연체 영역 '{r[1]}'이 반도체 영역과 맞닿지 않는다(빈틈)"))
@@ -557,7 +561,8 @@ def _consistency(raw: dict) -> list[Issue]:
         if isinstance(material, str) and material not in MATERIALS:
             issues.append(Issue(f"regions.{i}.material", f"모르는 재료 '{material}' (아는 재료: {', '.join(MATERIALS)})"))
     for i, d in _items(raw, "regions"):
-        if raw.get("dimension") == 2 and d.get("name") in _RESERVED_REGIONS:  # 1D에는 공기 영역이 없다
+        # 공기 영역은 devsim 메셔의 2D 실행만 더한다(1D에는 없고, gmsh 메셔는 두르지 않는다).
+        if raw.get("dimension") == 2 and _mesher(raw) in (None, "devsim") and d.get("name") in _RESERVED_REGIONS:
             issues.append(Issue(f"regions.{i}.name", f"영역 이름 '{d['name']}'은 예약이다(실행이 소자를 두르는 공기 영역의 이름)"))
     region_names = {_name(d) for _, d in _items(raw, "regions")}
     for i, d in _items(raw, "doping"):
@@ -592,9 +597,7 @@ def _consistency(raw: dict) -> list[Issue]:
 
 def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     """차원별 제한: dimension, 영역 수, 전극 배치, 소자 역할, 모델 조합·도핑, 고정 바이어스·구간 스윕, 스윕 시작점."""
-    issues: list[Issue] = []
-    if dimension == 3:
-        issues.append(Issue("dimension", "3D는 아직 지원하지 않음"))
+    issues: list[Issue] = _z_issues(raw, dimension)
     if dimension == 1:
         if len(_items(raw, "regions")) >= 2:
             issues.append(Issue("regions", "1D 다중 영역은 아직 지원하지 않음(영역은 1개만 쓴다)"))
@@ -602,8 +605,8 @@ def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
             if _material_class(d.get("material")) == "insulator":
                 issues.append(Issue(f"regions.{i}.material", "1D 실행은 반도체 영역 하나만 받는다"))
         issues.extend(_contact_limits(raw))
-    if dimension == 2 and not raw.get("solve"):
-        issues.append(Issue("solve", "2D는 스윕이 하나 이상 필요하다(점 0 저장·검증·리포트가 스윕을 전제한다)"))
+    if dimension in (2, 3) and not raw.get("solve"):
+        issues.append(Issue("solve", f"{dimension}D는 스윕이 하나 이상 필요하다(점 0 저장·검증·리포트가 스윕을 전제한다)"))
     issues.extend(_device_issues(raw, dimension, misplaced))
     issues.extend(_solve_issues(raw, dimension))
     issues.extend(_model_issues(raw, dimension))
@@ -613,10 +616,52 @@ def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     return issues
 
 
+def _mesher(raw: dict) -> object:
+    mesh = raw.get("mesh")
+    return mesh.get("mesher") if isinstance(mesh, dict) else None
+
+
+def _z_issues(raw: dict, dimension: object) -> list[Issue]:
+    """최상위 ``z``와 ``mesh.mesher``의 차원 규칙, z 층 수 상한(배열을 만들지 않고 센다).
+
+    필드 하나로 알 수 있는 오류(width ≤ 0, layers < 1, spacing 범위, layers·spacing 둘 중 하나)는 스키마가 말한다.
+    """
+    issues: list[Issue] = []
+    z = raw.get("z")
+    mesher = _mesher(raw)
+    if dimension == 3:
+        if z is None:
+            issues.append(Issue("z", "dimension 3에는 z(width와 layers 또는 spacing)가 필요하다"))
+        elif isinstance(z, dict):
+            layers = _z_layer_count(z)
+            if layers is not None and layers + 1 > _MAX_AXIS_NODES:
+                issues.append(Issue("z.layers", f"메쉬 노드가 너무 많다({layers + 1})"))
+        if mesher == "devsim":
+            issues.append(Issue("mesh.mesher", "dimension 3은 gmsh만 쓴다"))
+    elif dimension in (1, 2) and z is not None:
+        issues.append(Issue("z", "z는 dimension 3에서만 쓴다"))
+    if dimension == 1 and mesher is not None:
+        issues.append(Issue("mesh.mesher", "dimension 1에는 쓸 수 없다"))
+    return issues
+
+
+def _z_layer_count(z: dict) -> int | float | None:
+    """읽을 수 있는 z의 층 수(스키마가 거부할 값이면 None). spacing이면 ``z_layers``로 센다."""
+    layers, spacing = z.get("layers"), z.get("spacing")
+    if (layers is None) == (spacing is None):
+        return None
+    if layers is not None:
+        return layers if isinstance(layers, int) and not isinstance(layers, bool) and layers >= 1 else None
+    width, spacing = _length(z.get("width")), _length(spacing)
+    if width is None or spacing is None or not (width > 0 and 0 < spacing <= width):
+        return None
+    return z_layers(width, spacing)
+
+
 def _device_issues(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     """``device``(소자 종류와 전극 역할) 규칙. 기하가 필요한 규칙(채널 길이, gate 덮음)은 ``_mosfet_issues``다."""
     device = raw.get("device")
-    if dimension not in (1, 2) or (device is not None and not isinstance(device, dict)):
+    if dimension not in (1, 2, 3) or (device is not None and not isinstance(device, dict)):
         return []  # 형이 틀린 값은 스키마가 이미 말했다
     issues: list[Issue] = []
     kind = device.get("kind") if device else None
@@ -631,7 +676,8 @@ def _device_issues(raw: dict, dimension: object, misplaced: set[int]) -> list[Is
             )
         return issues
     if device is None or kind == "diode":
-        return [Issue("device.kind" if kind else "device", "dimension 2는 device.kind: mosfet이 필수다")]
+        topic = "dimension 2는" if dimension == 2 else "dimension 3은"
+        return [Issue("device.kind" if kind else "device", f"{topic} device.kind: mosfet이 필수다")]
     if kind != "mosfet":
         return issues
     channel = device.get("channel")
@@ -755,19 +801,20 @@ def _model_issues(raw: dict, dimension: object) -> list[Issue]:
     models = physics.get("models") if isinstance(physics, dict) else None
     if not (isinstance(models, list) and all(isinstance(m, str) for m in models)):
         return []  # 형이 틀린 목록은 스키마가 이미 말했다
-    # 3D는 "아직 지원하지 않음" 한 줄로 거부되므로 모델 차원 검사는 하지 않는다(2D 기준으로 이름·조합만 본다).
+    # 차원은 그대로 넘긴다(R7). 스키마가 이미 거부한 차원 값이면 2D 기준으로 이름·조합만 본다.
     issues = [
         Issue(f"physics.models.{suffix}" if suffix else "physics.models", message)
-        for suffix, message in check(models, 1 if dimension == 1 else 2)
+        for suffix, message in check(models, dimension if dimension in (1, 2, 3) else 2)
     ]
-    if dimension in (1, 2):
+    if dimension in (1, 2, 3):
         if "continuity" not in models:
             # assemble.drift_diffusion은 연속 방정식을 항상 조립하므로 빼면 선언하지 않은 물리가 돈다.
             issues.append(Issue("physics.models", f"{dimension}D 실행은 continuity가 필요하다(단자 전류)"))
-        if "mobility.klaassen" in models:
+        # Klaassen·BGN의 도핑 규칙은 그 모델을 쓸 수 있는 차원에서만 본다(3D는 R7이 이미 거부한다).
+        if "mobility.klaassen" in models and dimension in (1, 2):
             klaassen = _klaassen_doping if dimension == 1 else _klaassen_doping_2d
             issues.extend(klaassen(raw, models.index("mobility.klaassen")))
-        if BANDGAP_NARROWING in models:
+        if BANDGAP_NARROWING in models and dimension in (1, 2):
             issues.extend(_undoped(raw, dimension))
     if isinstance(physics.get("params"), dict):
         owners = parameter_models(models)  # assemble·카드와 같은 소유자 별칭(fulljac은 philips 파라미터를 쓴다)

@@ -3,7 +3,8 @@
 형식 규칙은 examples/diode1d.yaml 머리 주석에 있다. 요약:
 
 - 길이·전압·시간·온도에는 단위를 붙이고, 농도는 단위를 빼면 cm^-3로 읽는다.
-- 영역·도핑·전극은 좌표 축별 구간으로 쓴다(1D x, 2D x·y, 3D x·y·z).
+- 영역·도핑·전극은 좌표 축별 구간으로 쓴다(1D x, 2D·3D x·y). 3D는 x·y 단면을 최상위 ``z``(폭과 층)만큼
+  z 방향으로 늘인 소자이고, 영역·도핑·전극은 z 방향으로 균일하다.
 - 값은 읽을 때 내부 단위(cm, s, V, K, cm^-3)의 float로 바뀐다.
 
 필드 하나만 보고 알 수 있는 오류는 여기서, 여러 필드를 함께 봐야 하는 오류(영역 밖 도핑, 없는
@@ -12,10 +13,21 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from opentcad.units import UnitError, parse_quantity
 
@@ -68,6 +80,7 @@ Length = Annotated[float, _quantity("length")]
 Voltage = Annotated[float, _quantity("voltage")]
 # 생략할 수 있는 전압: 단위 변환 오류의 위치가 필드 자체로 나오도록 Voltage | None 대신 쓴다.
 OptionalVoltage = Annotated[float | None, BeforeValidator(lambda v: None if v is None else _conv("voltage", v))]
+OptionalLength = Annotated[float | None, BeforeValidator(lambda v: None if v is None else _conv("length", v))]
 Temperature = Annotated[float, _quantity("temperature")]
 Concentration = Annotated[float, _quantity("concentration")]
 Interval = Annotated[tuple[float, float], BeforeValidator(_interval)]
@@ -96,6 +109,75 @@ class Mesh(_Strict):
     x: list[MeshLine] | None = None
     y: list[MeshLine] | None = None
     z: list[MeshLine] | None = None
+    # 메셔: devsim(1D·2D 내장 메셔) 또는 gmsh(2D·3D 사면체·삼각형). 생략하면 2D는 devsim, 3D는 gmsh다.
+    mesher: Literal["devsim", "gmsh"] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_default_mesher(self, handler):
+        # 생략한 mesher는 dump에서 빼서 기존 run.json의 structure dump가 바뀌지 않게 한다.
+        data = handler(self)
+        if self.mesher is None:
+            data.pop("mesher", None)
+        return data
+
+
+def z_layers(width: float, spacing: float) -> int | float:
+    """z 간격 ``spacing``으로 폭 ``width``를 덮는 층 수 ``ceil(width/spacing - 1e-9)``.
+
+    몫이 float 범위를 넘으면(극소 spacing) ``math.inf``다. 배열을 만들지 않으므로 검사 쪽 상한 비교에 그대로 쓴다.
+    """
+    ratio = width / spacing
+    return math.ceil(ratio - 1e-9) if math.isfinite(ratio) else math.inf
+
+
+class ZBlock(_Strict):
+    """3D의 z 방향: 소자 전체에 걸친 폭 ``width``와 층 수(``layers`` 또는 간격 ``spacing`` 중 하나)."""
+
+    width: Length
+    layers: int | None = None
+    spacing: OptionalLength = None
+
+    @field_validator("width")
+    @classmethod
+    def _positive_width(cls, v: float) -> float:
+        if not v > 0:
+            raise ValueError("0보다 커야 한다")
+        return v
+
+    @field_validator("layers", mode="before")
+    @classmethod
+    def _layers(cls, v: object) -> object:
+        # bool·실수·문자열은 정수로 바꾸지 않는다(pydantic 느슨한 변환을 막는다).
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+            raise ValueError("1 이상의 정수여야 한다")
+        return v
+
+    @field_validator("spacing")
+    @classmethod
+    def _spacing(cls, v: float | None, info: ValidationInfo) -> float | None:
+        width = info.data.get("width")
+        if v is not None and not (v > 0 and (width is None or v <= width)):
+            raise ValueError("0보다 크고 width 이하여야 한다")
+        return v
+
+    @model_validator(mode="after")
+    def _one_of(self) -> ZBlock:
+        if (self.layers is None) == (self.spacing is None):
+            raise ValueError("layers와 spacing 중 하나만 쓴다")
+        return self
+
+    @property
+    def n_layers(self) -> int:
+        """z 층 수(z 노드는 층 + 1개). spacing이면 ``z_layers``로 정한다."""
+        return self.layers if self.layers is not None else z_layers(self.width, self.spacing)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        data = handler(self)
+        for key in ("layers", "spacing"):
+            if getattr(self, key) is None:
+                data.pop(key, None)
+        return data
 
 
 class Region(_Strict):
@@ -225,6 +307,8 @@ class Structure(_Strict):
     dimension: Literal[1, 2, 3]
     temperature: Temperature = 300.0
     device: Device | None = None
+    # dimension 3의 z 방향(폭·층). 1D·2D에는 쓰지 않는다(validate.py가 거른다).
+    z: ZBlock | None = None
     mesh: Mesh
     regions: list[Region] = Field(min_length=1)
     doping: list[Doping] = Field(default_factory=list)
@@ -239,3 +323,11 @@ class Structure(_Strict):
         if v <= 0:
             raise ValueError("온도는 양수여야 한다")
         return v
+
+    @model_serializer(mode="wrap")
+    def _omit_default_z(self, handler):
+        # 생략한 z는 dump에서 빼서 기존 run.json의 structure dump가 바뀌지 않게 한다.
+        data = handler(self)
+        if self.z is None:
+            data.pop("z", None)
+        return data

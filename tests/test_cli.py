@@ -392,7 +392,7 @@ def _edit_run_json(run_dir: Path, edit) -> None:
 def test_run_mesh_check_on_diode_is_usage_error(tmp_path):
     result = sim(["run", str(EXAMPLE), "--mesh-check", "--out", str(tmp_path / "out")], tmp_path)
     assert result.returncode == 2, result.stderr
-    assert "--mesh-check는 MOSFET(dimension 2)에만 쓴다" in result.stderr
+    assert "sim run: --mesh-check는 dimension 2 MOSFET에만 쓴다" in result.stderr
     assert not (tmp_path / "out").exists()
 
 
