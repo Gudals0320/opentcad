@@ -29,7 +29,7 @@ TINY_COMPARE = ROOT / "tests" / "data" / "stage5" / "tiny-compare.yaml"
 PAIR = {"3d": "mosfet-3d-tiny.lin", "2d": "mosfet-2d-gmsh-tiny.lin"}
 CARD_IDS = ["S5-1", "S5-2", "S5-3", "S5-4"]
 CHILD_ALLOWED = {"S3-2"}  # tiny 소자에서 k*가 스윕 마지막 점이라 mu_ext를 구하지 못한다(결정 2a)
-# 짧은 스윌은 SS 구간 점이 모자라 자식 S3-1(SS)과 배치 S5-2를 구하지 못한다(같은 까닭)
+# 짧은 스윕은 SS 구간 점이 모자라 자식 S3-1(SS)과 배치 S5-2를 구하지 못한다(같은 까닭)
 SHORT_CHILD_ALLOWED = CHILD_ALLOWED | {"S3-1"}
 TIMEOUT_S = 180
 
@@ -114,7 +114,19 @@ def _check_report(batch_dir: Path) -> None:
     assert "전류 단위 A." in section
 
 
-def test_short_width_batch_judges_s5_1_and_s5_3_with_same_bytes_for_jobs_1_and_2(tmp_path):
+def test_short_width_batch_judges_s5_1_and_s5_3_with_jobs_2(tmp_path):
+    listing = _short_listing(tmp_path / "lists")
+    name = yaml.safe_load(listing.read_text(encoding="utf-8"))["name"]
+    result = _finish(_start(listing, tmp_path / "jobs2", 2))
+    batch_dir = tmp_path / "jobs2" / name
+    cards = _check_exit(result, batch_dir, {"S5-2"}, SHORT_CHILD_ALLOWED)
+    _check_width_cards(cards)
+    assert _json(batch_dir / "batch.json")["width_compare"] == [PAIR]
+    _check_report(batch_dir)
+
+
+@pytest.mark.slow  # 짧은 스윕 배치 둘을 동시에 돌린다(결정 11a)
+def test_short_width_batch_has_same_bytes_for_jobs_1_and_2(tmp_path):
     listing = _short_listing(tmp_path / "lists")
     name = yaml.safe_load(listing.read_text(encoding="utf-8"))["name"]
     processes = {jobs: _start(listing, tmp_path / f"jobs{jobs}", jobs) for jobs in (1, 2)}
@@ -124,7 +136,6 @@ def test_short_width_batch_judges_s5_1_and_s5_3_with_same_bytes_for_jobs_1_and_2
         cards = _check_exit(result, dirs[jobs], {"S5-2"}, SHORT_CHILD_ALLOWED)
         _check_width_cards(cards)
         assert _json(dirs[jobs] / "batch.json")["width_compare"] == [PAIR]
-    _check_report(dirs[2])
     for file in ("batch-extract.json", "verify.json"):
         assert (dirs[1] / file).read_bytes() == (dirs[2] / file).read_bytes(), file
 

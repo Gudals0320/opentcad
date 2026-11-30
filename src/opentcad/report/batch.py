@@ -1021,10 +1021,10 @@ def _width_section(index: int, batch_dir: Path, children: dict[str, dict], pair:
         "<h3>전극별 S5-1</h3>",
         _table(_headers("전극", "e_max", "덮개", "비교한 점", "제외한 점", "판정"), _width_contact_rows(cards.get("S5-1"), key, solve)),
         "<h3>V_th·SS</h3>",
-        _table(_headers("스윌", "V_d (V)", "V_th 3D (V)", "V_th 2D (V)", "ΔV_th (mV)", "SS 3D (mV/dec)", "SS 2D (mV/dec)",
+        _table(_headers("스윕", "V_d (V)", "V_th 3D (V)", "V_th 2D (V)", "ΔV_th (mV)", "SS 3D (mV/dec)", "SS 2D (mV/dec)",
                         "SS 상대차", "S5-2", "까닭"), _width_value_row(row, check), "wide xwide"),
         "<h3>z 균일성(S5-4, 진단)</h3>",
-        _table(_headers("스윌", "점", "max Δψ_z (V)", "위치 (µm)", "max Δn/n", "위치 (µm)"),
+        _table(_headers("스윕", "점", "max Δψ_z (V)", "위치 (µm)", "max Δn/n", "위치 (µm)"),
                _width_uniformity_row(cards.get("S5-4"), pair["3d"])),
         "</section>",
     ]
