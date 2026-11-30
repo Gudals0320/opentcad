@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 
 import pytest
@@ -474,3 +475,120 @@ def test_comparison_fulljac_rows_use_the_philips_quantities(tmp_path):
         (fulljac, "ion_rel", False, -0.25, None),
         (fulljac, "id_lin_rel", True, 0.125, None),
     ]
+
+
+
+# --- 폭 비교(width_compare) -------------------------------------------------------------
+
+W3D_LABEL, W2D_LABEL = "m3d.lin", "m2d.lin"
+WIDTH = 0.2e-4  # 3D 자식 device.W [cm]
+VTH_3D, VTH_2D = 0.81, 0.809  # 정전류법 V_th [V]
+SS_3D, SS_2D = 81.0, 80.0  # SS [mV/dec]
+
+
+def _width_rows(**over) -> list[dict]:
+    """3D·2D 자식 한 쌍. 합성 곡선은 I_crit(L, W = 1)에서 쓰므로 3D 자식(I_crit(L, W))의 V_th가 VTH_3D가 되게
+    쓴 값을 S·log10(W)만큼 옮긴다: I_crit·10^((V_g − v)/S) = W·I_crit ⇒ V_g = v + S·log10(W)."""
+    shift = SS_3D * 1e-3 * math.log10(WIDTH)
+    grid = {"step": 0.01}  # SS 구간에 5점 이상이 들게 10 mV 격자
+    three = {"label": W3D_LABEL, "L": 1.0 * UM, "v_d": 0.05, "vth": VTH_3D - shift, "ss_mv": SS_3D,
+             "device": {"W": WIDTH}, "sweep": grid}
+    two = {"label": W2D_LABEL, "L": 1.0 * UM, "v_d": 0.05, "vth": VTH_2D, "ss_mv": SS_2D, "sweep": grid}
+    for key, value in over.items():
+        (three if key.startswith("three_") else two)[key.split("_", 1)[1]] = value
+    return [three, two]
+
+
+def _width_batch(tmp_path, rows=None, *, failed=(), pairs=None):
+    batch = make_batch(tmp_path, rows or _width_rows(), failed=failed)
+    meta = load_batch_meta(batch)
+    meta["width_compare"] = pairs if pairs is not None else [{"3d": W3D_LABEL, "2d": W2D_LABEL}]
+    write_batch_meta(batch, meta)
+    return batch
+
+
+def test_width_extraction_values(tmp_path):
+    from opentcad.results.batch import WIDTH_COMPARE_KIND, extract_width
+
+    batch = _width_batch(tmp_path)
+    doc = extract_width(batch)
+    assert (doc["schema_version"], doc["kind"], WIDTH_COMPARE_KIND) == (1, "width_compare", "width_compare")
+    (pair,) = doc["pairs"]
+    assert list(pair) == ["3d", "2d", "sweep", "v_d", "width", "vth_3d", "vth_2d", "dvth", "ss_3d", "ss_2d", "ss_rel",
+                          "points", "reason"]
+    assert (pair["3d"], pair["2d"], pair["sweep"], pair["v_d"], pair["width"]) == (W3D_LABEL, W2D_LABEL, "idvg", 0.05, WIDTH)
+    assert pair["vth_3d"] == pytest.approx(VTH_3D, abs=1e-9)
+    assert pair["vth_2d"] == pytest.approx(VTH_2D, abs=1e-9)
+    assert pair["dvth"] == pytest.approx(VTH_3D - VTH_2D, abs=1e-9)
+    assert pair["ss_3d"] == pytest.approx(SS_3D, rel=1e-6) and pair["ss_2d"] == pytest.approx(SS_2D, rel=1e-6)
+    assert pair["ss_rel"] == pytest.approx(SS_3D / SS_2D - 1.0, rel=1e-5)
+    for side, label in (("3d", W3D_LABEL), ("2d", W2D_LABEL)):
+        written = json.loads((batch / label / "extract.json").read_text(encoding="utf-8"))
+        assert pair["points"][side] == written["sweeps"]["idvg"]["vth"]["points"]
+        assert len(pair["points"][side]) == 2
+    assert pair["reason"] is None
+
+
+def test_width_extraction_file_is_atomic_and_location_free(tmp_path):
+    from opentcad.results.batch import extract_width, write_width_extraction
+
+    first = _width_batch(tmp_path / "a")
+    path = write_width_extraction(first)
+    assert path == first / "batch-extract.json" and not (first / "batch-extract.json.tmp").exists()
+    assert json.loads(path.read_text(encoding="utf-8")) == extract_width(first)
+    text = path.read_text(encoding="utf-8")
+    assert str(tmp_path) not in text and tmp_path.as_posix() not in text
+    # 다른 폴더의 같은 입력이면 바이트가 같다(E-4)
+    second = tmp_path / "b" / "moved"
+    shutil.copytree(first, second)
+    (second / "batch-extract.json").unlink()
+    assert write_width_extraction(second).read_bytes() == path.read_bytes()
+
+
+@pytest.mark.parametrize(("failed", "rows", "null", "kept", "reason"), [
+    ((W2D_LABEL,), None, ("vth_2d", "ss_2d", "dvth", "ss_rel"), ("vth_3d", "ss_3d", "width"),
+     f"2d {W2D_LABEL}: 자식 실행 실패(status failed)"),
+    ((), _width_rows(two_no_extract=True), ("vth_2d", "dvth", "ss_rel"), ("vth_3d", "width"),
+     f"2d {W2D_LABEL}: extract.json이 없다"),
+    ((), _width_rows(three_vth=9.0), ("vth_3d", "dvth"), ("vth_2d", "ss_2d", "width"), f"3d {W3D_LABEL}: vth: "),
+    ((), _width_rows(two_v_d=0.1), ("dvth", "ss_rel"), ("vth_3d", "vth_2d", "width"), "두 자식의 V_d가 다르다"),
+])
+def test_width_extraction_null_with_reason(tmp_path, failed, rows, null, kept, reason):
+    from opentcad.results.batch import extract_width
+
+    (pair,) = extract_width(_width_batch(tmp_path, rows, failed=failed))["pairs"]
+    assert all(pair[key] is None for key in null), pair
+    assert all(pair[key] is not None for key in kept), pair
+    assert reason in pair["reason"]
+    assert str(tmp_path) not in pair["reason"]
+
+
+def test_width_extraction_missing_width_keeps_vth(tmp_path):
+    from opentcad.results.batch import extract_width
+
+    batch = _width_batch(tmp_path)
+    edit_run_json(batch / W3D_LABEL, lambda doc: doc["device"].pop("W"))
+    (pair,) = extract_width(batch)["pairs"]
+    assert pair["width"] is None and pair["dvth"] is not None
+    assert pair["reason"] == f"3d {W3D_LABEL}: run.json device.W가 양의 유한한 수가 아니다"
+
+
+def test_width_extraction_unknown_label_and_bad_list(tmp_path):
+    from opentcad.results.batch import extract_width
+
+    batch = _width_batch(tmp_path, pairs=[{"3d": "nothere", "2d": W2D_LABEL}])
+    (pair,) = extract_width(batch)["pairs"]
+    assert (pair["vth_3d"], pair["width"], pair["dvth"]) == (None, None, None)
+    assert pair["vth_2d"] == pytest.approx(VTH_2D, abs=1e-9)
+    assert pair["reason"].startswith("3d nothere: batch.json에 자식이 없다")
+    for bad in ([], [{"3d": W3D_LABEL}], "x"):
+        meta = load_batch_meta(batch)
+        meta["width_compare"] = bad
+        write_batch_meta(batch, meta)
+        with pytest.raises(ResultsError, match="width_compare"):
+            extract_width(batch)
+    meta = load_batch_meta(batch)
+    del meta["width_compare"]
+    write_batch_meta(batch, meta)
+    with pytest.raises(ResultsError, match="width_compare"):
+        extract_width(batch)

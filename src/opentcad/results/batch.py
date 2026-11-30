@@ -1,4 +1,4 @@
-"""배치 결과 형식: `batch.json`과 L별 또는 모델 비교 `batch-extract.json`(format.md "배치"·"모델 비교").
+"""배치 결과 형식: `batch.json`과 L별·모델 비교·폭 비교 `batch-extract.json`(format.md "배치"·"모델 비교"·"폭 비교").
 
 L별 추출은 자식 `extract.json`과 I–V를 읽는다. 모델 비교는 `load_run`으로 읽은 자식 결과와 호출자가 넘긴
 다이오드 범위를 쓴다. devsim·verify·report는 가져오지 않는다.
@@ -36,6 +36,7 @@ BATCH_SCHEMA_VERSION = 1
 BATCH_KIND = "opentcad.batch"
 BATCH_EXTRACT_KIND = "opentcad.batch-extraction"
 MODEL_COMPARE_KIND = "model_compare"
+WIDTH_COMPARE_KIND = "width_compare"
 
 # 기준 길이 2 µm(testing 4단계 ΔV_th(L) = V_th(L) − V_th(2 µm))와 L을 같은 값으로 묶는 상대 허용치
 REFERENCE_LENGTH = 2.0e-4
@@ -590,3 +591,115 @@ def write_comparison_extraction(
     """모델 비교 batch-extract.json을 원자적으로 쓴다."""
     doc = extract_comparisons(batch_dir, ii_diode_range=ii_diode_range, dg_diode_range=dg_diode_range)
     return _write_json(Path(batch_dir) / "batch-extract.json", doc)
+
+
+# 폭 비교(3D 대 2D) -----------------------------------------------------------------------
+
+
+def _width_side(batch_dir: Path, children: dict, label: str) -> dict:
+    """자식 하나의 유일한 게이트 스윕 값 {sweep, v_d, vth, ss, points}(`_child_row`와 같은 방식).
+
+    못 읽은 값은 None이고 까닭은 "errors" 목록에 든다. 까닭에는 절대 경로를 넣지 않는다(E-4).
+    """
+    side: dict = {"sweep": None, "v_d": None, "vth": None, "ss": None, "points": None, "errors": []}
+    child = children.get(label)
+    if child is None:
+        side["errors"].append("batch.json에 자식이 없다")
+        return side
+    if child.get("status") != "ok":
+        side["errors"].append(f"자식 실행 실패(status {child.get('status')})")
+        return side
+    run_dir = batch_dir / child["path"]
+    extract_path = run_dir / "extract.json"
+    if not extract_path.is_file():
+        side["errors"].append("extract.json이 없다")
+        return side
+    try:
+        doc = load_extraction(run_dir)
+    except ExtractionError as exc:
+        side["errors"].append(str(exc).removeprefix(f"{extract_path}: "))
+        return side
+    try:
+        sweeps = doc["sweeps"]
+        if len(sweeps) != 1:
+            side["errors"].append(f"게이트 스윕이 {len(sweeps)}개다(1개여야 한다)")
+            return side
+        name, sweep = next(iter(sweeps.items()))
+        side.update(sweep=name, v_d=float(sweep["v_d"]))
+        for key in ("vth", "ss"):
+            entry = sweep[key]
+            value = entry.get("value")
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                side[key] = float(value)
+                if key == "vth":
+                    side["points"] = [int(p) for p in entry["points"]]
+            else:
+                side["errors"].append(f"{key}: {entry.get('error') or f'값이 유한한 수가 아니다: {value!r}'}")
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        side["errors"].append(f"extract.json 형식 오류: {type(exc).__name__}: {exc}")
+    return side
+
+
+def _declared_width(batch_dir: Path, children: dict, label: str) -> float | None:
+    """3D 자식 run.json의 device.W(cm). 없거나 양의 유한한 수가 아니면 None이다."""
+    child = children.get(label)
+    if child is None:
+        return None
+    width = _declared_device(_declared_run(batch_dir / child["path"])).get("W")
+    if isinstance(width, bool) or not isinstance(width, (int, float)) or not (math.isfinite(width) and width > 0.0):
+        return None
+    return float(width)
+
+
+def _width_pair(batch_dir: Path, children: dict, entry: dict) -> dict:
+    three, two = (_width_side(batch_dir, children, entry[key]) for key in ("3d", "2d"))
+    width = _declared_width(batch_dir, children, entry["3d"])
+    errors = [f"{key} {entry[key]}: {why}" for key, side in (("3d", three), ("2d", two)) for why in side["errors"]]
+    if width is None:
+        errors.append(f"3d {entry['3d']}: run.json device.W가 양의 유한한 수가 아니다")
+    mismatch = []
+    if three["sweep"] is not None and two["sweep"] is not None and three["sweep"] != two["sweep"]:
+        mismatch.append(f"두 자식의 스윕 이름이 다르다: {three['sweep']}, {two['sweep']}")
+    if three["v_d"] is not None and two["v_d"] is not None and abs(three["v_d"] - two["v_d"]) > BIAS_TOLERANCE:
+        mismatch.append(f"두 자식의 V_d가 다르다: {three['v_d']:g} V, {two['v_d']:g} V")
+    errors += mismatch
+    consistent = not mismatch  # 다른 스윕끼리는 빼지 않는다
+    dvth = ss_rel = None
+    if consistent and three["vth"] is not None and two["vth"] is not None:
+        dvth = three["vth"] - two["vth"]
+    if consistent and three["ss"] is not None and two["ss"] is not None:
+        if two["ss"] == 0.0:
+            errors.append("2d SS가 0이라 ss_rel을 낼 수 없다")
+        else:
+            ss_rel = three["ss"] / two["ss"] - 1.0
+    return {
+        "3d": entry["3d"], "2d": entry["2d"],
+        "sweep": three["sweep"] if three["sweep"] is not None else two["sweep"],
+        "v_d": three["v_d"] if three["v_d"] is not None else two["v_d"],
+        "width": width,
+        "vth_3d": three["vth"], "vth_2d": two["vth"], "dvth": dvth,
+        "ss_3d": three["ss"], "ss_2d": two["ss"], "ss_rel": ss_rel,
+        "points": {"3d": three["points"], "2d": two["points"]},
+        "reason": "; ".join(errors) if errors else None,
+    }
+
+
+def extract_width(batch_dir: str | Path) -> dict:
+    """batch.json `width_compare` 쌍마다 3D·2D 자식의 V_th·SS 차(format.md "폭 비교"). 자식을 못 읽어도 예외 없이 null과 까닭이다.
+
+    batch.json이 없거나 `width_compare`가 `{"3d", "2d"}` 문자열 쌍의 비지 않은 목록이 아니면 `ResultsError`다.
+    """
+    batch_dir = Path(batch_dir)
+    meta = load_batch_meta(batch_dir)
+    pairs = meta.get("width_compare")
+    if not isinstance(pairs, list) or not pairs or not all(
+            isinstance(p, dict) and isinstance(p.get("3d"), str) and isinstance(p.get("2d"), str) for p in pairs):
+        raise ResultsError(batch_dir / "batch.json", 'width_compare가 {"3d", "2d"} 레이블 쌍의 비지 않은 목록이 아니다')
+    children = {c["label"]: c for c in meta["children"] if isinstance(c, dict) and isinstance(c.get("label"), str)}
+    return {"schema_version": BATCH_SCHEMA_VERSION, "kind": WIDTH_COMPARE_KIND,
+            "pairs": [_width_pair(batch_dir, children, pair) for pair in pairs]}
+
+
+def write_width_extraction(batch_dir: str | Path) -> Path:
+    """폭 비교 batch-extract.json을 원자적으로 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
+    return _write_json(Path(batch_dir) / "batch-extract.json", extract_width(batch_dir))

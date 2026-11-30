@@ -331,6 +331,47 @@ I–V 바이어스 조회는 `V_<전극>`이 목표에서 1e-9 V 이내인 행 �
 제외 뒤 80% 이상이 비교되어야 한다. 필드나 범위의 요청 점이 빠졌거나 분모가 0이어서 계산할 수 없으면
 정상적인 0으로 대체하지 않는다.
 
+### 폭 비교
+
+폭 비교 배치는 3D 자식과 같은 단면의 2D(Gmsh) 자식을 나란히 돌려 I_3D = W·I_2D(5단계)를 확인한다.
+목록 파일에 `width_compare: [{3d: <3D 자식 레이블>, 2d: <2D 자식 레이블>}, …]`를 쓴다(항목마다 두 키만, 레이블은
+"자식 레이블"의 `<구조 name>.<solve name>`). batch.json에는 같은 차례의 `width_compare: [{"3d", "2d"}, …]`가 남는다.
+
+`load_batch`의 검사(위치 `width_compare.<i>`, 첫 줄만 `width_compare`):
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `width_compare는 compare·reference·diagnostic과 함께 쓸 수 없다` | 모델 비교 키와 함께 썼다 |
+| `모르는 자식 레이블: <이름>` | 목록의 자식에 없는 레이블이다 |
+| `3d 자식은 dimension 3이어야 한다` | `3d` 자식이 3D가 아니다 |
+| `2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다` | `2d` 자식이 2D가 아니거나 `mesh.mesher: gmsh`를 쓰지 않았다 |
+| `3d와 2d 자식의 단면·물리·스윕이 다르다: <키 경로>` | 두 자식 구조 dump에서 `name`·`dimension`·`z`·`mesh.mesher`를 뺀 표가 다르다. 경로는 처음 다른 키(예: `solve.0.bias.drain`) |
+| `레이블은 width_compare에 한 번만 쓴다` | 같은 레이블을 두 번 이상 썼다(두 번째 항목의 위치) |
+
+`write_width_extraction`이 `extract_width`의 결과를 같은 이름의 `batch-extract.json`에 원자적으로 쓴다. L별·모델 비교 형식은 그대로다.
+
+```json
+{"schema_version": 1, "kind": "width_compare", "pairs": [{"3d": "mosfet-3d-tiny.lin", "2d": "mosfet-2d-gmsh-tiny.lin",
+  "sweep": "lin", "v_d": 0.05, "width": 2e-05, "vth_3d": 0.81, "vth_2d": 0.809, "dvth": 0.001,
+  "ss_3d": 81.0, "ss_2d": 80.0, "ss_rel": 0.0125, "points": {"3d": [40, 41], "2d": [40, 41]}, "reason": null}]}
+```
+
+`pairs`는 `width_compare`의 선언 순서다. 값은 각 자식 `extract.json`의 유일한 게이트 스윕에서 읽는다(L별 추출의 자식 행과 같은 방식).
+`sweep`·`v_d`는 3D 자식 값(못 읽으면 2D 자식 값), `width`는 3D 자식 `run.json` `device.W`(cm), `vth_*`·`dvth` = `vth_3d − vth_2d`는 V,
+`ss_*`는 mV/dec, `ss_rel` = `ss_3d / ss_2d − 1`(무차원), `points`는 양쪽 V_th 보간에 쓴 point 번호다(2D는 A/cm, 3D는 A라 I_crit이
+각각 W = 1과 device.W로 정해져 V_th는 바로 비교된다). 못 구한 값은 null이고 `reason`에 `<3d|2d> <레이블>: <까닭>`을 `; `로 잇는다
+(자식 실패, extract.json 없음, 게이트 스윕이 1개가 아님, 값 없음, device.W 없음, 두 자식의 스윕 이름·V_d가 다름). 한쪽 값이 있으면 그 값은 남는다.
+batch.json에 `width_compare`가 없거나 비어 있으면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다.
+
+폭 비교 배치의 `verify.json` 카드(`opentcad.verify.cards_width`, docs/testing.md 5단계):
+
+| 카드 | 내용 |
+| --- | --- |
+| S5-1 | 쌍마다 3D 자식의 반도체 전극별 I_3D 대 W·I_2D 점별 상대 오차(§0.4). 허용 0.02 |
+| S5-2 | 이 파일 `pairs`의 \|dvth\| ≤ 2 mV와 \|ss_rel\| ≤ 0.02 |
+| S5-3 | 각 3D 자식 verify.json의 S3-3(열평형)·S3-4(키르히호프) 통과 |
+| S5-4 | 진단(warning): 3D 자식 k* 필드의 같은 (x, y) 열마다 z 방향 ψ·n 편차의 최댓값 |
+
 ## 확장 방침
 
 2D·3D는 같은 형식을 쓴다. `coords`가 (N, dim)이고 영역마다 키가 따로 있으며 edge 연결이 들어 있으므로, 새 키를 더하되
