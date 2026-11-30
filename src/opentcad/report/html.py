@@ -3,6 +3,7 @@
 입력은 run.json 계열(load_run)과 verify.json뿐이다(MOSFET은 추출 단계의 extract.json도 읽는다). 그림은 SVG를 base64 data URI
 <img>로 넣고, JS·외부 링크·외부 파일이 없다. 동적 문장은 모두 html.escape를 거친다. 카드 값은 유효숫자 4자리 지수 표기(.3e)다.
 소자 종류(run.json device)가 MOSFET이면 그림 묶음·추출값 표·경고 표시를 더하고, 다이오드 출력은 그대로다.
+3D MOSFET(dimension 3)은 채널 가로 단면 맵 둘과 요약의 W·z 층을 더하고 전류 단위(A)는 run.json units에서 읽는다.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ from pathlib import Path
 from string import Template
 
 from opentcad.report.figures import FIGURES, FigureData
-from opentcad.report.figures_mosfet import MOSFET_CAPTIONS, MOSFET_FIGURES, MosfetFigureData
+from opentcad.report.figures import UM_PER_CM
+from opentcad.report.figures_mosfet import MosfetFigureData, mosfet_figures
 from opentcad.results import Run, load_run
 
 VERIFY_SCHEMA_VERSION = 1
@@ -294,6 +296,15 @@ def _summary(run: Run, cards: list[dict]) -> tuple[str, str]:
     return stats, f'{_esc(run.meta["solver"])} · {_esc(run.meta["role"])} · {run.meta["dimension"]}D'
 
 
+def _summary_3d(run: Run, data: MosfetFigureData) -> str:
+    """3D MOSFET 요약 줄에 붙이는 W와 z 층. 단면을 못 구했으면(사면체 메쉬가 아니다) W만 보인다."""
+    text = f" · W = {run.device['W'] * UM_PER_CM:.4g} µm"
+    section = data.section_z
+    if section is not None:
+        text += f" · z 노드 층 {section.n_layers}개 중 z = {section.value * UM_PER_CM:.4g} µm 층의 x–y 단면"
+    return text
+
+
 def _num(value: float | int | None) -> str:
     """표의 값. 0.01~1e5는 유효숫자 4자리 일반 표기, 그 밖은 지수 표기."""
     if value is None:
@@ -309,6 +320,8 @@ def _extraction_section(run: Run, data: MosfetFigureData, cards: list[dict]) -> 
 
     s1, s2, s6 = details("S3-1"), details("S3-2"), details("S3-6")
     device, extract = run.device, data.extract or {}
+    width_note = (f"W = z 폭: 3D 전류는 {data.unit}" if run.meta["dimension"] == 3
+                  else "W = 1 cm: 2D 전류는 폭 1 cm당(A/cm)이다")
 
     def get(key: str, field: str = "value") -> float | int | None:
         entry = data.entry(key)
@@ -332,7 +345,7 @@ def _extraction_section(run: Run, data: MosfetFigureData, cards: list[dict]) -> 
         ("V_th(최대 g_m 외삽, 참고)", get("vth_max_gm"), "V", why("vth_max_gm") or "참고값"),
         ("L", device["L"], "cm", ""),
         ("t_ox", device["t_ox"], "cm", ""),
-        ("W", device["W"], "cm", "W = 1 cm: 2D 전류는 폭 1 cm당(A/cm)이다"),
+        ("W", device["W"], "cm", width_note),
         ("C_ox", device["C_ox"], "F/cm²", ""),
         ("I_crit", extract.get("i_crit"), data.unit, "1e-7 A × W/L"),
         ("SS 점 수", get("ss", "n_points"), "", ""),
@@ -360,12 +373,14 @@ def build_report(run_dir: Path) -> Path:
                          f"(지원: {VERIFY_SCHEMA_VERSION})")
     cards = verify["cards"]
     if run.device["kind"] == "mosfet":
-        data, figures, captions = MosfetFigureData.from_run(run), MOSFET_FIGURES, MOSFET_CAPTIONS
+        data, (figures, captions) = MosfetFigureData.from_run(run), mosfet_figures(run.meta["dimension"])
         notes, css, extraction = data.notes, CSS + MOSFET_CSS, _extraction_section(run, data, cards)
     else:
         data, figures, captions = FigureData.from_run(run), FIGURES, CAPTIONS
         notes, css, extraction = {}, CSS, ""
     stats, subtitle = _summary(run, cards)
+    if run.device["kind"] == "mosfet" and run.meta["dimension"] == 3:
+        subtitle += _esc(_summary_3d(run, data))
     page = PAGE.substitute(
         title=_esc(run.meta["name"]), css=css, subtitle=subtitle, stats=stats, extraction=extraction,
         cards="\n".join(_card_row(c) for c in cards),
