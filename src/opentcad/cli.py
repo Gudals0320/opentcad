@@ -40,7 +40,7 @@ from opentcad.structure import (
     load_structure,
     mosfet_geometry,
 )
-from opentcad.structure.geometry import LENGTH_REL_TOL
+from opentcad.structure.geometry import LENGTH_REL_TOL, contact_faces, region_boxes, region_node_counts
 from opentcad.structure.mesh import AxisStats, axis_stats, snap
 from opentcad.structure.mesh import axis_nodes as line_nodes
 from opentcad.units import format_length
@@ -99,8 +99,63 @@ def _semiconductor_stats(structure: Structure) -> dict[str, AxisStats]:
     return found
 
 
+def _summary_box(structure: Structure) -> list[str]:
+    """3D 상자 모드 요약: 영역 상자·도핑·전극 면, 축별 노드·최소 간격, 영역별 노드 수(box_mesh 칸 분류), 총 3D 노드.
+
+    L·t_ox·W_eff 줄은 할 일 8(상자 모드 소자 기하)이 더한다.
+    """
+    device = structure.device
+    nodes = axis_nodes(structure)
+    counts, total = region_node_counts(structure)
+    owned = region_boxes(structure)
+
+    def box_text(box) -> str:
+        return ", ".join(f"{axis} {_span(span)}" for axis, span in zip("xyz", box))
+
+    def face_text(face) -> str:
+        axis, value, rect = face
+        return ", ".join([f"{'xyz'[axis]} = {format_length(value)}", *(f"{'xyz'[o]} {_span(rect[o])}" for o in range(3) if o != axis)])
+
+    regions = []
+    for k, r in enumerate(structure.regions):
+        mine = [box for owner, box in owned if owner == k]
+        regions.append(f"  {r.name}: 재료 {r.material}, 상자 {len(mine)}개: " + "; ".join(box_text(b) for b in mine))
+    mesh = []
+    for axis in ("x", "y", "z"):
+        found = axis_stats(nodes[axis])
+        mesh.append(
+            f"메쉬 {axis}: 선 {len(getattr(structure.mesh, axis))}개, 노드 {found.n_nodes}개, "
+            f"최소 간격 {found.min_spacing * 1e7:.4g} nm, 최대 이웃비 {found.max_ratio:.4g}"
+        )
+    return [
+        "3D 모드: 상자",
+        "영역:",
+        *regions,
+        "도핑:",
+        *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, {box_text((d.x, d.y, d.z))}" for d in structure.doping),
+        f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, "
+        f"body {device.body or '없음'}",
+        *mesh,
+        "메셔: gmsh",
+        "영역 노드: " + ", ".join(f"{name} {n}개" for name, n in counts.items()),
+        f"3D 노드: {total}개",
+        "계면: " + ", ".join(f"{name}({semi}\u2013{insulator})" for name, semi, insulator in interfaces(structure)),
+        "전극:",
+        *(
+            f"  {c.name}: {c.type}, 면 {len(faces)}개: " + "; ".join(face_text(f) for f in faces)
+            for c in structure.contacts
+            for faces in [contact_faces(c)]
+        ),
+    ]
+
+
 def _summary_2d(structure: Structure) -> list[str]:
-    """2D·3D MOSFET 요약. 3D는 x·y 단면 줄에 z 메쉬·메셔·3D 노드 수를 더하고 W는 z 폭이다."""
+    """2D·3D MOSFET 요약. 3D는 x·y 단면 줄에 z 메쉬·메셔·3D 노드 수를 더하고 W는 z 폭이다.
+
+    3D 상자 모드는 ``_summary_box``다.
+    """
+    if structure.box3d:
+        return _summary_box(structure)
     device = structure.device
     geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)

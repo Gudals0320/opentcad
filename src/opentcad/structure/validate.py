@@ -10,8 +10,9 @@ pydantic 스키마(schema.py)가 필드 하나로 알 수 있는 오류를 걸�
 하되 모두 보고한다. 스키마 오류가 있어도 나머지 검사는 값을 하나씩 느슨하게 읽어(읽히지 않는 값은
 건너뛰고) 계속한다. 같은 오류를 두 번 말하지 않는다.
 
-구간 검사는 1D(축 x)와 2D·3D(상자 영역·선분 전극, 축 x·y)에서 한다. 3D는 x·y 단면을 2D 규칙으로
-보고, 최상위 ``z``(폭·층)와 ``mesh.mesher``는 ``_z_issues``가 본다.
+구간 검사는 1D(축 x)와 2D·3D(상자 영역·선분 전극, 축 x·y)에서 한다. 3D 늘이기 모드는 x·y 단면을
+2D 규칙으로 보고, 최상위 ``z``(폭·층)와 ``mesh.mesher``는 ``_z_issues``가 본다. 3D 상자 모드(``_is_box3d``)는
+``_geometry_3d_box``가 축 x·y·z의 상자 영역·면 전극을 본다(거부 표 M·R·D·C·V는 그 함수 주석).
 """
 
 from __future__ import annotations
@@ -23,17 +24,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 from pydantic import ValidationError
 
 from opentcad.physics.models import BANDGAP_NARROWING, check, parameter_models
 from opentcad.physics.params import MATERIAL_CLASS, MATERIALS, parse_overrides
+from opentcad.structure.box_mesh import EMPTY, classify_cells
 from opentcad.structure.geometry import (
     LENGTH_REL_TOL,
     Box,
+    Box3,
+    Face3,
     GeometryError,
     boxes_overlap,
+    cell_corners,
+    face_of,
     mosfet_geometry,
+    overlap,
     segment_hosts,
     segment_of,
     shares_edge,
@@ -48,6 +56,8 @@ _POINTS_REL_TOL = 1e-9
 _LENGTH_REL_TOL = LENGTH_REL_TOL
 # 한 축의 복제 노드 수 상한(메모리 폭주 방지, 검사 쪽 보호).
 _MAX_AXIS_NODES = 100_000
+# 3D 상자 모드의 격자 점 수(nx × ny × nz) 상한: 축 배열 뒤, 칸 분류(3D 배열) 전에 센다.
+_MAX_BOX_NODES = 2_000_000
 # 스윕 하나의 점 수 상한: 목록을 만들기 전에 세어 오버플로·거대 할당만 막는다(기존 1D 입력은 이 상한 밑이다).
 _MAX_SWEEP_POINTS = 10_000_000
 _ULP_MARGIN = 4  # 메쉬 spacing 하한을 좌표 부동소수점 한 칸(ulp)의 몇 배로 잡는가
@@ -132,7 +142,8 @@ def validate_structure(data: Any, source: str) -> Structure:
     except ValidationError as e:
         issues.extend(_schema_issue(err) for err in e.errors())
     issues.extend(_cross_checks(data))
-    if structure is not None and not issues and structure.dimension in (2, 3):
+    # 3D 상자 모드의 소자 기하(L·W_eff)는 할 일 8이 더한다. gate 면 규칙은 _geometry_3d_box(V2·V4)가 본다.
+    if structure is not None and not issues and structure.dimension in (2, 3) and not structure.box3d:
         issues.extend(_mosfet_issues(structure))
     if issues:
         raise StructureError(source, issues)
@@ -251,9 +262,39 @@ def _alias(sweep: dict, key: str, alias: str) -> object:
     return sweep[key] if key in sweep else sweep.get(alias)
 
 
+def _is_box3d(raw: dict) -> bool:
+    """3D 상자 모드: ``Structure.box3d``와 같은 규칙을 읽은 그대로의 dict에 쓴다.
+
+    dimension 3이고 최상위 z가 없고 mesh.z·항목의 z·boxes·faces 중 하나라도 있다. 둘 다 아니면 늘이기 규칙이
+    "dimension 3에는 z(...)가 필요하다"로 거부한다.
+    """
+    if raw.get("dimension") != 3 or raw.get("z") is not None:
+        return False
+    mesh = raw.get("mesh")
+    entries = [d for section in ("regions", "doping", "contacts") for _, d in _items(raw, section)]
+    return (
+        (isinstance(mesh, dict) and mesh.get("z") is not None)
+        or any(d.get("z") is not None for d in entries)
+        or any(d.get("boxes") is not None for _, d in _items(raw, "regions"))
+        or any(d.get("faces") is not None for _, d in _items(raw, "contacts"))
+    )
+
+
+def _box_only_issues(raw: dict) -> list[Issue]:
+    """상자 모드가 아닌 구조(1D·2D·3D 늘이기)의 boxes·faces(거부 표 R2·C2의 다른 모드 갈래)."""
+    return [
+        *(Issue(f"regions.{i}.boxes", "boxes는 3D 상자 모드에서만 쓴다") for i, d in _items(raw, "regions") if d.get("boxes") is not None),
+        *(Issue(f"contacts.{i}.faces", "faces는 3D 상자 모드에서만 쓴다") for i, d in _items(raw, "contacts") if d.get("faces") is not None),
+    ]
+
+
 def _cross_checks(raw: dict) -> list[Issue]:
     dimension = raw.get("dimension")
-    geometry = _geometry(raw) if dimension == 1 else _geometry_2d(raw, dimension) if dimension in (2, 3) else []
+    if _is_box3d(raw):
+        geometry = _geometry_3d_box(raw)
+    else:
+        geometry = _geometry(raw) if dimension == 1 else _geometry_2d(raw, dimension) if dimension in (2, 3) else []
+        geometry.extend(_box_only_issues(raw))
     # 전극 종류가 지정한 영역 종류와 다른 전극(contacts.<i>.type 이슈)은 device 역할 이슈에도 쓴다.
     misplaced = {int(i.loc.split(".")[1]) for i in geometry if re.fullmatch(r"contacts\.\d+\.type", i.loc)}
     return [*geometry, *_consistency(raw), *_limits(raw, dimension, misplaced)]
@@ -391,8 +432,8 @@ def _region_boxes(raw: dict) -> list[tuple[int, str | None, object, Box]]:
     return out
 
 
-def _box_text(box: Box) -> str:
-    return f"x {_span(box[0])}, y {_span(box[1])}"
+def _box_text(box: Box | Box3) -> str:
+    return ", ".join(f"{axis} {_span(span)}" for axis, span in zip(AXES, box))
 
 
 def _contact_nodes(segment: tuple[int, float, tuple[float, float]], nodes: tuple, eps: float) -> set[tuple[int, int]]:
@@ -404,6 +445,24 @@ def _contact_nodes(segment: tuple[int, float, tuple[float, float]], nodes: tuple
     fixed_index = int(abs(fixed - value).argmin())
     along = [int(k) for k in ((varying >= lo - eps) & (varying <= hi + eps)).nonzero()[0]]
     return {(fixed_index, k) if axis == 0 else (k, fixed_index) for k in along}
+
+
+def _checked_axis(
+    mesh: dict, axis: str, extent: tuple[float, float] | None, eps: float, dimension: int, issues: list[Issue]
+) -> np.ndarray | None:
+    """축 하나의 메쉬 선 검사(``_mesh_axis``: 조각 spacing·극소 간격이 축당 노드 상한보다 먼저)와 조각 간격(D-4).
+
+    이슈는 ``issues``에 더하고, 메쉬 선이 문제 없이 읽혔으면 축 노드(조각 간격이 있어도), 아니면 None을 돌려준다.
+    """
+    axis_issues, lines = _mesh_axis(mesh, axis, extent, eps, dimension)
+    issues.extend(axis_issues)
+    if lines is None:
+        return None
+    nodes = mesh_nodes(lines)
+    for position, width in slivers(lines, nodes):
+        label = "간격 조각(1e-9 cm 미만)" if width < SLIVER_ABS else "간격 조각(이웃 메쉬 선 spacing의 0.1배 미만)"
+        issues.append(Issue(f"mesh.{axis}", f"{label}: 위치 {position * 1e7:.6g} nm에서 폭 {width * 1e7:.6g} nm"))
+    return nodes
 
 
 def _geometry_2d(raw: dict, dimension: int = 2) -> list[Issue]:
@@ -436,15 +495,7 @@ def _geometry_2d(raw: dict, dimension: int = 2) -> list[Issue]:
     nodes = []
     if isinstance(mesh, dict):
         for a, axis in enumerate(("x", "y")):
-            axis_issues, lines = _mesh_axis(mesh, axis, extent[a] if extent else None, eps, dimension)
-            issues.extend(axis_issues)
-            if lines is None:
-                nodes.append(None)
-                continue
-            nodes.append(mesh_nodes(lines))
-            for position, width in slivers(lines, nodes[-1]):
-                label = "간격 조각(1e-9 cm 미만)" if width < SLIVER_ABS else "간격 조각(이웃 메쉬 선 spacing의 0.1배 미만)"
-                issues.append(Issue(f"mesh.{axis}", f"{label}: 위치 {position * 1e7:.6g} nm에서 폭 {width * 1e7:.6g} nm"))
+            nodes.append(_checked_axis(mesh, axis, extent[a] if extent else None, eps, dimension, issues))
     node_axes = tuple(nodes) if len(nodes) == 2 and all(n is not None for n in nodes) else None
 
     # 영역: 넓이 겹침(맞닿음은 겹침이 아니다), 반도체 하나, 절연체는 반도체와 변을 공유
@@ -531,6 +582,379 @@ def _geometry_2d(raw: dict, dimension: int = 2) -> list[Issue]:
     return issues
 
 
+def _box3(d: object) -> Box3 | None:
+    """x·y·z 구간을 모두 읽을 수 있는 상자(하나라도 읽히지 않으면 None, 스키마가 이미 말했다)."""
+    if not isinstance(d, dict):
+        return None
+    spans = tuple(_lenient(_interval, d.get(axis)) for axis in AXES)
+    return None if None in spans else spans
+
+
+def _required_axes(d: dict, loc: str) -> list[Issue]:
+    return [Issue(f"{loc}.{axis}", f"dimension 3에는 {axis}가 필요하다") for axis in AXES if d.get(axis) is None]
+
+
+def _short(loc: str) -> str:
+    """``regions.0.boxes.2`` -> ``boxes.2``(같은 항목 안의 상자·면을 가리킨다)."""
+    return loc.split(".", 2)[2] if loc.count(".") >= 3 else loc
+
+
+def _centers_in(nodes: np.ndarray, span: tuple[float, float]) -> np.ndarray:
+    """가운데가 열린 구간 span 안인 칸 번호."""
+    centers = 0.5 * (nodes[1:] + nodes[:-1])
+    return np.nonzero((centers > span[0]) & (centers < span[1]))[0]
+
+
+def _face_sides(cells: np.ndarray, node_axes: tuple, face: Face3, eps: float) -> tuple[np.ndarray, np.ndarray] | None:
+    """면 사각형 위 칸 면마다 (앞 칸, 뒤 칸)의 영역 번호(2D 배열, 격자 밖은 EMPTY). 면 평면이 노드에 없으면 None."""
+    axis, value, rect = face
+    nodes = node_axes[axis]
+    if not on_node(value, nodes, eps):
+        return None
+    p = int(np.abs(nodes - value).argmin())
+    index = [_centers_in(node_axes[o], rect[o]) for o in range(3) if o != axis]
+
+    def side(q: int) -> np.ndarray:
+        if q < 0 or q >= cells.shape[axis]:
+            return np.full((len(index[0]), len(index[1])), EMPTY)
+        return np.take(cells, q, axis=axis)[np.ix_(*index)]
+
+    return side(p - 1), side(p)
+
+
+def _face_nodes(node_axes: tuple, face: Face3, eps: float) -> set[int]:
+    """면 사각형 위(끝·모서리 포함) 격자 점 (i, j, k)의 펼친 번호 집합. 면 평면이 노드에 없으면 빈 집합."""
+    axis, value, rect = face
+    if not on_node(value, node_axes[axis], eps):
+        return set()
+    index = [
+        np.array([int(np.abs(node_axes[o] - value).argmin())])
+        if o == axis
+        else np.nonzero((node_axes[o] >= rect[o][0] - eps) & (node_axes[o] <= rect[o][1] + eps))[0]
+        for o in range(3)
+    ]
+    grid = np.broadcast_arrays(*np.ix_(*index))
+    return set(np.ravel_multi_index(grid, tuple(len(n) for n in node_axes)).ravel().tolist())
+
+
+def _geometry_3d_box(raw: dict) -> list[Issue]:
+    """3D 상자 모드 구간 검사(계획 m6-nano 할 일 4 거부 표).
+
+    M2 mesh.z 필요, M4·M5 축마다 ``_checked_axis``(조각·극소 간격 다음 축당 1e5), M6 격자 점 곱 상한.
+    R1 축 필요, R2 x·y·z와 boxes 배타, R3 겹침, R4 반도체 영역 하나·상자 하나, R5 절연체 상자가 반도체와 면으로 이어짐,
+    R6 절연체끼리 맞닿음(면·모서리), R7 끝점이 노드 위. D1–D3 도핑 축·영역 밖·절연체 도핑.
+    C1 면 꼴, C2 x·y·z와 faces 배타, C3 = R7, C4 면이 한 영역의 맞닿지 않은 경계 위, C5 전극 하나는 한 영역,
+    C6 종류와 영역 짝, C7 같은 전극 면 겹침, C8 전극끼리 노드 공유, C9 msh physical 이름 겹침. V2·V4 device 면 규칙
+    (``_box_device_issues``). V1(body 생략)은 ``_device_issues``다.
+
+    R6·C4·C5·C6·C8·V4는 box_mesh 칸 분류(``classify_cells``)로 판정하고, 세 축 노드를 모두 문제 없이 읽고 M6을
+    통과했을 때만 만든다. R5는 상자끼리 면 공유(``shares_edge``)로 본다(끝점이 노드 위면 칸 분류와 같은 판정).
+    """
+    issues: list[Issue] = []
+    mesh = raw.get("mesh")
+
+    # 항목 꼴(R1·R2)과 상자: (영역 번호, 위치, 이름, 재료, 상자)
+    boxes: list[tuple[int, str, str | None, object, Box3]] = []
+    for i, d in _items(raw, "regions"):
+        listed = d.get("boxes")
+        if listed is not None:
+            if any(d.get(axis) is not None for axis in AXES):
+                issues.append(Issue(f"regions.{i}", "x·y·z와 boxes를 함께 쓸 수 없다"))
+            elif isinstance(listed, list):
+                for m, entry in enumerate(listed):
+                    box = _box3(entry)
+                    if box is not None:
+                        boxes.append((i, f"regions.{i}.boxes.{m}", _name(d), d.get("material"), box))
+            continue
+        issues.extend(_required_axes(d, f"regions.{i}"))
+        box = _box3(d)
+        if box is not None:
+            boxes.append((i, f"regions.{i}", _name(d), d.get("material"), box))
+    for i, d in _items(raw, "doping"):
+        issues.extend(_required_axes(d, f"doping.{i}"))  # D1
+
+    # 전극 면(C1·C2): (전극 번호, 이름, 종류, [(위치, 면)], 모든 면이 읽혔는가)
+    contacts: list[tuple[int, str | None, object, list[tuple[str, Face3]], bool]] = []
+    for i, d in _items(raw, "contacts"):
+        listed = d.get("faces")
+        if listed is not None:
+            if any(d.get(axis) is not None for axis in AXES):
+                issues.append(Issue(f"contacts.{i}", "x·y·z와 faces를 함께 쓸 수 없다"))
+                continue
+            places = [(f"contacts.{i}.faces.{m}", f) for m, f in enumerate(listed)] if isinstance(listed, list) else []
+        else:
+            issues.extend(_required_axes(d, f"contacts.{i}"))
+            places = [(f"contacts.{i}", d)]
+        faces = []
+        for loc, place in places:
+            values = tuple(_lenient(_extent, place.get(axis)) for axis in AXES) if isinstance(place, dict) else (None, None, None)
+            face = face_of(values)
+            if face is not None:
+                faces.append((loc, face))
+            elif None not in values:
+                issues.append(Issue(loc, "전극 면은 한 축만 값이고 나머지 두 축은 구간이어야 한다(축에 수직인 직사각형)"))
+        contacts.append((i, _name(d), d.get("type"), faces, bool(places) and len(faces) == len(places)))
+
+    extent = None
+    eps = 0.0
+    if boxes:
+        extent = tuple((min(b[4][a][0] for b in boxes), max(b[4][a][1] for b in boxes)) for a in range(3))
+        eps = _LENGTH_REL_TOL * max(hi - lo for lo, hi in extent)
+
+    # M2·M4·M5: 축마다 메쉬 선과 조각 간격. M6: 세 축이 모두 문제 없을 때 격자 점 수를 3D 배열 전에 센다.
+    axes = []
+    if isinstance(mesh, dict):
+        for a, axis in enumerate(AXES):
+            if axis == "z" and mesh.get("z") is None:
+                issues.append(Issue("mesh.z", "dimension 3 상자 모드에는 mesh.z(메쉬 선 목록)가 필요하다(z 방향으로 균일하면 최상위 z를 쓴다)"))
+                continue
+            before = len(issues)
+            nodes = _checked_axis(mesh, axis, extent[a] if extent else None, eps, 3, issues)
+            if nodes is not None and len(issues) == before:
+                axes.append(nodes)
+    node_axes = tuple(axes) if len(axes) == 3 else None
+    if node_axes is not None:
+        nx, ny, nz = (len(n) for n in node_axes)
+        if nx * ny * nz > _MAX_BOX_NODES:
+            issues.append(Issue("mesh", f"메쉬 노드가 너무 많다(x {nx} × y {ny} × z {nz} = {nx * ny * nz}개, 상한 {_MAX_BOX_NODES})"))
+            node_axes = None
+
+    # R3: 부피 겹침(맞닿음은 겹침이 아니다). 다른 영역은 영역 쌍마다 한 번, 같은 영역은 상자마다.
+    overlapping: set[tuple[int, int]] = set()
+    for n, (j, loc_j, _, _, box_j) in enumerate(boxes):
+        for i, loc_i, name_i, _, box_i in boxes[:n]:
+            if not boxes_overlap(box_i, box_j, eps):
+                continue
+            if i == j:
+                issues.append(Issue(loc_j, f"같은 영역의 {_short(loc_i)}과 겹친다: {_box_text(box_j)}"))
+            elif (i, j) not in overlapping:
+                overlapping.add((i, j))
+                issues.append(Issue(f"regions.{j}", f"영역 '{name_i}'(regions.{i})과 겹친다: {_box_text(box_j)}"))
+
+    # R4·R5: 반도체 영역 하나(상자 하나), 절연체 상자는 면 공유로 반도체까지 이어진다.
+    regions: dict[int, tuple[str | None, object, list[Box3]]] = {}
+    for i, _, name, material, box in boxes:
+        regions.setdefault(i, (name, material, []))[2].append(box)
+    classes = {i: _material_class(r[1]) for i, r in regions.items()}
+    semiconductors = [i for i, c in classes.items() if c == "semiconductor"]
+    if regions and None not in classes.values():
+        if len(semiconductors) != 1:
+            issues.append(Issue("regions", f"3D 실행은 반도체 영역은 하나여야 한다(지금 {len(semiconductors)}개)"))
+        for i in semiconductors:
+            if len(regions[i][2]) > 1:
+                issues.append(Issue(f"regions.{i}.boxes", "반도체 영역은 상자 하나여야 한다(3D 상자 모드)"))
+        semiconductor_boxes = [b for i in semiconductors for b in regions[i][2]]
+        for i, c in classes.items():
+            if c != "insulator":
+                continue
+            own = regions[i][2]
+            reached = [any(shares_edge(b, s, eps) for s in semiconductor_boxes) for b in own]
+            grown = True
+            while grown:
+                grown = False
+                for k, b in enumerate(own):
+                    if not reached[k] and any(reached[m] and shares_edge(b, own[m], eps) for m in range(len(own))):
+                        reached[k] = grown = True
+            if not all(reached):
+                issues.append(Issue(f"regions.{i}", f"절연체 영역 '{regions[i][0]}'의 상자가 반도체 영역과 면으로 이어지지 않는다(빈틈)"))
+
+    # D2·D3: 도핑 상자는 그 영역 상자 안(상자 하나인 영역), 절연체 영역에는 도핑이 없다.
+    owners = {r[0]: (r[2], classes[i]) for i, r in regions.items()}
+    for i, d in _items(raw, "doping"):
+        owner = owners.get(d["region"]) if isinstance(d.get("region"), str) else None
+        if owner is None:
+            continue
+        if owner[1] == "insulator":
+            issues.append(Issue(f"doping.{i}.region", f"절연체 영역에는 도핑을 두지 않는다: '{d['region']}'"))
+        if len(owner[0]) != 1:
+            continue
+        for a, axis in enumerate(AXES):
+            interval = _lenient(_interval, d.get(axis))
+            span = owner[0][0][a]
+            if interval is not None and (interval[0] < span[0] - eps or interval[1] > span[1] + eps):
+                issues.append(
+                    Issue(f"doping.{i}.{axis}", f"도핑 구간 {_span(interval)}이 영역 '{d['region']}' 밖으로 나간다(영역 {_span(span)})")
+                )
+
+    # C7: 같은 전극의 면끼리 양의 넓이로 겹침
+    for _, _, _, faces, _ in contacts:
+        for n, (loc_n, (a_n, v_n, rect_n)) in enumerate(faces):
+            for loc_m, (a_m, v_m, rect_m) in faces[:n]:
+                if a_n == a_m and abs(v_n - v_m) <= eps and all(overlap(rect_n[o], rect_m[o]) > eps for o in range(3) if o != a_n):
+                    issues.append(Issue(loc_n, f"같은 전극의 {_short(loc_m)}과 겹친다"))
+                    break
+
+    # C9: 전극 이름이 영역 이름이나 계면 이름(<반도체>_<절연체>)과 같으면 msh physical 이름이 겹친다.
+    taken = {_name(d) for _, d in _items(raw, "regions")} - {None}
+    for s in semiconductors:
+        for i, c in classes.items():
+            if c == "insulator" and any(shares_edge(a, b, eps) for a in regions[s][2] for b in regions[i][2]):
+                taken.add(f"{regions[s][0]}_{regions[i][0]}")
+    for i, d in _items(raw, "contacts"):
+        if _name(d) in taken:
+            issues.append(Issue(f"contacts.{i}.name", f"영역 또는 계면 이름 '{d['name']}'과 같다(msh physical 이름이 겹친다)"))
+
+    # R7·C3: 모든 끝점은 축 노드 위(D-5)
+    off_grid: set[str] = set()
+    if node_axes is not None and extent is not None:
+        entries = [(loc, box) for _, loc, _, _, box in boxes]
+        entries.extend((f"doping.{i}", tuple(_lenient(_interval, d.get(axis)) for axis in AXES)) for i, d in _items(raw, "doping"))
+        entries.extend(place for _, _, _, faces, _ in contacts for place in ((loc, face[2]) for loc, face in faces))
+        for loc, spans in entries:
+            for a, axis in enumerate(AXES):
+                if spans[a] is None:
+                    continue
+                for v in dict.fromkeys(spans[a]):  # 면의 값인 축은 (값, 값)이므로 한 번
+                    lo, hi = extent[a]
+                    if lo - eps <= v <= hi + eps and not on_node(v, node_axes[a], eps):
+                        issues.append(Issue(f"{loc}.{axis}", f"끝점 {format_length(v)}이 메쉬 노드에 없다(메쉬 선에 맞춘다)"))
+                        off_grid.add(loc)
+
+    cells = None
+    hosts: dict[int, int] = {}
+    if node_axes is not None and boxes:
+        cells = classify_cells(*node_axes, [(i, *box) for i, _, _, _, box in boxes])
+
+        # R6: 절연체 영역끼리 격자 점을 하나라도 나누면(면·모서리 포함) 거부
+        insulators = [i for i, c in classes.items() if c == "insulator"]
+        corners = {i: cell_corners(cells == i) for i in insulators}
+        for n, j in enumerate(insulators):
+            for i in insulators[:n]:
+                if (i, j) not in overlapping and (corners[i] & corners[j]).any():
+                    issues.append(
+                        Issue(
+                            f"regions.{j}",
+                            f"절연체 영역 '{regions[j][0]}'가 절연체 영역 '{regions[i][0]}'(regions.{i})와 맞닿는다(면·모서리 포함): "
+                            "절연체끼리의 계면은 지원하지 않는다. 같은 재료면 한 영역의 boxes로 합친다",
+                        )
+                    )
+
+        # C4·C5·C6: 면의 칸 면마다 한쪽만 영역(맞닿지 않은 경계)이고, 전극의 모든 면이 한 영역의 경계다.
+        for i, _, kind, faces, complete in contacts:
+            if not complete or any(loc in off_grid for loc, _ in faces):
+                continue
+            found: dict[int, None] = {}
+            bad = False
+            for loc, face in faces:
+                sides = _face_sides(cells, node_axes, face, eps)
+                if sides is None:
+                    issues.append(Issue(loc, "전극 면이 어느 영역 경계에도 없다(면 전체가 한 영역의 바깥 경계 위에 있어야 한다)"))
+                    bad = True
+                    continue
+                front, back = sides
+                free = (front == EMPTY) != (back == EMPTY)
+                total, on_boundary = front.size, int(free.sum())
+                if ((front != EMPTY) & (back != EMPTY)).any():
+                    issues.append(Issue(loc, "전극 면이 다른 영역과 맞닿은 계면 위나 영역 안에 있다(맞닿지 않은 영역 경계에 둔다)"))
+                    bad = True
+                elif on_boundary == 0:
+                    issues.append(Issue(loc, "전극 면이 어느 영역 경계에도 없다(면 전체가 한 영역의 바깥 경계 위에 있어야 한다)"))
+                    bad = True
+                elif on_boundary < total:
+                    issues.append(Issue(loc, f"전극 면의 일부가 영역 경계를 벗어난다(칸 면 {total}개 중 {on_boundary}개만 경계 위)"))
+                    bad = True
+                else:
+                    found.update(dict.fromkeys(sorted(set(np.where(front == EMPTY, back, front)[free].tolist()))))
+            if bad or not found:
+                continue
+            if len(found) > 1:
+                a, b = list(found)[:2]
+                issues.append(Issue(f"contacts.{i}", f"전극 면들이 서로 다른 영역('{regions[a][0]}', '{regions[b][0]}')의 경계에 있다(전극 하나는 한 영역에 둔다)"))
+                continue
+            host = next(iter(found))
+            hosts[i] = host
+            wanted = {"ohmic": "semiconductor", "oxide": "insulator"}.get(kind) if isinstance(kind, str) else None
+            if wanted is not None and classes.get(host) not in (None, wanted):
+                label = "반도체" if wanted == "semiconductor" else "절연체"
+                particle = "은" if kind == "ohmic" else "는"
+                issues.append(Issue(f"contacts.{i}.type", f"{kind}{particle} {label} 영역 경계에 둔다: 이 전극은 '{regions[host][0]}' 경계에 있다"))
+
+        # C8: 서로 다른 두 전극이 격자 점 (i, j, k)를 하나라도 공유하면 거부
+        claimed: list[tuple[str, set[int]]] = []
+        for i, name, _, faces, complete in contacts:
+            if not complete or any(loc in off_grid for loc, _ in faces):
+                continue
+            mine = set().union(*(_face_nodes(node_axes, face, eps) for _, face in faces))
+            for other, owned in claimed:
+                if mine & owned:
+                    issues.append(Issue(f"contacts.{i}", f"전극 '{other}'와 메쉬 노드를 공유한다(끝점·모서리 포함, 전극은 노드를 나누지 못한다)"))
+                    break
+            claimed.append((str(name), mine))
+
+    issues.extend(_box_device_issues(raw, contacts, hosts, regions, classes, cells, node_axes, eps))
+    return issues
+
+
+def _box_device_issues(
+    raw: dict,
+    contacts: list[tuple[int, str | None, object, list[tuple[str, Face3]], bool]],
+    hosts: dict[int, int],
+    regions: dict[int, tuple[str | None, object, list[Box3]]],
+    classes: dict[int, str | None],
+    cells: np.ndarray | None,
+    node_axes: tuple | None,
+    eps: float,
+) -> list[Issue]:
+    """3D 상자 모드 device 면 규칙: V2 source·drain은 x에 수직인 면 하나, V4 gate 면.
+
+    V4의 두께·채움 검사는 gate 면마다 반도체 상자로 투영되는 부분(면의 두 구간 축 각각 반도체 구간과의 겹침,
+    넓이 > 0)에서만 본다: 면 평면과 반도체의 마주 면 사이 기둥의 칸이 모두 gate가 놓인 절연체 영역이고, 기둥 높이(t_ox)가
+    모든 면에서 같아야 한다. 투영 밖 모서리(GAA y = 0 면 z [0, 22] 대 Si z [1, 21])는 보지 않는다.
+    """
+    device = raw.get("device")
+    if not isinstance(device, dict) or device.get("kind") != "mosfet":
+        return []
+    named: dict[str, tuple[int, str | None, object, list[tuple[str, Face3]], bool]] = {}
+    for contact in contacts:
+        if contact[1] is not None:
+            named.setdefault(contact[1], contact)
+
+    def role_contact(role: str):
+        name = device.get(role)
+        contact = named.get(name) if isinstance(name, str) else None
+        return contact if contact is not None and contact[4] else None  # 면이 모두 읽힌 전극만 본다
+
+    issues: list[Issue] = []
+    for role in ("source", "drain"):
+        contact = role_contact(role)
+        if contact is not None and (len(contact[3]) != 1 or contact[3][0][1][0] != 0):
+            issues.append(Issue(f"device.{role}", f"{role}은 x에 수직인 면 하나(x가 값)여야 한다"))
+    gate = role_contact("gate")
+    if gate is None:
+        return issues
+    if any(face[0] == 0 for _, face in gate[3]):
+        issues.append(Issue("device.gate", "gate 면은 x에 수직일 수 없다(x는 채널 방향)"))
+        return issues
+    semiconductors = [i for i, c in classes.items() if c == "semiconductor"]
+    host = hosts.get(gate[0])
+    if cells is None or host is None or classes.get(host) != "insulator" or len(semiconductors) != 1:
+        return issues
+    if len(regions[semiconductors[0]][2]) != 1:
+        return issues
+    semiconductor = regions[semiconductors[0]][2][0]
+    thickness: list[tuple[str, float]] = []
+    for loc, (axis, value, rect) in gate[3]:
+        span = [(max(rect[o][0], semiconductor[o][0]), min(rect[o][1], semiconductor[o][1])) for o in range(3)]
+        gap = None
+        if all(span[o][1] - span[o][0] > eps for o in range(3) if o != axis):
+            if value <= semiconductor[axis][0] + eps:
+                gap = (value, semiconductor[axis][0])
+            elif value >= semiconductor[axis][1] - eps:
+                gap = (semiconductor[axis][1], value)
+        if gap is None or gap[1] - gap[0] <= eps:
+            issues.append(Issue("device.gate", "gate 면이 반도체 상자와 마주보는 부분이 없다"))
+            continue
+        column = cells[np.ix_(*(_centers_in(node_axes[o], gap if o == axis else span[o]) for o in range(3)))]
+        if column.size == 0 or (column != host).any():
+            issues.append(Issue("device.gate", f"gate 면과 반도체 사이가 절연체 영역 '{regions[host][0]}'로 채워져 있지 않다"))
+            continue
+        thickness.append((_short(loc), gap[1] - gap[0]))
+    if thickness and max(t for _, t in thickness) - min(t for _, t in thickness) > eps:
+        listed = ", ".join(f"{label} {format_length(t)}" for label, t in thickness)
+        issues.append(Issue("device.gate", f"gate 면마다 산화막 두께가 다르다(t_ox를 하나로 정할 수 없다): {listed}"))
+    return issues
+
+
 def _duplicates(raw: dict, section: str) -> list[Issue]:
     first: dict[str, int] = {}
     issues = []
@@ -597,7 +1021,8 @@ def _consistency(raw: dict) -> list[Issue]:
 
 def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     """차원별 제한: dimension, 영역 수, 전극 배치, 소자 역할, 모델 조합·도핑, 고정 바이어스·구간 스윕, 스윕 시작점."""
-    issues: list[Issue] = _z_issues(raw, dimension)
+    box = _is_box3d(raw)
+    issues: list[Issue] = _z_issues(raw, dimension, box)
     if dimension == 1:
         if len(_items(raw, "regions")) >= 2:
             issues.append(Issue("regions", "1D 다중 영역은 아직 지원하지 않음(영역은 1개만 쓴다)"))
@@ -607,7 +1032,7 @@ def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
         issues.extend(_contact_limits(raw))
     if dimension in (2, 3) and not raw.get("solve"):
         issues.append(Issue("solve", f"{dimension}D는 스윕이 하나 이상 필요하다(점 0 저장·검증·리포트가 스윕을 전제한다)"))
-    issues.extend(_device_issues(raw, dimension, misplaced))
+    issues.extend(_device_issues(raw, dimension, misplaced, box))
     issues.extend(_solve_issues(raw, dimension))
     issues.extend(_model_issues(raw, dimension))
     for i, sweep, start, *_ in _sweeps(raw):
@@ -621,16 +1046,17 @@ def _mesher(raw: dict) -> object:
     return mesh.get("mesher") if isinstance(mesh, dict) else None
 
 
-def _z_issues(raw: dict, dimension: object) -> list[Issue]:
+def _z_issues(raw: dict, dimension: object, box: bool = False) -> list[Issue]:
     """최상위 ``z``와 ``mesh.mesher``의 차원 규칙, z 층 수 상한(배열을 만들지 않고 센다).
 
     필드 하나로 알 수 있는 오류(width ≤ 0, layers < 1, spacing 범위, layers·spacing 둘 중 하나)는 스키마가 말한다.
+    3D 상자 모드(``box``)는 최상위 z 대신 mesh.z를 쓴다(``_geometry_3d_box``의 M2).
     """
     issues: list[Issue] = []
     z = raw.get("z")
     mesher = _mesher(raw)
     if dimension == 3:
-        if z is None:
+        if z is None and not box:
             issues.append(Issue("z", "dimension 3에는 z(width와 layers 또는 spacing)가 필요하다"))
         elif isinstance(z, dict):
             layers = _z_layer_count(z)
@@ -658,8 +1084,11 @@ def _z_layer_count(z: dict) -> int | float | None:
     return z_layers(width, spacing)
 
 
-def _device_issues(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
-    """``device``(소자 종류와 전극 역할) 규칙. 기하가 필요한 규칙(채널 길이, gate 덮음)은 ``_mosfet_issues``다."""
+def _device_issues(raw: dict, dimension: object, misplaced: set[int], box: bool = False) -> list[Issue]:
+    """``device``(소자 종류와 전극 역할) 규칙. 기하가 필요한 규칙(채널 길이, gate 덮음)은 ``_mosfet_issues``다.
+
+    3D 상자 모드(``box``)에서는 body를 생략할 수 있다(V1).
+    """
     device = raw.get("device")
     if dimension not in (1, 2, 3) or (device is not None and not isinstance(device, dict)):
         return []  # 형이 틀린 값은 스키마가 이미 말했다
@@ -693,7 +1122,8 @@ def _device_issues(raw: dict, dimension: object, misplaced: set[int]) -> list[Is
     for role in _ROLES:
         name = device.get(role)
         if name is None:
-            issues.append(Issue(f"device.{role}", f"mosfet은 {role} 전극 이름이 필요하다"))
+            if not (box and role == "body"):
+                issues.append(Issue(f"device.{role}", f"mosfet은 {role} 전극 이름이 필요하다"))
         elif isinstance(name, str) and name not in contacts:
             issues.append(Issue(f"device.{role}", f"없는 전극 '{name}'을 가리킨다"))
         elif isinstance(name, str):

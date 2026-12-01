@@ -1,0 +1,72 @@
+# 6단계 할 일 4: 3D 상자 모드 GAA 나노시트(L = 20 nm) 작은 구조. sim check 통과 예(tests/test_structure_box3d.py 기준 입력).
+#
+# 상자 모드 규칙: 최상위 z가 없고 mesh.z와 x·y·z 상자로 쓴다. 영역은 상자 하나(x·y·z) 또는 boxes(상자 여럿),
+# 전극은 축에 수직인 면 하나(x·y·z 중 한 축이 값) 또는 faces(면 여럿)다. 어느 상자에도 없는 곳은 빈 곳이다.
+# 기하(nm, 계획 m6-nano 할 일 6): Si x [0, 60], y [1, 6], z [1, 21]. SiO2 boxes 4개가 게이트 x [20, 40]에서 Si를 두른다
+# (y [0, 1]·[6, 7] × z [0, 22], y [1, 6] × z [0, 1]·[21, 22]). gate faces는 산화막 바깥 면 넷(y = 0, y = 7, z = 0, z = 22).
+# source·drain은 x 끝 면, body는 없다(상자 모드에서 생략 가능).
+
+name: box-gaa-ok
+dimension: 3
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,  spacing: 2 nm}
+    - {at: 20 nm, spacing: 0.5 nm}
+    - {at: 30 nm, spacing: 1 nm}
+    - {at: 40 nm, spacing: 0.5 nm}
+    - {at: 60 nm, spacing: 2 nm}
+  y:
+    - {at: 0 nm,   spacing: 0.2 nm}
+    - {at: 1 nm,   spacing: 0.2 nm}
+    - {at: 3.5 nm, spacing: 0.5 nm}
+    - {at: 6 nm,   spacing: 0.2 nm}
+    - {at: 7 nm,   spacing: 0.2 nm}
+  z:
+    - {at: 0 nm,  spacing: 0.2 nm}
+    - {at: 1 nm,  spacing: 0.2 nm}
+    - {at: 11 nm, spacing: 1 nm}
+    - {at: 21 nm, spacing: 0.2 nm}
+    - {at: 22 nm, spacing: 0.2 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 nm, 60 nm], y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - name: ox
+    material: SiO2
+    boxes:
+      - {x: [20 nm, 40 nm], y: [0 nm, 1 nm], z: [0 nm, 22 nm]}
+      - {x: [20 nm, 40 nm], y: [6 nm, 7 nm], z: [0 nm, 22 nm]}
+      - {x: [20 nm, 40 nm], y: [1 nm, 6 nm], z: [0 nm, 1 nm]}
+      - {x: [20 nm, 40 nm], y: [1 nm, 6 nm], z: [21 nm, 22 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e15, x: [0 nm, 60 nm],  y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 nm, 20 nm],  y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [40 nm, 60 nm], y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+
+contacts:
+  - name: gate
+    type: oxide
+    faces:
+      - {x: [20 nm, 40 nm], y: 0 nm, z: [0 nm, 22 nm]}
+      - {x: [20 nm, 40 nm], y: 7 nm, z: [0 nm, 22 nm]}
+      - {x: [20 nm, 40 nm], y: [0 nm, 7 nm], z: 0 nm}
+      - {x: [20 nm, 40 nm], y: [0 nm, 7 nm], z: 22 nm}
+  - {name: source, type: ohmic, x: 0 nm,  y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - {name: drain,  type: ohmic, x: 60 nm, y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0 V, to: 0.8 V, step: 0.1 V}

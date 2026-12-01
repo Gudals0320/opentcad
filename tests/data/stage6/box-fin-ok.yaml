@@ -1,0 +1,69 @@
+# 6단계 할 일 4: 3D 상자 모드 FinFET(L = 20 nm) 작은 구조. sim check 통과 예(tests/test_structure_box3d.py).
+#
+# 기하(nm, 계획 m6-nano 할 일 6): Si x [0, 60], y [0, 30], z [0, 8]. SiO2 영역 ox 하나가 BOX(y [-20, 0] × z [-1, 9], 전 x)와
+# 게이트 산화막(윗면 y [30, 31] × z [-1, 9], 옆면 y [0, 30] × z [-1, 0]·[8, 9], 모두 x [20, 40])을 boxes로 합친다(D-4: 절연체끼리
+# 맞닿으면 거부하므로 같은 재료는 한 영역). gate faces는 윗면 y = 31과 옆면 z = -1·z = 9(y [0, 31]). BOX 바닥은 자연 경계다.
+
+name: box-fin-ok
+dimension: 3
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,  spacing: 2 nm}
+    - {at: 20 nm, spacing: 0.5 nm}
+    - {at: 30 nm, spacing: 1 nm}
+    - {at: 40 nm, spacing: 0.5 nm}
+    - {at: 60 nm, spacing: 2 nm}
+  y:
+    - {at: -20 nm, spacing: 5 nm}
+    - {at: 0 nm,   spacing: 0.2 nm}
+    - {at: 15 nm,  spacing: 2 nm}
+    - {at: 30 nm,  spacing: 0.2 nm}
+    - {at: 31 nm,  spacing: 0.2 nm}
+  z:
+    - {at: -1 nm, spacing: 0.2 nm}
+    - {at: 0 nm,  spacing: 0.2 nm}
+    - {at: 4 nm,  spacing: 1 nm}
+    - {at: 8 nm,  spacing: 0.2 nm}
+    - {at: 9 nm,  spacing: 0.2 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 nm, 60 nm], y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - name: ox
+    material: SiO2
+    boxes:
+      - {x: [0 nm, 60 nm],  y: [-20 nm, 0 nm], z: [-1 nm, 9 nm]}
+      - {x: [20 nm, 40 nm], y: [30 nm, 31 nm], z: [-1 nm, 9 nm]}
+      - {x: [20 nm, 40 nm], y: [0 nm, 30 nm],  z: [-1 nm, 0 nm]}
+      - {x: [20 nm, 40 nm], y: [0 nm, 30 nm],  z: [8 nm, 9 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e15, x: [0 nm, 60 nm],  y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 nm, 20 nm],  y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [40 nm, 60 nm], y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+
+contacts:
+  - name: gate
+    type: oxide
+    faces:
+      - {x: [20 nm, 40 nm], y: 31 nm, z: [-1 nm, 9 nm]}
+      - {x: [20 nm, 40 nm], y: [0 nm, 31 nm], z: -1 nm}
+      - {x: [20 nm, 40 nm], y: [0 nm, 31 nm], z: 9 nm}
+  - {name: source, type: ohmic, x: 0 nm,  y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - {name: drain,  type: ohmic, x: 60 nm, y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0 V, to: 0.8 V, step: 0.1 V}
