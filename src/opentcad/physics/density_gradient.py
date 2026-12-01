@@ -1,4 +1,4 @@
-"""전자 density gradient: 양자 보정 전위 Λ_n(해 `Le`)의 방정식, 산화막 계면 경계, 두 단계 꼴, DG 평형 SRH 인자, S4-5 어림.
+"""전자 density gradient: 양자 보정 전위 Λ_n(해 `Le`)의 방정식, 산화막 계면 경계, 두 단계 꼴, DG 평형 SRH 인자, S4-5·S6-3 어림.
 
 출처: devsim_density_gradient 58bc1bb dg_common.py set_dg_parameters·setup_atox·setup_log_si_potential_only·setup_log_si·
 setup_dg_edge·setup_dg_volume·setup_edge_volume·setup_dg_equation·setup_dg_contact, dg_physics.py CreateSiliconPotentialOnly
@@ -162,7 +162,7 @@ def create_drift_diffusion(ds: ModuleType, device: str, region: str) -> Shifts:
     return SHIFTS
 
 
-# 순수 함수(devsim 없음): 계수, S4-5 어림, 다이오드 어림 ----------------------------------------------------
+# 순수 함수(devsim 없음): 계수, S4-5·S6-3 어림, 다이오드 어림 ----------------------------------------------------
 
 
 def coefficients(parameters: Mapping[str, float]) -> tuple[float, float, float]:
@@ -214,6 +214,19 @@ def estimate_vth_shift(structure: Structure) -> float:
     shift = energies[0] / q - v_t * math.log(total / classical)  # (식 7) Δψ_s
     w_dep = math.sqrt(2.0 * eps_si * 2.0 * phi_f / (q * n_a))
     return shift * (1.0 + (eps_si / w_dep) / (eps_ox / geometry.t_ox))  # (식 7)
+
+
+def estimate_subband_shift(thickness: float, width: float) -> float:
+    """S6-3 어림: 나노시트 바닥 부띠 E_1/q = ħ²π²/(2 m_l T²) + ħ²π²/(2 m_t W²), V (식 10).
+
+    ``thickness``(T)·``width``(W)는 cm다. (100) Si Δ2 골짜기: 두께 방향 m_l은 SUBBANDS[0]의 m_z, 폭 방향 m_t는 같은 골짜기의
+    상태 밀도 질량 m_d(= 횡 질량)다. 무한 우물 두 방향의 바닥 에너지 합이고 자릿수만 본다.
+    """
+    hbar, m_0, q = CONSTANTS["hbar"].value, CONSTANTS["m_0"].value, CONSTANTS["q"].value
+    m_l, _, m_t = SUBBANDS[0]
+    energy = sum(hbar**2 * math.pi**2 / (2.0 * mass * m_0 * (1e-2 * length) ** 2)  # (식 10), cm → m
+                 for mass, length in ((m_l, thickness), (m_t, width)))
+    return energy / q
 
 
 def estimate_diode_low_bias(structure: Structure) -> float:

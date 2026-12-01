@@ -7,13 +7,22 @@ src/opentcad/physics/density_gradient.md 식 5·7·9다. MOSCAP 스모크(tox 3 
 from __future__ import annotations
 
 import importlib.util
+import math
 from pathlib import Path
 
 import numpy as np
 import pytest
 import yaml
 
-from opentcad.physics.density_gradient import CONTINUATION, coefficients, estimate_diode_low_bias, estimate_vth_shift
+from opentcad.physics.density_gradient import (
+    CONTINUATION,
+    SUBBANDS,
+    coefficients,
+    estimate_diode_low_bias,
+    estimate_subband_shift,
+    estimate_vth_shift,
+)
+from opentcad.physics.params import CONSTANTS
 from opentcad.results import load_run
 from opentcad.run import run_structure
 from opentcad.structure import load_structure, validate_structure
@@ -59,6 +68,20 @@ def test_다이오드_어림은_Gamma_n에_비례한다():
     data["physics"]["models"].append(DG)
     data["physics"]["params"]["Si"]["dg_gamma_n"] = 1.8
     assert estimate_diode_low_bias(validate_structure(data, "d.yaml")) == pytest.approx(0.04112 / 2, rel=1e-3)
+
+
+def test_나노시트_부띠_어림은_노트_식_10을_상수와_입력에서_다시_계산한_값이다():
+    hbar, m_0, q = CONSTANTS["hbar"].value, CONSTANTS["m_0"].value, CONSTANTS["q"].value
+    m_l, m_t = 0.916, 0.19  # (100) Si Δ2: 종·횡 질량(식 10)
+    assert (SUBBANDS[0][0], SUBBANDS[0][2]) == (m_l, m_t)
+    thickness, width = 5e-7, 20e-7  # T 5 nm, W 20 nm(cm)
+    term_t = hbar**2 * math.pi**2 / (2 * m_l * m_0 * (thickness * 1e-2) ** 2) / q
+    term_w = hbar**2 * math.pi**2 / (2 * m_t * m_0 * (width * 1e-2) ** 2) / q
+    assert estimate_subband_shift(thickness, width) == pytest.approx(term_t + term_w, rel=1e-12)
+    assert estimate_subband_shift(thickness, math.inf) == pytest.approx(term_t, rel=1e-12)  # 두께 항만
+    assert round(term_t * 1e3, 1) == 16.4 and round(term_w * 1e3, 1) == 5.0  # 노트 손 계산 16.4 + 5.0 meV
+    assert round(estimate_subband_shift(thickness, width) * 1e3) == 21  # ≈ 21 meV
+    assert estimate_subband_shift(thickness / 2, math.inf) == pytest.approx(4 * term_t, rel=1e-12)  # 1/T²
 
 
 # (b) 1D 다이오드 조립 스모크 ------------------------------------------------------------------------------
