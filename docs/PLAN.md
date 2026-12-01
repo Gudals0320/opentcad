@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 6단계 준비: 6단계 브리프를 쓴다(FinFET·GAA 나노시트, 양자 보정. 6a devsim/devsim_3dmos 재현, 3D에서 `mobility.klaassen`과 확장 모델 열기). 그 뒤 OMO 계획을 맡긴다
+- 6단계 계획(OMO ulw-plan, 브리프 `.omo/briefs/m6-nano.md`): 6a devsim_3dmos 재현, 3D 박스 영역 구조로 GAA 나노시트·FinFET, 3D density gradient, S6-1…S6-4
 
 ## 다음
 
