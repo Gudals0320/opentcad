@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 6단계 계획(OMO ulw-plan, 브리프 `.omo/briefs/m6-nano.md`): 6a devsim_3dmos 재현, 3D 박스 영역 구조로 GAA 나노시트·FinFET, 3D density gradient, S6-1…S6-4
+- 6단계 실행(계획 `.omo/plans/m6-nano.md`, 사람 승인, 실행 다섯): 6a devsim_3dmos cubit01 같은 메쉬 S2(bulk no-hfs), 3D 상자 영역 메쉬로 GAA·FinFET, 3D density gradient(edge 부피 계수 모든 차원 0.5로 고침, 2D 포함, S4-5 DG 재판정), S6-1…S6-4
 
 ## 다음
 
@@ -22,4 +22,4 @@
 - 리포트 375 px에서 카드 표 '제목' 칸 줄바꿈: 고칠지 정한다
 - 마커 설명의 시간(pyproject `markers`): meshcheck 지금 문구(S3-5 약 97분, S4-3 동시 6 약 62분)를 최근 측정(S3-5 약 58분, S4-3 동시 3 약 83분, 전체 약 2시간 20분)으로 고칠지, slow 설명의 S5 "약 1시간"을 실측 약 36분으로 고칠지 정한다
 - 멀티셀 트랙을 언제, 어느 단계 뒤에 시작할지와 그 실행 시간 어림: 진행을 보고 정한다
-- 6단계 단채널 목표 수치와 6a 재현 예제(후보: devsim/devsim_3dmos): DEVSIM 결과가 나온 뒤 정한다
+- 6단계 단채널 목표 수치: DEVSIM 결과가 나온 뒤 정한다
