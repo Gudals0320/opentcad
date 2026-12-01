@@ -7,7 +7,10 @@ CreateEdgeModelDerivatives(101-116), CreateInterfaceModel(148-162), CreateContin
 InEdgeModelList(183-187), InNodeModelList(190-194), EnsureEdgeFromNodeModelExists(197-209),
 CreateElementModel2d(212-223), CreateElementModelDerivative2d(226-236), CreateGeometricMean(240-247),
 CreateGeometricMeanDerivative(250-261), Copyright 2013 DEVSIM LLC, Apache-2.0.
+3D 요소 도함수: devsim_3dmos(커밋 405b05806c7f8843e21589eccb59024334367cab) ieee/newmodels/model_create.py
+CreateElementModel(146-149), CreateElementModelDerivative(152-164), Copyright DEVSIM LLC, Apache-2.0.
 고친 점: 식·이름은 그대로, 함수가 ds를 첫 인자로 받고 모듈 수준 devsim import가 없다. 함수 이름은 snake_case.
+요소 모델 도우미는 3dmos 판(차원에 따라 꼭짓점 `@en0..@en2` 또는 `@en0..@en3`)이다. 2D의 모델 이름·식은 2.12.0의 *2d 판과 같다.
 `debug` 출력과 예제가 쓰지 않는 CreateContactEdgeModel*(119-145)은 옮기지 않았다.
 유도 노트 없음: 이 파일은 수치 방법이 아니라 DEVSIM 호출 도우미이고, 식은 부르는 모델의 노트에 있다.
 
@@ -126,20 +129,30 @@ def ensure_edge_from_node_model_exists(ds: ModuleType, device: str, region: str,
         ds.edge_from_node_model(device=device, region=region, node_model=nodemodel)
 
 
-def create_element_model_2d(ds: ModuleType, device: str, region: str, model: str, expression: str) -> None:
-    """2D 요소 모델 하나를 만든다."""
+def create_element_model(ds: ModuleType, device: str, region: str, model: str, expression: str) -> None:
+    """요소 모델 하나를 만든다(2D 삼각형, 3D 사면체)."""
     ds.element_model(device=device, region=region, name=model, equation=expression)
 
 
-def create_element_model_derivative_2d(
+def create_element_model_derivative(
     ds: ModuleType, device: str, region: str, model_name: str, expression: str, *args: str
 ) -> None:
-    """요소 모델의 세 꼭짓점 도함수 `model:변수@en0..2`를 만든다. 요소 도함수는 `diff`만 쓴다(simplify 없음)."""
+    """요소 모델의 꼭짓점 도함수 `model:변수@enK`를 만든다(2D `@en0..2`, 3D `@en0..3`). `diff`만 쓴다(simplify 없음).
+
+    1D 소자에는 원본처럼 RuntimeError("DIMENSION 1 not supported").
+    """
     if len(args) == 0:
         raise ValueError("Must specify a list of variable names")
+    dimension = ds.get_dimension(device=device)
+    if dimension == 2:
+        ens = ("@en0", "@en1", "@en2")
+    elif dimension == 3:
+        ens = ("@en0", "@en1", "@en2", "@en3")
+    else:
+        raise RuntimeError("DIMENSION %d not supported" % dimension)
     for i in args:
-        for j in ("@en0", "@en1", "@en2"):
-            create_element_model_2d(
+        for j in ens:
+            create_element_model(
                 ds,
                 device,
                 region,

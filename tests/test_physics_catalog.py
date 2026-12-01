@@ -31,8 +31,8 @@ TABLE = [
     ("continuity", ("poisson",), None, {1, 2, 3}, "continuity.md"),
     ("srh", ("continuity",), None, {1, 2, 3}, "srh.md"),
     ("mobility.constant", ("continuity",), "mobility.bulk", {1, 2, 3}, "mobility_constant.md"),
-    ("mobility.klaassen", ("continuity",), "mobility.bulk", {1, 2}, "klaassen.md"),
-    ("continuity.electron_element", ("continuity",), None, {2}, "element_continuity.md"),
+    ("mobility.klaassen", ("continuity",), "mobility.bulk", {1, 2, 3}, "klaassen.md"),
+    ("continuity.electron_element", ("continuity",), None, {2, 3}, "element_continuity.md"),
     (
         "mobility.philips_surface",
         ("mobility.klaassen", "continuity.electron_element"),
@@ -46,6 +46,7 @@ TABLE = [
     ("velocity_saturation.philips_fulljac", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
     ("impact_ionization.vanoverstraeten", ("continuity",), None, {1, 2}, "impact_ionization.md"),
     ("density_gradient.electron", ("continuity",), None, {1, 2}, "density_gradient.md"),
+    ("continuity.hole_element", ("continuity.electron_element",), None, {2, 3}, "element_continuity.md"),
 ]
 
 KLA_2D = [
@@ -181,6 +182,43 @@ REJECTIONS = [
         [("5", "'velocity_saturation.philips_fulljac'는 'velocity_saturation.philips'와 함께 쓸 수 없다(같은 모델의 두 Jacobian)")],
         id="배타-두Jacobian-순서바꿈",
     ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.klaassen", "continuity.hole_element"],
+        3,
+        [("3", "'continuity.hole_element'는 'continuity.electron_element'가 필요하다")],
+        id="R4-정공요소-전자요소없음-3D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "continuity.hole_element"],
+        1,
+        [
+            ("3", "'continuity.electron_element'는 2D·3D에서만 쓴다"),
+            ("4", "'continuity.hole_element'는 2D·3D에서만 쓴다"),
+        ],
+        id="R7-요소연속-1D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.klaassen", "continuity.electron_element", "mobility.philips_surface"],
+        3,
+        [("4", "'mobility.philips_surface'는 2D에서만 쓴다")],
+        id="R7-표면이동도-3D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "velocity_saturation.philips"],
+        3,
+        [("4", "'velocity_saturation.philips'는 2D에서만 쓴다")],
+        id="R7-속도포화-3D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.klaassen", "continuity.electron_element", "continuity.hole_element",
+         "impact_ionization.vanoverstraeten"],
+        2,
+        [
+            ("5", "'impact_ionization.vanoverstraeten'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다"),
+            ("5", "'impact_ionization.vanoverstraeten'는 'continuity.hole_element'(요소 정공 전류)와 함께 쓸 수 없다"),
+        ],
+        id="R8-정공요소도-edge전용과배타",
+    ),
 ]
 
 
@@ -200,8 +238,10 @@ def test_조합_규칙_거부(names, dimension, expected):
         (["poisson", "continuity", "srh", "mobility.klaassen"], 1),
         (KLA_2D, 2),
         ([*KLA_2D[:-1], "velocity_saturation.philips_fulljac"], 2),
+        (["poisson", "continuity", "srh", "mobility.klaassen", "continuity.electron_element", "continuity.hole_element"], 3),
+        ([*KLA_2D, "continuity.hole_element"], 2),
     ],
-    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D", "kla7모델-fulljac-2D"],
+    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D", "kla7모델-fulljac-2D", "6a-bulk-3D", "kla7+정공요소-2D"],
 )
 def test_조합_통과(names, dimension):
     assert check(names, dimension) == []
@@ -252,7 +292,7 @@ def test_R8_요소_전류가_없거나_1D면_통과하고_R7만_말한다(monkey
     assert check([*BASE_2D, "fake.edge_only"], 2) == []
     assert check([*BASE_2D, "fake.edge_only"], 1) == []
     issues = check([*BASE_2D, "continuity.electron_element", "fake.edge_only"], 1)
-    assert [m for _, m in issues] == ["'continuity.electron_element'는 2D에서만 쓴다"]
+    assert [m for _, m in issues] == ["'continuity.electron_element'는 2D·3D에서만 쓴다"]
 
 
 def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(monkeypatch):

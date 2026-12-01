@@ -125,8 +125,8 @@ def test_equiv_element_model_and_derivative_2d(ds, old):
     expression = "Potential@en0 + Potential@en1"
     old.CreateElementModel2d("o", "r", "x_el", expression)
     old.CreateElementModelDerivative2d("o", "r", "x_el", expression, "Potential")
-    new.create_element_model_2d(ds, "n", "r", "x_el", expression)
-    new.create_element_model_derivative_2d(ds, "n", "r", "x_el", expression, "Potential")
+    new.create_element_model(ds, "n", "r", "x_el", expression)
+    new.create_element_model_derivative(ds, "n", "r", "x_el", expression, "Potential")
     snap = snapshot(ds, "n")
     assert "region/r/element/x_el:Potential@en2" in snap
     assert_same_devices(ds)
@@ -170,7 +170,7 @@ def test_derivative_helpers_reject_empty_variable_list(ds, old):
     """변수 목록이 비면 원본처럼 ValueError."""
     _setup_2d(ds)
     with pytest.raises(ValueError, match="Must specify a list of variable names"):
-        new.create_element_model_derivative_2d(ds, "n", "r", "x_el", "Potential@en0")
+        new.create_element_model_derivative(ds, "n", "r", "x_el", "Potential@en0")
     with pytest.raises(ValueError, match="Must specify a list of variable names"):
         new.create_geometric_mean_derivative(ds, "n", "r", "Electrons", "eGM")
 

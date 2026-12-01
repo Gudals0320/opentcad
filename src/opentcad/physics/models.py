@@ -35,7 +35,8 @@ _P = "opentcad.physics"
 MODELS: dict[str, ModelSpec] = {
     spec.name: spec
     for spec in (
-        # 기본 모델 넷(poisson·continuity·srh·mobility.constant)만 3D를 연다. 나머지는 3D에서 검증하지 않았다.
+        # 3D는 기본 모델 넷(poisson·continuity·srh·mobility.constant)과 6a 물리(mobility.klaassen·요소 전자·정공 연속)만 연다.
+        # 나머지는 3D에서 검증하지 않았다(current_direction은 2D 전용).
         ModelSpec(
             "poisson", "Poisson 방정식(전위)", "poisson.md", f"{_P}.poisson:create_dd_charge", dimensions=frozenset({1, 2, 3})
         ),
@@ -71,6 +72,7 @@ MODELS: dict[str, ModelSpec] = {
             f"{_P}.klaassen:create_klaassen",
             requires=("continuity",),
             group="mobility.bulk",
+            dimensions=frozenset({1, 2, 3}),
         ),
         ModelSpec(
             "continuity.electron_element",
@@ -78,7 +80,7 @@ MODELS: dict[str, ModelSpec] = {
             "element_continuity.md",
             f"{_P}.element_continuity:create_electron_equation",
             requires=("continuity",),
-            dimensions=frozenset({2}),
+            dimensions=frozenset({2, 3}),
         ),
         ModelSpec(
             "mobility.philips_surface",
@@ -132,6 +134,14 @@ MODELS: dict[str, ModelSpec] = {
             f"{_P}.density_gradient:create_density_gradient",
             requires=("continuity",),
         ),
+        ModelSpec(
+            "continuity.hole_element",
+            "요소 기반 정공 연속 방정식",
+            "element_continuity.md",
+            f"{_P}.element_continuity:create_hole_equation",
+            requires=("continuity.electron_element",),
+            dimensions=frozenset({2, 3}),
+        ),
     )
 }
 
@@ -149,10 +159,12 @@ EXTENDED: tuple[str, ...] = (
 PARAMETER_OWNER: dict[str, str] = {VS_FULLJAC: VELOCITY_SATURATION}
 
 # 켜기 규칙의 이름 표. 각 모델 할 일이 제 이름을 더한다.
-EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING, FERMI_DIRAC, IMPACT_IONIZATION, DENSITY_GRADIENT})  # R8: continuity.electron_element와 함께 쓸 수 없는 모델(edge 전류만 고친다)
+EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING, FERMI_DIRAC, IMPACT_IONIZATION, DENSITY_GRADIENT})  # R8: 요소 전류 모델(ELEMENT_CURRENTS)과 함께 쓸 수 없는 모델(edge 전류만 고친다)
 BOLTZMANN_ONLY: frozenset[str] = frozenset({FERMI_DIRAC, BANDGAP_NARROWING})  # R9: density_gradient.electron과 함께 쓸 수 없는 모델
 
 ELEMENT_CURRENT = "continuity.electron_element"
+HOLE_ELEMENT_CURRENT = "continuity.hole_element"
+ELEMENT_CURRENTS: dict[str, str] = {ELEMENT_CURRENT: "요소 전자 전류", HOLE_ELEMENT_CURRENT: "요소 정공 전류"}  # R8이 보는 이름과 문구
 
 # 접촉·계면 종류(DeviceSpec이 고른다) → 조립 함수("모듈:함수").
 CONTACT_TYPES: dict[str, str] = {
@@ -226,12 +238,14 @@ def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
             issues.append((f"{i}", f"'{spec.name}'는 {only}에서만 쓴다"))
     position = {spec.name: i for i, spec in known}
     usable = {name for name in position if dimension in MODELS[name].dimensions}  # 못 쓰는 모델은 R7이 이미 말했다
-    if ELEMENT_CURRENT in usable:  # R8
+    for element, label in ELEMENT_CURRENTS.items():  # R8
+        if element not in usable:
+            continue
         for name in (n for n in MODELS if n in usable and n in EDGE_ONLY):  # 카탈로그 순서(집합 순회는 해시 시드에 기댄다)
             issues.append(
                 (
-                    f"{max(position[name], position[ELEMENT_CURRENT])}",
-                    f"'{name}'는 '{ELEMENT_CURRENT}'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)",
+                    f"{max(position[name], position[element])}",
+                    f"'{name}'는 '{element}'({label})와 함께 쓸 수 없다(4b는 edge 전류만 고친다)",
                 )
             )
     if DENSITY_GRADIENT in usable:  # R9

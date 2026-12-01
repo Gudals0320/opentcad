@@ -11,7 +11,7 @@ from __future__ import annotations
 from types import ModuleType
 
 from opentcad.physics import current_direction
-from opentcad.physics.model_create import create_element_model_2d, create_element_model_derivative_2d
+from opentcad.physics.model_create import create_element_model, create_element_model_derivative
 
 ELECTRON = "mu_vsat_e"
 
@@ -26,8 +26,8 @@ def create_philips_vsat(
     mu = "2*({mu_bulk}) / (1 + (1 + 4 * (max(0, ({mu_bulk}) * {eparallel})/{vsat})^2)^0.5)".format(
         mu_bulk=mu_bulk, eparallel=eparallel, vsat=vsat
     )
-    create_element_model_2d(ds, device, region, mu_sat, mu)
-    create_element_model_derivative_2d(ds, device, region, mu_sat, mu, "Potential", "Electrons", "Holes")
+    create_element_model(ds, device, region, mu_sat, mu)
+    create_element_model_derivative(ds, device, region, mu_sat, mu, "Potential", "Electrons", "Holes")
 
 
 def create_philips_vsat_fulljac(

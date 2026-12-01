@@ -298,8 +298,11 @@ def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
 
     if "continuity.electron_element" in on:
         current = element_continuity.CURRENT
+        # 전류 방향 전계는 표면 이동도·속도 포화만 읽는다(요소 전류 식에는 들지 않는다). 세 모델과 current_direction은 2D 전용이다.
+        field_on = bool(on & {"mobility.philips_surface", models.VELOCITY_SATURATION, models.VS_FULLJAC})
         for region in semiconductors:
-            current_direction.create_from_current_flow(ds, device, region, "ElectronCurrent")
+            if field_on:
+                current_direction.create_from_current_flow(ds, device, region, "ElectronCurrent")
             if "mobility.philips_surface" in on:
                 current_direction.create_from_current_flow(ds, device, region, "HoleCurrent")
                 philips_surface.create_philips_surface(ds, device, region, "Enormal_ElectronCurrent", "Enormal_HoleCurrent")
@@ -313,5 +316,12 @@ def drift_diffusion(ds: ModuleType, spec: DeviceSpec) -> None:
                 )
             element_continuity.create_electron_current(ds, device, region, current, mobility.electron_element_mobility)
             element_continuity.create_electron_equation(ds, device, region, current)
+            if models.HOLE_ELEMENT_CURRENT in on:  # 정공 요소 전류·방정식(element_continuity.md 식 4·5), 이동도는 edge 정공 이동도
+                element_continuity.create_hole_current(
+                    ds, device, region, element_continuity.HOLE_CURRENT, mobility.hole_edge_mobility
+                )
+                element_continuity.create_hole_equation(ds, device, region, element_continuity.HOLE_CURRENT)
         for contact in ohmic:
             element_continuity.create_contact(ds, device, contact.name, current)
+            if models.HOLE_ELEMENT_CURRENT in on:  # 식 6
+                element_continuity.create_hole_contact(ds, device, contact.name, element_continuity.HOLE_CURRENT)
