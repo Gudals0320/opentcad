@@ -4,6 +4,7 @@
 setup_dg_edge·setup_dg_volume·setup_edge_volume·setup_dg_equation·setup_dg_contact, dg_physics.py CreateSiliconPotentialOnly
 (IntrinsicElectrons 꼴), test_1d.py ActivateLe2, Copyright 2013 DEVSIM LLC, Apache-2.0.
 고친 점: 드리프트-확산 단계 ln n 기울기의 부호를 전위 전용 꼴에 맞췄다(density_gradient.md 식 3). 전자만 옮기고 정공·산화막 Λ 식은 없다.
+edge 부피 계수는 모든 차원 0.5다(원본 setup_edge_volume의 2D 0.25는 ½|∇ln n|² 항을 절반으로 센다, 식 2).
 계수의 ħ·m_0는 숫자로, q는 `ElectronCharge`, Γ·질량비·장벽은 `dg_*` 파라미터다. 진성 농도의 지수 80 상한과 `V_t_edge`는 쓰지 않는다.
 SRH는 DG 평형 꼴(식 8)로 다시 정의한다(effective_potential.py). 함수가 ds를 첫 인자로 받고 모듈 수준 devsim import가 없다.
 어림 함수는 devsim 없이 쓰는 순수 함수다.
@@ -36,7 +37,10 @@ NAME = models.DENSITY_GRADIENT
 VARIABLE = "Le"
 EQUATION = "Lambda_e"
 AT_OXIDE = "AtOx"
-EDGE_VOLUME = "EdgeNodeVolume"
+# DEVSIM 내장 edge 모델 `EdgeNodeVolume`(EC·EL/(2·dim))은 내장 NodeVolume이 쓰므로 같은 이름을 다시 정의하지 않는다(식 2).
+EDGE_VOLUME = "DG_EdgeNodeVolume"
+# edge 부피 모델 = 계수·EdgeCouple·EdgeLength(식 2). 이산 Dirichlet 적분에서 노드 몫은 차원과 무관하게 EdgeCouple·EdgeLength/2다.
+EDGE_VOLUME_COEFFICIENT = "0.5"
 
 # 열평형 연속 단계(식 5): (Γ_n, Γ_nox) = 인자 × 파라미터 값. 인자 0은 Λ_n = 0이 바로 해다.
 GAMMA = ("dg_gamma_n", "dg_gamma_nox")
@@ -99,8 +103,7 @@ def create_density_gradient(ds: ModuleType, device: str, region: str, interfaces
     create_solution(ds, device, region, VARIABLE)
     set_at_oxide(ds, device, region, interfaces)
     _create_coefficients(ds, device, region)
-    coefficient = {1: "0.5", 2: "0.25"}[ds.get_dimension(device=device)]
-    create_edge_model(ds, device, region, EDGE_VOLUME, f"{coefficient}*EdgeCouple*EdgeLength")  # setup_edge_volume
+    create_edge_model(ds, device, region, EDGE_VOLUME, f"{EDGE_VOLUME_COEFFICIENT}*EdgeCouple*EdgeLength")  # (식 2) setup_edge_volume, 모든 차원
     for node in (0, 1):
         ds.set_parameter(device=device, region=region, name=f"edge_node{node}_volume_model", value=EDGE_VOLUME)
 
