@@ -9,6 +9,8 @@ Liu 참고값(ΔV_th·DIBL)만 카드와 같은 함수(`verify.analytic.liu_inpu
 그 모델 카드, 점별 Newton 반복)과 진단 자식 표를 쓴다. 4a 배치의 출력 바이트는 그대로다.
 폭 비교 배치(kind `width_compare`, 5단계)는 같은 머리·카드·자식 절에 width_compare 쌍마다 한 절(I_3D와 W·I_2D 겹친 I_d–V_g, 점별 e_k,
 전극별 S5-1, V_th·SS 표, S5-4 표)을 쓴다. 전류 단위는 A다(2D 자식 전류 A/cm에 3D 자식 W(cm)를 곱한다).
+나노 배치(kind `nano`, 6단계)는 같은 머리·카드·자식 절에 추출 표(V_th, SS, DIBL, Ion, Ioff, Ion/Ioff, W_eff), 단채널 소자마다
+겹친 lin·sat I_d–V_g(로그), 양자 보정 켬·끔 비교(겹친 I_d–V_g, ΔV_th와 E_1/q, 채널 가운데 n(y) 두 곡선, S6-4)를 쓴다.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ from opentcad.report.html import (
     _num,
 )
 from opentcad.results import ResultsError, Run, load_batch_meta, load_run
-from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND, WIDTH_COMPARE_KIND
+from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND, NANO_KIND, WIDTH_COMPARE_KIND
 from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fixed_bias_rows
 from opentcad.structure import load_structure
 from opentcad.verify.analytic import liu_inputs, liu_reference
@@ -1057,6 +1059,158 @@ def _width_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) -
     )
 
 
+# 나노(6단계 S6) ---------------------------------------------------------------------------
+
+NANO_PAGE = Template(_PAGE_HEAD + "$nano\n" + _PAGE_CHILDREN)
+
+
+def _nano_curves(batch_dir: Path, children: dict[str, dict], labels: tuple[str, str]) -> tuple[list[Curve | None], list[str]]:
+    """두 자식의 드레인 곡선(A, 고정 바이어스 행)과 못 그린 쪽의 까닭."""
+    curves: list[Curve | None] = []
+    reasons = []
+    for label in labels:
+        run, why = _compare_run(batch_dir, children, label)
+        curve = None
+        if run is not None:
+            try:
+                curve = _sweep_curve(run, children[label]["solve"], role="drain")
+            except _READ_ERRORS as exc:
+                why = f"{label}: {_read_reason(exc)}"
+        curves.append(curve)
+        if why:
+            reasons.append(why)
+    return curves, reasons
+
+
+def _ioff_cell(row: dict) -> str:
+    ioff = _finite(row.get("ioff"))
+    if ioff is not None and row.get("ioff_below_floor"):
+        return f'<td class="num">&lt; 1000 I_floor ({_num(ioff)})</td>'
+    return _cell(ioff)
+
+
+def _ratio_cell(row: dict) -> str:
+    ratio = _finite(row.get("ratio"))
+    if ratio is not None and row.get("ratio_is_lower_bound"):
+        return f'<td class="num">≥ {_num(ratio)}</td>'
+    return _cell(ratio)
+
+
+def _nano_length(side: dict) -> str:
+    value = _finite(side.get("L"))
+    return "-" if value is None else _num(value * NM_PER_CM)
+
+
+def _nano_rows(nano: dict) -> str:
+    """추출 표: 단채널 소자마다 한 줄(lin·sat), 장채널 끔·켬 한 줄씩(V_d 0.05 V 값만)."""
+    out = []
+    for row in nano.get("short") or []:
+        lin, sat = row["lin"], row["sat"]
+        out.append(
+            f'<tr><th scope="row">{_esc(row["structure"])}</th><td>{_esc(_nano_length(lin))}</td>{_cell(_scaled(lin.get("W"), NM_PER_CM))}'
+            f'{_cell(lin.get("vth"))}{_cell(sat.get("vth"))}{_cell(lin.get("ss"))}{_cell(row.get("dibl"))}'
+            f'{_cell(row.get("ion"))}{_ioff_cell(row)}{_ratio_cell(row)}<td>{_esc(row.get("reason") or "-")}</td></tr>')
+    long = nano.get("long")
+    if long:
+        for role in ("off", "dg"):
+            side = long[role]
+            reason = long.get("reason") if role == "dg" else None
+            out.append(
+                f'<tr><th scope="row">{_esc(side["label"])} (DG {"켬" if role == "dg" else "끔"})</th><td>{_esc(_nano_length(side))}</td>'
+                f'{_cell(_scaled(side.get("W"), NM_PER_CM))}{_cell(side.get("vth"))}<td>-</td>{_cell(side.get("ss"))}'
+                f'<td>-</td><td>-</td><td>-</td><td>-</td><td>{_esc(reason or "-")}</td></tr>')
+    return "\n".join(out) or '<tr><td colspan="11">추출 행이 없다</td></tr>'
+
+
+def _scaled(value: object, factor: float) -> float | None:
+    number = _finite(value)
+    return None if number is None else number * factor
+
+
+def _nano_short_figure(batch_dir: Path, children: dict[str, dict], row: dict) -> str:
+    labels = (row["lin"]["label"], row["sat"]["label"])
+    (lin, sat), reasons = _nano_curves(batch_dir, children, labels)
+    v_dd = _finite(row.get("v_dd"))
+    sat_text = "-" if v_dd is None else f"{v_dd:g}"
+    return _figure(
+        figures_compare.overlay(lin, sat, xlabel="$V_g$ (V)", ylabel="$|I_d|$ (A)", title="Id-Vg (log)", log_y=True,
+                                labels=("lin", "sat")),
+        (f"{row['structure']} lin·sat |I_d|–V_g 로그 그래프",
+         f"{row['structure']}: |I_d|–V_g(로그 축, A). lin(V_d = 0.05 V) 점·실선, sat(V_d = V_DD = {sat_text} V) x·파선."),
+        "; ".join(reasons))
+
+
+def _nano_long_section(batch_dir: Path, children: dict[str, dict], long: dict, cards: dict[str, dict]) -> str:
+    """양자 보정 켬·끔 비교: 겹친 I_d–V_g, ΔV_th와 E_1/q(S6-3 카드 세부), 채널 가운데 n(y) 두 곡선, S6-4 표."""
+    labels = (long["off"]["label"], long["dg"]["label"])
+    (off, dg), reasons = _nano_curves(batch_dir, children, labels)
+    idvg = _figure(
+        figures_compare.overlay(off, dg, xlabel="$V_g$ (V)", ylabel="$|I_d|$ (A)", title="Id-Vg (log)", log_y=True,
+                                labels=("DG off", "DG on")),
+        ("양자 보정 켬·끔 |I_d|–V_g 겹친 로그 그래프",
+         f"{labels[0]} → {labels[1]}: |I_d|–V_g(로그 축, A). density gradient 끔 점·실선, 켬 x·파선."),
+        "; ".join(reasons))
+    interface = long.get("interface") or {}
+    profiles = []
+    for role in ("off", "dg"):
+        entry = interface.get(role) or {}
+        profile = entry.get("profile")
+        profiles.append(None if not profile else Curve(np.array(profile["depth_nm"]), np.array(profile["n"])))
+    vg = _finite((interface.get("dg") or {}).get("vg"))
+    profile_figure = _figure(
+        figures_compare.overlay(*profiles, xlabel="depth from interface (nm)", ylabel="$n$ (cm$^{-3}$)",
+                                title="n(y) at channel center", log_y=True, labels=("DG off", "DG on")),
+        ("채널 가운데 n(y) 켬·끔 겹친 로그 그래프",
+         "스윙 끝 필드에서 채널 가운데 x·z 선을 따라 계면에서의 깊이(nm)에 대한 전자 농도(로그 축)"
+         + (f", V_g = {vg:g} V." if vg is not None else ".") + " 끔 점·실선, 켬 x·파선."),
+        interface.get("reason") or "")
+    s6_3 = (cards.get("S6-3") or {}).get("details") or {}
+    shift = (f"<tr>{_cell(_scaled(long.get('dvth'), 1e3))}{_cell(s6_3.get('e1_mv'))}{_cell(s6_3.get('ratio'))}"
+             f"<td>{_esc(s6_3.get('e1_reason') or '-')}</td></tr>")
+    rows = []
+    for role in ("off", "dg"):
+        entry = interface.get(role) or {}
+        rows.append(f'<tr><th scope="row">DG {"켬" if role == "dg" else "끔"}</th>{_cell(entry.get("point"))}{_cell(entry.get("vg"))}'
+                    f'{_cell(entry.get("n_interface"))}{_cell(entry.get("peak_depth_nm"))}</tr>')
+    parts = [
+        '<section id="nano-long">', "<h2>양자 보정 켬·끔(장채널)</h2>",
+        f'<div class="figs">\n{idvg}\n{profile_figure}\n</div>',
+        "<h3>ΔV_th와 부띠 어림(S6-3)</h3>",
+        _table(_headers("ΔV_th (mV)", "E_1/q (mV)", "ΔV_th/(E_1/q)", "어림 까닭"), shift),
+        "<h3>계면 n과 봉우리(S6-4, 진단)</h3>",
+        _table(_headers("쪽", "점", "V_g (V)", "계면 n (cm⁻³)", "봉우리 깊이 (nm)"), "\n".join(rows)),
+        f'<p class="sub">계면 n(켬)/n(끔) = {_num(_finite(interface.get("n_ratio")))}.</p>',
+        "</section>",
+    ]
+    return "\n".join(parts)
+
+
+def _nano_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) -> str:
+    children = {c["label"]: c for c in meta["children"]}
+    nano = extract.get("nano") or {}
+    short = [row for row in nano.get("short") or [] if isinstance(row, dict)]
+    long = nano.get("long")
+    by_id = {c["id"]: c for c in cards}
+    sections = [
+        '<section id="nano-table">', "<h2>추출 표</h2>",
+        _table(_headers("소자", "L (nm)", "W_eff (nm)", "V_th lin (V)", "V_th sat (V)", "SS lin (mV/dec)", "DIBL (mV/V)",
+                        "Ion (A)", "Ioff (A)", "Ion/Ioff", "까닭"), _nano_rows(nano), "wide xwide"),
+        "</section>",
+    ]
+    if short:
+        figures = "\n".join(_nano_short_figure(batch_dir, children, row) for row in short)
+        sections += ['<section id="nano-short">', "<h2>단채널 소자 I_d–V_g</h2>", f'<div class="figs">\n{figures}\n</div>', "</section>"]
+    if long:
+        sections.append(_nano_long_section(batch_dir, children, long, by_id))
+    stats, _ = _summary(meta, cards)
+    return NANO_PAGE.substitute(
+        title=_esc(meta["name"]), css=CSS + MOSFET_CSS + BATCH_CSS + COMPARE_CSS,
+        subtitle=f"나노 배치 · 단채널 {len(short)}개 · 장채널 켬·끔 {'있음' if long else '없음'}", stats=stats,
+        cards="\n".join(_card_row(c) for c in cards), nano="\n".join(sections),
+        children="\n".join(_child_row(batch_dir, c, {}) for c in meta["children"]),
+    )
+
+
 def _write_report(batch_dir: Path, page: str) -> Path:
     path = batch_dir / "report.html"
     with path.open("w", encoding="utf-8", newline="\n") as fh:
@@ -1078,6 +1232,8 @@ def build_batch_report(batch_dir: Path) -> Path:
         return _write_report(batch_dir, _compare_page(batch_dir, meta, extract, cards))
     if extract.get("kind") == WIDTH_COMPARE_KIND:
         return _write_report(batch_dir, _width_page(batch_dir, meta, extract, cards))
+    if extract.get("kind") == NANO_KIND:
+        return _write_report(batch_dir, _nano_page(batch_dir, meta, extract, cards))
     children = {c["label"]: c for c in meta["children"]}
     points, liu_why = _points(batch_dir, children, extract)
     v_dd = _finite(extract.get("v_dd"))

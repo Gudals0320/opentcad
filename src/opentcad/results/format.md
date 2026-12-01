@@ -250,7 +250,11 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 바탕 1.55 GiB와 element 계수는 4b 모델 비교 배치에서 잰 spawn 자식 프로세스 트리의 private 최대(1D 다이오드 약 1.54 GiB, L 0.5 µm 끔 1.90 GiB,
 속도 포화 켬 2.82 GiB, L 2 µm 끔 2.02 GiB, density gradient 켬 2.32 GiB)에서, 기울기 0.055는 extended·스레드 1의 Si 12835 노드 1.20 GB,
 15385 노드 1.26–1.33 GB, 반분 42419 노드 2.94 GB에서 왔다. 3D 꼴(지수 1.24)은 Gmsh 3D MOS 상자 측정이고, 계수는 Si 79,050 노드
-7.74–8.39 GB와 약 42,000 노드 4.68 GB 실측에 맞췄다. 이 모든 실측에서 어림이 실측 이상이다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
+7.74–8.39 GB와 약 42,000 노드 4.68 GB 실측에 맞췄다. 이 모든 실측에서 어림이 실측 이상이다.
+3D 상자 모드는 N이 전체 노드(반도체 + 절연체, 계면 노드는 영역마다)이고 둘째 항 `6.57 × (N / 74000)^1.24`에 density gradient면 1.4,
+`continuity.electron_element`면 2.0을 곱한다. 근거는 6단계 계획 실측(상자 GAA L20 57,755 노드 5.04 GiB·DG 7.03 GiB, FinFET L20 74,145 노드 5.39 GiB,
+GAA L1 µm 66,689 노드 5.57 GiB·DG 7.78 GiB, 1/4 GAA L20 DG 15,435 노드 2.14 GiB, 6a devsim_3dmos element 전자·정공 cubit01 35,244 노드
+6.51 GiB·cubit02 68,845 노드 extended 13.23 GiB)이고 이 모든 실측에서 어림이 실측 이상이다. 늘이기 3D의 어림은 그대로다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다. 어림이 큰 작업부터 더해 가용량에서 4 GiB를 뺀 예산을 넘지 않는 개수를
 `jobs_mem`으로 기록한다(최소 1). 기본 `jobs`는 작업 수·코어 예산·`jobs_mem`·mesh-check 상한(해당할 때)의 최솟값이다.
 `--jobs`를 명시하면 그대로 실행하되 어림 합계가 예산을 넘으면 stdout에 경고 한 줄을 쓴다.
@@ -384,6 +388,60 @@ batch.json에 `width_compare`가 없거나 비어 있으면 `ResultsError`다. �
 | S5-2 | 이 파일 `pairs`의 \|dvth\| ≤ 2 mV와 \|ss_rel\| ≤ 0.02 |
 | S5-3 | 각 3D 자식 verify.json의 S3-3(열평형)·S3-4(키르히호프) 통과 |
 | S5-4 | 진단(warning): 3D 자식 k* 필드의 같은 (x, y) 열마다 z 방향 ψ·n 편차의 최댓값 |
+
+### 나노
+
+나노 배치는 3D 상자 모드 자식으로 docs/testing.md 6단계 S6-1…S6-4를 판정한다. 목록 파일에 `nano`를 쓴다:
+`long: {"off": <레이블>, dg: <레이블>}`(장채널 density gradient 끔·켬)과 `short: [{lin: <레이블>, sat: <레이블>}, …]`(단채널 V_d 0.05 V·V_DD) 중
+하나 이상. YAML 1.1에서 `off`는 불리언이라 키를 `"off"`로 감싼다(모델 비교 목록과 같다). batch.json에는
+`nano: {"long": {"off", "dg"} | null, "short": [{"lin", "sat"}]}`가 남는다.
+
+`load_batch`의 검사(위치 `nano`, `nano.long[.off|.dg]`, `nano.short.<i>[.lin|.sat]`):
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `nano는 compare·reference·diagnostic·width_compare와 함께 쓸 수 없다` | 다른 비교 키와 함께 썼다 |
+| `long과 short 중 하나 이상이 있어야 한다` | 둘 다 없다 |
+| `없는 자식 레이블이다: '<이름>'` | 목록의 자식에 없는 레이블이다 |
+| `<역할> 자식은 3D 상자 구조여야 한다`, `…gate 스윕이어야 한다` | 상자 모드(`boxes`·`faces`)가 아니거나 gate 스윕이 아니다 |
+| `long.off에 density_gradient.electron가 켜져 있다`, `long.dg에 density_gradient.electron가 없다` | 끔·켬 모델이 뒤바뀌었다 |
+| `density gradient 모델과 name 외에 두 자식 구조가 다르다: <키 경로>` | 두 long 자식 구조 dump에서 `name`·`physics.models`를 뺀 표가 다르다(모델 집합 차가 DG와 requires 닫힘이 아니면 그 문구) |
+| `lin의 고정 drain 바이어스가 0.05 V가 아니다: <V>` | lin의 V_d ≠ 0.05 V |
+| `sat의 V_g 스윕 격자에 0 V와 V_DD(= 고정 drain <V>)가 있어야 한다: 없는 점 <V>` | sat 격자에 0 V나 V_DD가 없다 |
+| `sat의 고정 drain 바이어스(V_DD)가 lin과 같은 0.05 V다` | DIBL 분모가 0이다 |
+
+`write_nano_extraction`이 `extract_nano`의 결과를 같은 이름의 `batch-extract.json`에 원자적으로 쓴다.
+
+```
+{"schema_version": 1, "kind": "nano", "nano": {
+  "long": {"off": 자식 행, "dg": 자식 행, "dvth": float | null,
+           "interface": {"off": 단면 | null, "dg": 단면 | null, "n_ratio": float | null, "reason": str | null},
+           "reason": str | null} | null,
+  "short": [{"lin": 자식 행, "sat": 자식 행, "structure": str, "v_dd", "dibl", "ion", "ioff", "ioff_below_floor",
+             "ratio", "ratio_is_lower_bound", "reason"}]}}
+```
+
+자식 행은 `{label, sweep, v_d, vth, ss, points, L, W, i_crit, i_floor}`로 그 자식 `extract.json`의 유일한 게이트 스윙에서 읽는다
+(§0.8, I_crit = 1e-7 A × W_eff/L, `W`는 run.json device.W = W_eff). `dvth` = V_th(dg) − V_th(off)(V), `v_dd`는 sat의 고정 drain 바이어스,
+`dibl` = (V_th,lin − V_th,sat)/(V_DD − 0.05 V)(mV/V), `ion`·`ioff`·`ratio`는 sat 스윙의 V_g = V_DD·0 V 점에서 `extraction.on_off`와 같다
+(Ioff < 1000 I_floor면 `ioff`는 상한 1000 I_floor이고 `ratio_is_lower_bound` true, 리포트는 "< 1000 I_floor"로 적는다). 전류는 A다.
+`structure`는 batch.json lin 자식의 `structure`(원래 구조 name)다.
+
+단면(S6-4 진단): 두 long 자식의 스윙 끝(마지막 요청 점, 3D 필드 저장 점에 든다) 필드에서 채널 가운데(run.json device.center에
+가장 가까운 x·z 노드 층) 선을 따라 y 오름차순으로 읽은 n(y)다. `{point, bias, vg, n_interface, peak_depth_nm, profile: {depth_nm, n}}`이고
+계면은 선의 첫 노드(가장 작은 y), 봉우리는 계면에서 center y까지의 반쪽에서 n이 가장 큰 노드, 깊이는 계면에서의 거리(nm)다.
+`n_ratio` = n_interface(dg)/n_interface(off)이고 두 필드의 바이어스가 다르면 null과 까닭이다.
+못 구한 값은 null이고 까닭은 `reason`에 `<역할> <레이블>: <까닭>`을 `; `로 잇는다. batch.json의 `nano`가 없거나 형식이 틀리면 `ResultsError`다.
+시각·호스트·절대 경로는 쓰지 않는다.
+
+나노 배치의 `verify.json` 카드(`opentcad.verify.cards_nano`, S6 카드만 낸다):
+
+| 카드 | 내용 |
+| --- | --- |
+| S6-1 | SS(long.off) 59.3–61.4 mV/dec. long.off의 V_d가 0.05 V가 아니거나 long이 없으면 해당 없음 |
+| S6-2/<lin 구조 이름> | short 항목마다: SS(lin) ≥ 59.3 mV/dec, DIBL ≥ 0, Ion > Ioff. short가 없으면 `S6-2` 하나가 해당 없음 |
+| S6-3 | ΔV_th > 0이고 7–63 mV. 세부에 E_1/q(`estimate_subband_shift`, long.dg 자식 input.yaml의 채널 Si 상자 단면)와 비 ΔV_th/(E_1/q) |
+| S6-4 | 진단(warning, 종료 코드에 들지 않는다): `n_ratio` < 1이고 봉우리 깊이(dg) > 봉우리 깊이(off)면 통과 표시 |
 
 ## 확장 방침
 
