@@ -83,13 +83,23 @@ NOT_REGISTERED = "기준 실패로 등록 안 함"
 # 3D: M = MEMORY_BASE_GIB + MEMORY_3D_REF_GIB × (N / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT. 꼴(지수 1.24, 7.4만 노드 기준)은
 #   devsim-parallel "3D와 지표 추출"의 perf-3d이고, 계수는 계획 실측(Si 79,050 노드 7.74–8.39 GB, 약 42,000 노드
 #   4.36 GiB(4.68 GB))에 맞췄다. 표의 모든 실측 행에서 어림 ≥ 실측이다(tests/test_batch_memory.py).
+# 3D 상자 모드(6단계): N = 전체 노드(반도체 + 절연체, ``_semiconductor_nodes``)이고 같은 3D 꼴의 둘째 항에 모델 계수를 곱한다:
+#   density gradient MEMORY_3D_DG_FACTOR, element 전류(continuity.electron_element, 정공 element는 이것을 requires) MEMORY_3D_ELEMENT_FACTOR.
+#   근거는 계획 기록 m6-plan-measurements.md(프로세스 최대 private, extended, 스레드 6): 상자 Kuhn 시제품 gaa20 57,755 노드 5.04 GiB·
+#   DG 7.03, fin20 74,145 5.39, gaa1000 66,689 5.57·DG 7.78, 1/4 gaa20 DG 15,435 2.14 GiB. DG/끔 비가 1.395·1.397이라 1.4로 둔다.
+#   element 계수는 6a devsim_3dmos(element 전자·정공, Klaassen) cubit01 35,244 노드 6.51 GiB와 cubit02 68,845 노드
+#   extended 13.23 GiB(double 8.19)가 어림 이하가 되는 가장 작은 둥근 값(필요 1.89·1.94) 2.0이다.
+#   늘이기 3D(상자 모드가 아닌 3D)는 이 계수를 쓰지 않아 예전 어림 그대로다.
 MEMORY_BASE_GIB = 1.55
 MEMORY_PER_KNODE_GIB = 0.055
 MEMORY_ELEMENT_PER_KNODE_GIB = 0.05
 MEMORY_3D_REF_GIB = 6.57
 MEMORY_3D_REF_NODES = 74_000
 MEMORY_3D_EXPONENT = 1.24
+MEMORY_3D_DG_FACTOR = 1.4
+MEMORY_3D_ELEMENT_FACTOR = 2.0
 ELEMENT_MODEL = "continuity.electron_element"
+DG_MODEL = "density_gradient.electron"
 # 4a 실측: 동시 12에서 private 합계 27.0 GB·가용 4.15 GB, 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다.
 MEMORY_RESERVE_GIB = 4.0
 MESH_CHECK_JOBS_CAP = 6
@@ -119,10 +129,17 @@ def thread_distribution(costs: Sequence[int], budget: int) -> list[int]:
     return shares
 
 
-def task_memory_gib(nodes: int, dimension: int, models: Sequence[str]) -> float:
-    """반도체 영역 노드 수·차원·모델로 작업 하나의 메모리를 GiB로 어림한다(B-16 고침, 식과 근거는 위 상수 주석)."""
+def task_memory_gib(nodes: int, dimension: int, models: Sequence[str], box: bool = False) -> float:
+    """노드 수·차원·모델로 작업 하나의 메모리를 GiB로 어림한다(B-16 고침, 식과 근거는 위 상수 주석).
+
+    ``box``면 3D 상자 모드라 ``nodes``는 전체 노드이고 DG·element 계수를 곱한다. 아니면 반도체 영역 노드다.
+    """
     if dimension == 3:
-        return MEMORY_BASE_GIB + MEMORY_3D_REF_GIB * (nodes / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT
+        scale = 1.0
+        if box:
+            scale *= MEMORY_3D_DG_FACTOR if DG_MODEL in models else 1.0
+            scale *= MEMORY_3D_ELEMENT_FACTOR if ELEMENT_MODEL in models else 1.0
+        return MEMORY_BASE_GIB + scale * MEMORY_3D_REF_GIB * (nodes / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT
     per_knode = MEMORY_PER_KNODE_GIB + (MEMORY_ELEMENT_PER_KNODE_GIB if ELEMENT_MODEL in models else 0.0)
     return MEMORY_BASE_GIB + per_knode * (nodes / 1000)
 
@@ -235,7 +252,8 @@ def memory_jobs(tasks: Sequence[_Task], mesh_check: bool) -> dict:
     """시작 전 가용 메모리와 큰 작업부터의 합계로 메모리 한도를 정한다(B-16)."""
     available = available_memory_gib()
     estimates = [
-        task_memory_gib(task.nodes, task.structure.dimension, task.structure.physics.models) for task in tasks
+        task_memory_gib(task.nodes, task.structure.dimension, task.structure.physics.models, bool(task.structure.box3d))
+        for task in tasks
     ]
     used, fits = 0.0, 0
     for estimate in sorted(estimates, reverse=True):

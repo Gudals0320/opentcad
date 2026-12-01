@@ -79,6 +79,44 @@ def test_element_current_raises_only_two_dimensional_slope():
     assert batch.task_memory_gib(10_000, 3, vs) == batch.task_memory_gib(10_000, 3, off)
 
 
+# 3D 상자 모드 어림(계획 m6-nano 할 일 11): (이름, 전체 노드 수, 모델, 실측 GiB). 출처는 계획 기록 m6-plan-measurements.md
+# (프로세스 최대 private, extended·스레드 6, 6a cubit02 double만 double). 6a는 devsim_3dmos Gmsh 메쉬(element 전자·정공, Klaassen)로
+# element 계수의 근거다. 노드 수는 기록의 값이다(상자 구조 파일은 예제 할 일의 몸이다).
+BOX_BASE = ("poisson", "continuity", "srh", "mobility.constant")
+BOX_DG = (*BOX_BASE, batch.DG_MODEL)
+ELEMENT_EH = ("poisson", "continuity", "srh", "mobility.klaassen", batch.ELEMENT_MODEL, "continuity.hole_element")
+BOX_ROWS = [
+    ("gaa20", 57_755, BOX_BASE, 5.04),
+    ("gaa20-dg", 57_755, BOX_DG, 7.03),
+    ("fin20", 74_145, BOX_BASE, 5.39),
+    ("gaa1000", 66_689, BOX_BASE, 5.57),
+    ("gaa1000-dg", 66_689, BOX_DG, 7.78),
+    ("gaa20q-dg", 15_435, BOX_DG, 2.14),
+    ("6a-cubit01-extended", 35_244, ELEMENT_EH, 6.51),
+    ("6a-cubit02-double", 68_845, ELEMENT_EH, 8.19),
+    ("6a-cubit02-extended", 68_845, ELEMENT_EH, 13.23),
+]
+
+
+@pytest.mark.parametrize(("name", "nodes", "models", "measured"), BOX_ROWS, ids=[row[0] for row in BOX_ROWS])
+def test_box_estimate_covers_measured_memory(name, nodes, models, measured):
+    estimate = batch.task_memory_gib(nodes, 3, models, box=True)
+    assert measured <= estimate, (name, nodes, estimate)
+
+
+def test_box_factors_follow_the_formula_and_leave_extrusion_unchanged():
+    """상자 모드는 3D 항에 DG·element 계수를 곱하고, 늘이기 3D(box 거짓)는 모델과 상관없이 예전 어림이다."""
+    nodes = 50_000
+    term = batch.MEMORY_3D_REF_GIB * (nodes / batch.MEMORY_3D_REF_NODES) ** batch.MEMORY_3D_EXPONENT
+    assert batch.task_memory_gib(nodes, 3, BOX_BASE, box=True) == pytest.approx(batch.MEMORY_BASE_GIB + term)
+    assert batch.task_memory_gib(nodes, 3, BOX_DG, box=True) == pytest.approx(
+        batch.MEMORY_BASE_GIB + batch.MEMORY_3D_DG_FACTOR * term)
+    assert batch.task_memory_gib(nodes, 3, ELEMENT_EH, box=True) == pytest.approx(
+        batch.MEMORY_BASE_GIB + batch.MEMORY_3D_ELEMENT_FACTOR * term)
+    for models in (BOX_DG, ELEMENT_EH):
+        assert batch.task_memory_gib(nodes, 3, models) == batch.task_memory_gib(nodes, 3, BOX_BASE)
+
+
 def test_box_mode_nodes_are_region_node_sum():
     """3D 상자 모드: 배치가 세는 노드 = 영역 노드 합(반도체 + 절연체, 계면 노드는 영역마다).
 

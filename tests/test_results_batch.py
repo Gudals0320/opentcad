@@ -592,3 +592,71 @@ def test_width_extraction_unknown_label_and_bad_list(tmp_path):
     write_batch_meta(batch, meta)
     with pytest.raises(ResultsError, match="width_compare"):
         extract_width(batch)
+
+
+# --- 나노(nano, 6단계) --------------------------------------------------------------------
+
+
+def test_nano_extraction_values_follow_section_0_8(tmp_path):
+    from _nano_synth import (
+        LONG, LONG_INPUT, PROFILE_DG, PROFILE_OFF, SHORT_INPUT, SHORT_L, SHORTS, V_DD as NANO_V_DD, V_LIN, W_EFF, YS,
+        drain_current, make_nano_batch,
+    )
+
+    from opentcad.results.batch import NANO_KIND, extract_nano, write_nano_extraction
+
+    batch = make_nano_batch(tmp_path)
+    path = write_nano_extraction(batch)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc == extract_nano(batch)
+    assert (doc["schema_version"], doc["kind"]) == (1, NANO_KIND)
+    long, short = doc["nano"]["long"], doc["nano"]["short"]
+    assert (long["off"]["label"], long["dg"]["label"], long["reason"]) == (LONG["off"], LONG["dg"], None)
+    assert long["dvth"] == pytest.approx(LONG_INPUT["dg"]["vth"] - LONG_INPUT["off"]["vth"], rel=1e-9)
+    interface = long["interface"]
+    assert interface["n_ratio"] == pytest.approx(PROFILE_DG[0] / PROFILE_OFF[0])
+    assert interface["dg"]["profile"]["depth_nm"] == pytest.approx(list((YS - YS[0]) * 1e7))
+    assert [row["structure"] for row in short] == [s for s, _, _ in SHORTS]
+    lin, sat = SHORT_INPUT["lin"], SHORT_INPUT["sat"]
+    for row in short:
+        assert row["reason"] is None and row["v_dd"] == NANO_V_DD and row["lin"]["W"] == pytest.approx(W_EFF)
+        assert row["lin"]["i_crit"] == pytest.approx(1e-7 * W_EFF / SHORT_L)  # §0.8 I_crit = 1e-7 A × W_eff/L
+        assert row["dibl"] == pytest.approx((lin["vth"] - sat["vth"]) / (NANO_V_DD - V_LIN) * 1000.0, rel=1e-9)
+        assert row["ion"] == pytest.approx(drain_current(NANO_V_DD, length=SHORT_L, **sat), rel=1e-9)
+        assert row["ioff"] == pytest.approx(drain_current(0.0, length=SHORT_L, **sat), rel=1e-9)
+        assert row["ratio_is_lower_bound"] is False
+
+
+def test_nano_extraction_marks_ioff_below_floor_and_failed_children(tmp_path):
+    from _nano_synth import SHORT_INPUT, SHORT_L, V_DD as NANO_V_DD, drain_current, make_nano_batch
+
+    from opentcad.results.batch import extract_nano
+
+    floor = 1e-16  # 1000 I_floor = 1e-13 A > Ioff
+    ioff = drain_current(0.0, length=SHORT_L, **SHORT_INPUT["sat"])
+    assert ioff < 1000.0 * floor
+    batch = make_nano_batch(tmp_path, floor=floor, failed=("gaa-L1000-dg.lin",))
+    doc = extract_nano(batch)["nano"]
+    row = doc["short"][0]
+    assert row["ioff_below_floor"] is True and row["ratio_is_lower_bound"] is True
+    assert row["ioff"] == pytest.approx(1000.0 * floor)
+    assert row["ratio"] == pytest.approx(drain_current(NANO_V_DD, length=SHORT_L, **SHORT_INPUT["sat"]) / (1000.0 * floor))
+    long = doc["long"]
+    assert long["dvth"] is None and long["dg"]["vth"] is None and long["off"]["vth"] is not None
+    assert long["reason"] == "dg gaa-L1000-dg.lin: 자식 실행 실패(status failed)"
+    assert long["interface"]["n_ratio"] is None and "실패" in long["interface"]["reason"]
+    assert str(tmp_path) not in json.dumps(doc, ensure_ascii=False)
+
+
+def test_nano_extraction_rejects_missing_or_malformed_block(tmp_path):
+    from _nano_synth import make_nano_batch
+
+    from opentcad.results.batch import extract_nano
+
+    batch = make_nano_batch(tmp_path)
+    for bad in (None, {}, {"long": None, "short": []}, {"long": {"off": "x"}}, {"short": [{"lin": "x"}]}, "x"):
+        meta = load_batch_meta(batch)
+        meta["nano"] = bad
+        write_batch_meta(batch, meta)
+        with pytest.raises(ResultsError, match="nano"):
+            extract_nano(batch)
