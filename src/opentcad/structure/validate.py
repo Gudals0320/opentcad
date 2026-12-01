@@ -1035,8 +1035,12 @@ def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     issues.extend(_device_issues(raw, dimension, misplaced, box))
     issues.extend(_solve_issues(raw, dimension))
     issues.extend(_model_issues(raw, dimension))
+    device = raw.get("device")
+    gate = device.get("gate") if dimension == 3 and isinstance(device, dict) else None
     for i, sweep, start, *_ in _sweeps(raw):
-        if start is not None and start != 0:
+        # H-10: 3D gate 스윕만 음의 시작을 받는다(runner가 열평형에서 from까지 ramp한다). 1D·2D와 다른 전극은 그대로다.
+        negative_gate = start is not None and start < 0 and gate is not None and sweep.get("contact") == gate
+        if start is not None and start != 0 and not negative_gate:
             issues.append(Issue(f"solve.{i}.sweep.from", f"스윕은 from 0 V만(열평형에서 시작) 받는다: {_alias(sweep, 'from', 'start')!r}"))
     return issues
 
