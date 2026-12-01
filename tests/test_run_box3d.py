@@ -230,12 +230,14 @@ def _check_currents(points: list[dict]) -> None:
         assert abs(sum(currents)) <= KIRCHHOFF_REL * max(abs(i) for i in currents) + floor, p
 
 
+@pytest.mark.slow
 def test_gaa_equilibrium_sweep_and_kirchhoff(runs):
     points = runs["gaa"]["points"]
     assert len(points) == 1 + len(_sweep_biases(load_structure(GAA).solve[0]))
     _check_currents(points)
 
 
+@pytest.mark.slow
 def test_gaa_surface_nodes_get_source_doping(runs):
     """Si 상자 안 source donor 상자([0, 10) nm × Si y·z 전 구간)의 노드는 표면(y·z = Si 상자 끝)까지 Donors = 도핑 농도다."""
     structure = load_structure(GAA)
@@ -252,6 +254,7 @@ def test_gaa_surface_nodes_get_source_doping(runs):
     np.testing.assert_array_equal(donors[channel], 0.0)
 
 
+@pytest.mark.slow
 def test_fin_contact_interface_corner_equilibrium_and_kirchhoff(runs):
     si = runs["fin"]["regions"]["si"]
     corner = set(si["contacts"]["source"]) & set(si["interfaces"]["si_ox"])
@@ -263,6 +266,7 @@ def _lattice(coords: np.ndarray, nodes: dict[str, np.ndarray]) -> np.ndarray:
     return np.stack([np.argmin(np.abs(coords[:, a][:, None] - nodes[axis][None, :]), axis=1) for a, axis in enumerate("xyz")], 1)
 
 
+@pytest.mark.slow
 def test_fin_nonconvex_node_volume_and_diagonal_couple(runs):
     """볼록하지 않은 ox(BOX + 옆·윗 산화막): 노드마다 NodeVolume = 그 노드에 닿은 ox 칸 부피의 1/8 합(식 (5)),
     두 축 이상이 바뀌는 edge(칸 면·몸 대각선)의 EdgeCouple = 0(식 (4))."""
@@ -284,6 +288,7 @@ def test_fin_nonconvex_node_volume_and_diagonal_couple(runs):
     assert len(ox["NodeVolume"]) == box.region_nodes[k]
 
 
+@pytest.mark.slow
 def test_check_box_rejects_volume_and_flipped_faces(runs):
     """기대 부피 1% 대조 → 영역 box 부피 오류, 전극 삼각형 대각선 뒤집기 → 전극 측도 오류, 계면 → 삼각형 수 오류."""
     errors = runs["fail"]["errors"]
@@ -337,6 +342,27 @@ def box_run(tmp_path_factory) -> Path:
     return out / "runs" / data["name"]
 
 
+def test_box_run_smoke_default_sweep(tmp_path):
+    """기본 묶음의 상자 3D 스모크: 구조 파일에서 바이어스 점만 줄인 복사본(solve 스윕 한 걸음)으로 sim run 한 번(하위 프로세스 하나).
+    종료 0, 3차원 상자 소자, W = W_eff. 전체 스윕은 slow 시험이 본다."""
+    raw = yaml.safe_load(GAA.read_text(encoding="utf-8"))
+    sweep = raw["solve"][0]["sweep"]
+    sweep["to"] = sweep["step"]  # from = 0 V에서 한 걸음만: 점 둘
+    raw["solve"] = raw["solve"][:1]
+    small = tmp_path / GAA.name
+    small.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    env = {**os.environ, "MKL_NUM_THREADS": "1", "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(
+        [sys.executable, "-m", "opentcad.cli", "run", str(small), "--out", str(tmp_path / "out")],
+        cwd=ROOT, env=env, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    meta = json.loads((tmp_path / "out" / load_structure(small).name / "run.json").read_text(encoding="utf-8"))
+    assert meta["dimension"] == 3 and meta["device"]["geometry"] == "box"
+    assert meta["device"]["W"] == pytest.approx(_expected_device(load_structure(small))["W"], rel=GEOMETRY_REL)
+
+
+@pytest.mark.slow
 def test_box_run_json_device_uses_w_eff(box_run):
     structure = load_structure(GAA)
     meta = json.loads((box_run / "run.json").read_text(encoding="utf-8"))
@@ -350,6 +376,7 @@ def test_box_run_json_device_uses_w_eff(box_run):
     assert meta["units"]["terminal_current"] == "A"
 
 
+@pytest.mark.slow
 def test_box_run_cards_p6_and_s3_3_with_w_eff(box_run):
     meta = json.loads((box_run / "run.json").read_text(encoding="utf-8"))
     verify = json.loads((box_run / "verify.json").read_text(encoding="utf-8"))
@@ -366,6 +393,7 @@ def test_box_run_cards_p6_and_s3_3_with_w_eff(box_run):
     assert cards["S3-4"]["passed"] is not False
 
 
+@pytest.mark.slow
 def test_box_run_report_has_cross_section_maps(box_run):
     html = (box_run / "report.html").read_text(encoding="utf-8")
     figures, _ = mosfet_figures(3)
