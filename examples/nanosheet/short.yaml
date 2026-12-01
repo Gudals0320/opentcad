@@ -1,0 +1,12 @@
+# 6b 단채널 판정 배치(docs/testing.md 6단계 S6-2): GAA 나노시트와 FinFET(둘 다 L = 20 nm)의 lin·sat 쌍을 풀어
+# 소자마다 S6-2(SS(lin)·DIBL·Ion/Ioff)를 본다. 자식 4개(gaa-L20.lin·sat, fin-L20.lin·sat), 약 2시간(계획 m6-nano 할 일 12).
+# 실행: uv run sim batch examples/nanosheet/short.yaml
+batch_version: 1
+name: nanosheet-short
+children:
+  - gaa-L20.yaml
+  - ../finfet/fin-L20.yaml
+nano:
+  short:
+    - {lin: gaa-L20.lin, sat: gaa-L20.sat}
+    - {lin: fin-L20.lin, sat: fin-L20.sat}

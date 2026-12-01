@@ -1,0 +1,64 @@
+# 6단계 할 일 12: 나노 판정 배치 시운전용 작은 GAA(nano-dry.yaml). tiny-box-gaa.yaml의 기하·도핑·전극·메쉬(3D 노드 3,000개 이하)이고
+# solve만 lin(V_d 0.05 V)·sat(V_d 0.4 V = V_DD) 짧은 게이트 스윕 한 쌍이다. 값은 판정하지 않는다.
+name: nano-dry-gaa
+dimension: 3
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,  spacing: 1 nm}
+    - {at: 30 nm, spacing: 1 nm}
+  y:
+    - {at: 0 nm, spacing: 0.5 nm}
+    - {at: 1 nm, spacing: 0.5 nm}
+    - {at: 4 nm, spacing: 0.5 nm}
+    - {at: 5 nm, spacing: 0.5 nm}
+  z:
+    - {at: 0 nm, spacing: 0.5 nm}
+    - {at: 1 nm, spacing: 0.5 nm}
+    - {at: 5 nm, spacing: 0.5 nm}
+    - {at: 6 nm, spacing: 0.5 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 nm, 30 nm], y: [1 nm, 4 nm], z: [1 nm, 5 nm]}
+  - name: ox
+    material: SiO2
+    boxes:
+      - {x: [10 nm, 20 nm], y: [0 nm, 1 nm], z: [0 nm, 6 nm]}
+      - {x: [10 nm, 20 nm], y: [4 nm, 5 nm], z: [0 nm, 6 nm]}
+      - {x: [10 nm, 20 nm], y: [1 nm, 4 nm], z: [0 nm, 1 nm]}
+      - {x: [10 nm, 20 nm], y: [1 nm, 4 nm], z: [5 nm, 6 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e15, x: [0 nm, 30 nm],  y: [1 nm, 4 nm], z: [1 nm, 5 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 nm, 10 nm],  y: [1 nm, 4 nm], z: [1 nm, 5 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [20 nm, 30 nm], y: [1 nm, 4 nm], z: [1 nm, 5 nm]}
+
+contacts:
+  - name: gate
+    type: oxide
+    faces:
+      - {x: [10 nm, 20 nm], y: 0 nm, z: [0 nm, 6 nm]}
+      - {x: [10 nm, 20 nm], y: 5 nm, z: [0 nm, 6 nm]}
+      - {x: [10 nm, 20 nm], y: [0 nm, 5 nm], z: 0 nm}
+      - {x: [10 nm, 20 nm], y: [0 nm, 5 nm], z: 6 nm}
+  - {name: source, type: ohmic, x: 0 nm,  y: [1 nm, 4 nm], z: [1 nm, 5 nm]}
+  - {name: drain,  type: ohmic, x: 30 nm, y: [1 nm, 4 nm], z: [1 nm, 5 nm]}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: lin
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0 V, to: 0.4 V, step: 0.2 V}
+  - name: sat
+    bias: {drain: 0.4 V}
+    sweep: {contact: gate, from: 0 V, to: 0.4 V, step: 0.2 V}

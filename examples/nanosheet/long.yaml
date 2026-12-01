@@ -1,0 +1,11 @@
+# 6b 장채널 판정 배치(docs/testing.md 6단계 S6-1·S6-3·S6-4): GAA 나노시트(L = 1 um)의 density gradient 끔·켬 쌍을 풀어
+# 장채널 SS(S6-1), 양자 보정 V_th 이동(S6-3), 계면 운반자 분포(S6-4, 진단)를 본다. 자식 2개, 약 2시간(계획 m6-nano 할 일 12).
+# YAML 1.1은 따옴표 없는 off를 불리언으로 읽으므로 키 "off"에 따옴표를 쓴다.
+# 실행: uv run sim batch examples/nanosheet/long.yaml
+batch_version: 1
+name: nanosheet-long
+children:
+  - gaa-L1000.yaml
+  - gaa-L1000-dg.yaml
+nano:
+  long: {"off": gaa-L1000.lin, dg: gaa-L1000-dg.lin}
