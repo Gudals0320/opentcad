@@ -1,5 +1,8 @@
 """2D 구조의 단면을 Gmsh transfinite "Right"로 메쉬하고, 2D 삼각형 또는 z로 쌓은 Kuhn 순서 사면체를 msh 2.2로 쓴다.
 
+3D 상자 모드(``Structure.box3d``)는 Gmsh로 메쉬하지 않는다: ``box_mesh.build``의 Kuhn 6분할 사면체(식 (4))와 면 삼각형을
+같은 discrete 엔티티·물리 이름 규칙으로 쓴다(``write_box_msh``).
+
 유도 노트: gmsh_mesh.md(식 (1) 텐서 단면과 "Right" 대각선, 식 (2) Kuhn 순서, 식 (3) box 방법 항등식).
 시제품: .omo/records/m5-plan/proto3d.py ``build_msh``·``_kuhn``(계획 단계 실측, 커밋하지 않은 기록)과 같은 절차다.
 
@@ -21,7 +24,18 @@ from pathlib import Path
 
 import numpy as np
 
-from opentcad.structure.geometry import LENGTH_REL_TOL, Segment, interfaces, overlap, segment_of
+from opentcad.structure import box_mesh
+from opentcad.structure.box_mesh import BoxMesh
+from opentcad.structure.geometry import (
+    LENGTH_REL_TOL,
+    Segment,
+    contact_faces,
+    contact_region,
+    interfaces,
+    overlap,
+    region_boxes,
+    segment_of,
+)
 from opentcad.structure.mesh import snap
 from opentcad.structure.schema import Structure
 
@@ -58,22 +72,97 @@ def write_msh(
         raise ValueError("width와 layers는 둘 다 주거나(3D) 둘 다 빼야(2D) 한다")
     if layers is not None and (layers < 1 or not width > 0):
         raise ValueError(f"layers는 1 이상, width는 양수여야 한다: layers={layers!r}, width={width!r}")
+
+    def fill(gmsh) -> MshInfo:
+        triangles = _cross_section(gmsh, structure, nodes)
+        gmsh.model.remove()
+        gmsh.model.add("opentcad")
+        return _write_elements(gmsh, structure, nodes, triangles, width, layers)
+
+    return _gmsh_write(fill, path)
+
+
+def box_mesh_of(structure: Structure, nodes: dict[str, np.ndarray]) -> BoxMesh:
+    """3D 상자 모드 구조의 칸 분류와 Kuhn 사면체(``box_mesh.build``, 식 (4)). 영역 번호는 구조 파일의 영역 순서다."""
+    boxes = [(k, *box) for k, box in region_boxes(structure)]
+    return box_mesh.build(nodes["x"], nodes["y"], nodes["z"], boxes)
+
+
+def write_box_msh(
+    structure: Structure, nodes: dict[str, np.ndarray], path: Path, *, mesh: BoxMesh | None = None
+) -> MshInfo:
+    """3D 상자 모드 구조를 msh 2.2로 쓴다. ``nodes``는 축 이름(x·y·z) → 축 노드 좌표(cm)다.
+
+    ``mesh``는 같은 ``nodes``로 만든 ``box_mesh_of`` 결과이고(호출자가 기하 검사에 다시 쓰려고 넘긴다), 없으면 여기서 만든다.
+    물리 이름은 늘이기와 같다: 영역 이름(사면체), 전극 이름(그 전극이 놓인 영역의 경계 면 삼각형), 계면 ``<반도체>_<절연체>``
+    (두 영역 칸이 마주한 면 삼각형). 면 삼각형은 칸 면의 최소–최대 대각선이라 이웃 사면체의 면과 같다(식 (4)).
+    같은 입력이면 파일 바이트가 같다.
+    """
+    if mesh is None:
+        mesh = box_mesh_of(structure, nodes)
+    return _gmsh_write(lambda gmsh: _write_box(gmsh, structure, mesh), path)
+
+
+def _gmsh_write(fill, path: Path) -> MshInfo:
+    """Gmsh를 열고 ``fill(gmsh)``로 모델을 채운 뒤 msh 2.2(µm → cm 배율)로 쓰고 닫는다."""
     import gmsh
 
     gmsh.initialize(readConfigFiles=False)  # 사용자 Gmsh 설정이 메쉬를 바꾸지 않게
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)
-        triangles = _cross_section(gmsh, structure, nodes)
-        gmsh.model.remove()
-        gmsh.model.add("opentcad")
-        info = _write_elements(gmsh, structure, nodes, triangles, width, layers)
+        info = fill(gmsh)
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
         gmsh.option.setNumber("Mesh.ScalingFactor", 1.0 / UM_PER_CM)  # µm → cm
         gmsh.write(str(path))
     finally:
         gmsh.finalize()
     return info
+
+
+class _Elements:
+    """요소 묶음마다 discrete 엔티티 하나와 같은 이름의 물리 그룹을 만든다. 요소 번호는 1부터 이어진다."""
+
+    def __init__(self, gmsh) -> None:
+        self.gmsh = gmsh
+        self.next_tag = 1
+
+    def add(self, dim: int, element_type: int, name: str, elements) -> int:
+        """요소(노드 번호, 1부터)를 넣고 그 요소가 쓰는 노드 수를 돌려준다."""
+        model = self.gmsh.model
+        entity = model.addDiscreteEntity(dim)
+        flat = np.asarray(elements, dtype=np.int64)
+        model.mesh.addElementsByType(entity, element_type, list(range(self.next_tag, self.next_tag + len(flat))), flat.ravel().tolist())
+        self.next_tag += len(flat)
+        group = model.addPhysicalGroup(dim, [entity])
+        model.setPhysicalName(dim, group, name)
+        return int(np.unique(flat).size)
+
+
+def _write_box(gmsh, structure: Structure, mesh: BoxMesh) -> MshInfo:
+    """상자 모드: box_mesh의 노드(번호 + 1)·영역 사면체·전극 면·계면 면을 discrete 엔티티로 넣는다(식 (4))."""
+    gmsh.model.add("opentcad")
+    coords = mesh.coords * UM_PER_CM
+    holder = gmsh.model.addDiscreteEntity(0)
+    gmsh.model.mesh.addNodes(0, holder, list(range(1, len(coords) + 1)), coords.ravel().tolist())
+    elements = _Elements(gmsh)
+    index = {r.name: k for k, r in enumerate(structure.regions)}
+    region_nodes = {}
+    for k, region in enumerate(structure.regions):
+        region_nodes[region.name] = elements.add(3, _TETRAHEDRON, region.name, mesh.tets[k] + 1)
+    contact_nodes = {}
+    for contact in structure.contacts:
+        region = index[contact_region(structure, contact)]
+        triangles = np.concatenate([mesh.contact(rect, region)[0] for _, _, rect in contact_faces(contact)])
+        contact_nodes[contact.name] = elements.add(2, _TRIANGLE, contact.name, triangles + 1)
+    for name, semiconductor, insulator in interfaces(structure):
+        elements.add(2, _TRIANGLE, name, mesh.interface(index[semiconductor], index[insulator])[0] + 1)
+    return MshInfo(
+        n_nodes=len(coords),
+        region_nodes=region_nodes,
+        contact_nodes=contact_nodes,
+        n_elements=sum(len(t) for t in mesh.tets.values()),
+    )
 
 
 def _cross_section(gmsh, structure: Structure, nodes: dict[str, np.ndarray]) -> dict[str, list[tuple[IJ, IJ, IJ]]]:
@@ -175,17 +264,7 @@ def _write_elements(gmsh, structure, nodes, triangles, width, layers) -> MshInfo
     gmsh.model.mesh.addNodes(0, holder, list(range(1, len(keys) + 1)), coords.tolist())
 
     top = 3 if three_d else 2
-    next_tag = 1
-
-    def add(dim: int, element_type: int, name: str, elements: list[tuple[int, ...]]) -> int:
-        nonlocal next_tag
-        entity = gmsh.model.addDiscreteEntity(dim)
-        flat = np.asarray(elements, dtype=np.int64)
-        gmsh.model.mesh.addElementsByType(entity, element_type, list(range(next_tag, next_tag + len(flat))), flat.ravel().tolist())
-        next_tag += len(flat)
-        group = gmsh.model.addPhysicalGroup(dim, [entity])
-        gmsh.model.setPhysicalName(dim, group, name)
-        return len({int(v) for v in flat.ravel()})
+    add = _Elements(gmsh).add
 
     region_nodes: dict[str, int] = {}
     n_elements = 0
