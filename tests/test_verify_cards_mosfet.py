@@ -603,3 +603,36 @@ def test_s3_5_zero_reference_value_is_a_failed_card_not_zero_division(tmp_path, 
     assert card.passed is False and card.value is None
     assert key in card.details["reason"] and "0" in card.details["reason"]
     write_verify(path, run_cards(path))
+
+
+# 3D 상자 구조(device.geometry "box", 계획 m6-nano 할 일 8) -----------------------------------------------
+
+
+def test_box_device_breaks_only_p6_without_brews(tmp_path, stage3_smoke_run, smoke, monkeypatch):
+    """상자 소자: premises는 P6 하나, P1…P5(Brews L_min)는 계산하지 않는다. S3-1·2·6·7은 P6으로, S3-5는 --mesh-check
+    없음으로 해당 없음이고 S3-3은 같은 L·W에서 그대로 판정한다(I_min = 1e-10/L × W)."""
+    path = _copy(stage3_smoke_run, tmp_path / "run")
+    write_extraction(path)
+
+    def box(meta):
+        meta["device"].update(x_j=None, geometry="box", center=[0.0, 0.0, 0.0])
+
+    _edit_run_json(path, box)
+
+    def no_brews(run):
+        raise AssertionError("상자 소자에서 brews_l_min을 불렀다")
+
+    monkeypatch.setattr(cards_mosfet, "brews_l_min", no_brews)
+    held = premises(load_run(path), {})
+    assert list(held) == [cards_mosfet.BOX_PREMISE] and held[cards_mosfet.BOX_PREMISE]
+    cards = _by_id(run_cards_mosfet(path))
+    assert [c for c in cards] == IDS
+    for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):
+        assert cards[card_id].passed is None and f"{cards_mosfet.BOX_PREMISE}: " in cards[card_id].details["reason"], card_id
+    assert cards["S3-5"].passed is None and "--mesh-check" in cards["S3-5"].details["reason"]
+    device = load_run(path).device
+    assert cards["S3-3"].details["i_min"] == pytest.approx(cards_mosfet.I_MIN_COEFF / device["L"] * device["W"], rel=1e-12)
+    assert (cards["S3-3"].passed, cards["S3-3"].value) == (smoke["cards"]["S3-3"].passed, smoke["cards"]["S3-3"].value)
+    assert cards["S3-4"].passed == smoke["cards"]["S3-4"].passed
+    doc = json.loads(write_verify(path, list(cards.values())).read_text(encoding="utf-8"))
+    assert doc["diagnostics"]["premises"] == held

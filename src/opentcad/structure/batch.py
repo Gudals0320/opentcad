@@ -34,6 +34,8 @@ from opentcad.structure.validate import (
 BATCH_VERSION = 1
 # 배치 출력 폴더의 파일 이름(E-7). 자식 폴더 이름(레이블)이 이것이거나 `.error.txt`로 끝나면 부딪친다.
 _RESERVED_LABELS = frozenset({"input.yaml", "batch.json", "batch-extract.json", "verify.json", "report.html"})
+# 3D 상자 구조(``Structure.box3d``)는 2D 단면이 없어 폭 비교(width_compare)와 L 스윕(모델 비교 L 조건)에 쓰지 않는다.
+BOX_REJECT = "3D 상자 구조는 폭 비교·L 스윕에 쓰지 않는다"
 
 
 @dataclass(frozen=True)
@@ -245,6 +247,8 @@ def _diode_conditions(structure: Structure, entry: CompareEntry) -> str | None:
 
 def _mosfet_conditions(structure: Structure, entry: CompareEntry) -> str | None:
     model, invariant = entry.model, entry.invariant
+    if structure.box3d:
+        return BOX_REJECT
     length = 2 if model == _DG else 0.5
     if structure.dimension != 2 or not isclose(mosfet_geometry(structure).L, length * 1e-4, rel_tol=LENGTH_REL_TOL):
         return f"MOSFET 채널 길이 L = {length:g} µm가 필요하다"
@@ -400,6 +404,9 @@ def _width_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[t
         if unknown:
             continue
         three, two = children[entry.three_d], children[entry.two_d]
+        if three.box3d or two.box3d:
+            issues.append(Issue(loc, BOX_REJECT))
+            continue
         shape_ok = True
         if three.dimension != 3:
             issues.append(Issue(loc, "3d 자식은 dimension 3이어야 한다"))

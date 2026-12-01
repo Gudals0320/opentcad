@@ -75,12 +75,16 @@ def _section(run: Run, axis: int, target: float) -> Section:
 
 
 def z_section(run: Run) -> Section:
-    """z = W/2에 가장 가까운 노드 층의 x–y 단면."""
+    """z = W/2(3D 상자 모드는 run.json device.center의 z)에 가장 가까운 노드 층의 x–y 단면."""
+    if "center" in run.device:
+        return _section(run, 2, run.device["center"][2])
     return _section(run, 2, 0.5 * run.device["W"])
 
 
 def cross_section(run: Run) -> Section:
-    """게이트 산화막 x 구간 가운데에 가장 가까운 x 층의 y–z 단면(채널을 가로지른다)."""
+    """게이트 산화막 x 구간 가운데(3D 상자 모드는 device.center의 x)에 가장 가까운 x 층의 y–z 단면(채널을 가로지른다)."""
+    if "center" in run.device:
+        return _section(run, 0, run.device["center"][0])
     x = run.mesh.regions[run.device["gate_region"]].coords[:, 0]
     return _section(run, 0, 0.5 * (float(x.min()) + float(x.max())))
 
@@ -321,7 +325,11 @@ def _map(data: MosfetFigureData, fields: Fields | None, *, quantity: str, log: b
             mappable = ax.tripcolor(tri, color, shading="gouraud", norm=norm, cmap=CMAP, rasterized=True)
         x = np.concatenate([r.coords[:, across] for r, _ in parts]) * UM_PER_CM
         ax.set_xlim(float(x.min()), float(x.max()))
-        ax.set_ylim(2.0 * device["x_j"] * UM_PER_CM, -device["t_ox"] * UM_PER_CM)  # y는 아래로 증가
+        if device["x_j"] is None:  # 3D 상자 모드: 접합 깊이가 없어 그린 영역의 y 범위
+            y = np.concatenate([r.coords[:, 1] for r, _ in parts]) * UM_PER_CM
+            ax.set_ylim(float(y.max()), float(y.min()))
+        else:
+            ax.set_ylim(2.0 * device["x_j"] * UM_PER_CM, -device["t_ox"] * UM_PER_CM)  # y는 아래로 증가
         ax.set_xlabel(f"${_AXIS_NAMES[across]}$ ($\\mu$m)")
         ax.set_ylabel("$y$ ($\\mu$m)")
         ax.set_title(title)

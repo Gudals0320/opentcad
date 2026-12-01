@@ -160,6 +160,18 @@ DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
 길이 cm, `C_ox` F/cm^2, 농도 cm^-3이다. `W`는 3D가 구조 파일의 z 폭(`z.width`), 1D·2D가 1.0 cm이다. `L`은 source 쪽 n+ 상자 끝과 drain 쪽 n+ 상자 시작 사이의 거리,
 `t_ox`는 gate 전극이 놓인 절연체 영역의 y 폭, `C_ox` = ε_ox/`t_ox`다. `Run.device`는 값이 없으면 `{"kind": "diode"}`를 준다.
 
+3D 상자 모드(구조 파일 `boxes`·`faces`, `kind`는 그대로 `"mosfet"`)는 키가 같고 뜻이 아래와 같으며, 두 키
+`geometry: "box"`와 `center`를 더한다(상자 모드에서만 있다. 늘이기 3D·1D·2D run.json에는 없다).
+- `L`: source·drain 면(x에 수직)에 닿고 면과 넓이로 겹치는 donor 상자 사이의 x 간격.
+- `t_ox`: gate 면에서 법선 방향으로 Si 상자의 마주 보는 면까지의 거리(모든 gate 면에서 같다).
+- `W`: W_eff = gate 면마다 면의 가로 구간(x도 법선도 아닌 축)과 Si 상자 그 축 구간의 겹침 길이 합(GAA 2(T + W),
+  FinFET T + 2H). 단자 전류(A)와 S3-3 I_min = 1e-10/L × W가 이 값을 쓴다.
+- `roles.body`·`x_j`: null(body 전극과 평면 접합 깊이가 없다. 키는 있다).
+- `n_a`: 채널 가운데 점의 acceptor 농도 합.
+- `geometry`: `"box"`. verify의 MOSFET 카드는 이 값이면 전제 P6(평면 벌크 소자) 위반으로 S3-1·2·6·7을 해당 없음으로 둔다.
+- `center`: 채널 가운데 점 `[x, y, z]`(cm). x는 두 n+ 상자 사이 가운데, y·z는 그 x의 Si 상자 가운데다. 리포트의 x–y
+  단면은 이 z, 채널 가로(y–z) 단면은 이 x에 가장 가까운 노드 층에서 자른다.
+
 ## mesh-half 하위 실행
 
 `--mesh-check`가 만드는 하위 실행이다. `<출력>/<name>/mesh-half/`에 같은 형식으로 쓰고 `role`은 `"mesh-half"`이다. 부모 `children`에

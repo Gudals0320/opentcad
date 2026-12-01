@@ -198,13 +198,17 @@ class _Run:
             raise
 
     def _device_meta(self) -> dict:
-        """run.json ``device``(D-13). 1D는 다이오드, MOSFET은 역할·기하·C_ox."""
+        """run.json ``device``(D-13). 1D는 다이오드, MOSFET은 역할·기하·C_ox.
+
+        3D 상자 모드는 ``W``가 W_eff, ``roles.body``·``x_j``가 null이고 ``geometry: "box"``와 채널 가운데 ``center``(cm)를 더한다.
+        새 두 키는 상자 모드에서만 쓴다(늘이기·1D·2D run.json은 바이트 그대로).
+        """
         if self.geometry is None:
             return {"kind": "diode"}
         device, g = self.structure.device, self.geometry
         gate_material = next(r.material for r in self.structure.regions if r.name == g.gate_region)
         eps_ox = self.resolved[gate_material]["eps_r"].value * CONSTANTS["eps_0"].value
-        return {
+        meta = {
             "kind": "mosfet",
             "channel": device.channel,
             "roles": {role: getattr(device, role) for role in ("gate", "source", "drain", "body")},
@@ -218,6 +222,10 @@ class _Run:
             "gate_region": g.gate_region,
             "semiconductor_region": g.semiconductor_region,
         }
+        if self.structure.box3d:
+            meta["geometry"] = "box"
+            meta["center"] = list(g.center)
+        return meta
 
     def _meta(self) -> dict:
         s = self.solver

@@ -243,25 +243,120 @@ def contact_region(structure: Structure, contact: Contact) -> str:
 
 @dataclass(frozen=True)
 class MosfetGeometry:
-    """D-13 정의의 MOSFET 기하(cm, cm^-3). ``source_box``·``drain_box``는 n+ donor 상자 (x 구간, y 구간)다."""
+    """D-13 정의의 MOSFET 기하(cm, cm^-3). ``source_box``·``drain_box``는 n+ donor 상자 (x 구간, y 구간)다.
+
+    3D 상자 모드(``_mosfet_geometry_box``)는 ``W``가 W_eff, ``x_j``가 None이고 ``center``가 채널 가운데 점 (x, y, z)다.
+    """
 
     L: float
     t_ox: float
     W: float
-    x_j: float
+    x_j: float | None
     n_a: float
     n_d: float
     gate_region: str
     semiconductor_region: str
     source_box: Box
     drain_box: Box
+    center: tuple[float, float, float] | None = None
+
+
+def _mosfet_geometry_box(structure: Structure) -> MosfetGeometry:
+    """3D 상자 모드 MOSFET 기하(docs/research/testing-basis.md "6b 기준 소자 표"의 W_eff 정의).
+
+    - L: source·drain 면(x에 수직)에 닿고 면과 넓이로 겹치는 donor 상자 사이의 x 간격.
+    - t_ox: gate 면마다 법선 방향으로 Si 상자의 마주 보는 면까지의 거리(모든 면에서 같아야 한다, 검증 V4).
+    - W_eff: gate 면마다 "면의 가로 구간(x도 법선도 아닌 축)과 Si 상자의 그 축 구간의 겹침" 길이의 합
+      (GAA 2(T + W), FinFET T + 2H).
+    - n_a: 채널 가운데 점의 acceptor 합, x_j: None(평면 접합 깊이가 없다), center: 채널 가운데 점(cm).
+    """
+    device = structure.device
+    owned = region_boxes(structure)
+    eps = _eps3([box for _, box in owned])
+    contacts = {c.name: c for c in structure.contacts}
+    semiconductors = [k for k in range(len(structure.regions)) if _class(structure, k) == "semiconductor"]
+    if device is None or device.kind != "mosfet" or len(semiconductors) != 1:
+        raise GeometryError("device", "mosfet 역할과 반도체 영역 하나가 필요하다")
+    semiconductor = structure.regions[semiconductors[0]]
+    silicon = [box for k, box in owned if k == semiconductors[0]]
+
+    def n_plus(role: str):
+        faces = contact_faces(contacts[getattr(device, role)])
+        if len(faces) != 1 or faces[0] is None or faces[0][0] != 0:
+            raise GeometryError(f"device.{role}", f"{role}은 x에 수직인 면 하나여야 한다")
+        _, x, rect = faces[0]
+        found = [
+            d
+            for d in structure.doping
+            if d.region == semiconductor.name
+            and d.species == "donor"
+            and any(abs(edge - x) <= eps for edge in d.x)
+            and all(overlap((d.x, d.y, d.z)[o], rect[o]) > eps for o in (1, 2))
+        ]
+        if len(found) != 1:
+            raise GeometryError(f"device.{role}", f"{role} 전극에 맞는 n+ 상자를 하나로 정할 수 없다(후보 {len(found)}개)")
+        return found[0], x
+
+    source, source_x = n_plus("source")
+    drain, drain_x = n_plus("drain")
+    channel = (source.x[1], drain.x[0]) if source_x < drain_x else (drain.x[1], source.x[0])
+    length = channel[1] - channel[0]
+    if length <= eps:
+        raise GeometryError("device", f"채널 길이 L이 0 이하다: source n+ 상자와 drain n+ 상자 사이가 {length:.6g} cm")
+
+    gate = contacts[device.gate]
+    thicknesses, width = [], 0.0
+    for f, (axis, value, rect) in enumerate(contact_faces(gate)):
+        if axis == 0:
+            raise GeometryError("device.gate", f"gate 면 {f}은 y나 z에 수직이어야 한다")
+        lateral = 3 - axis  # x도 법선도 아닌 축(법선 y면 z, z면 y)
+        facing = [
+            (min(abs(box[axis][0] - value), abs(value - box[axis][1])), overlap(rect[lateral], box[lateral]))
+            for box in silicon
+            if overlap(rect[0], box[0]) > eps and overlap(rect[lateral], box[lateral]) > eps
+        ]
+        if not facing:
+            raise GeometryError("device.gate", f"gate 면 {f}이 마주 보는 Si 상자가 없다")
+        distance, covered = min(facing)
+        thicknesses.append(distance)
+        width += covered
+    t_ox = thicknesses[0]
+    if t_ox <= eps or any(abs(t - t_ox) > eps for t in thicknesses):
+        raise GeometryError("device.gate", f"gate 면의 산화막 두께가 양수로 모두 같아야 한다: {[f'{t:.6g}' for t in thicknesses]} cm")
+
+    middle = 0.5 * (channel[0] + channel[1])
+    host = next((box for box in silicon if box[0][0] - eps <= middle <= box[0][1] + eps), silicon[0])
+    center = (middle, 0.5 * (host[1][0] + host[1][1]), 0.5 * (host[2][0] + host[2][1]))
+    n_a = sum(
+        d.conc
+        for d in structure.doping
+        if d.region == semiconductor.name
+        and d.species == "acceptor"
+        and all(span[0] <= c < span[1] for span, c in zip((d.x, d.y, d.z), center, strict=True))
+    )
+    return MosfetGeometry(
+        L=length,
+        t_ox=t_ox,
+        W=width,
+        x_j=None,
+        n_a=n_a,
+        n_d=source.conc,
+        gate_region=contact_region(structure, gate),
+        semiconductor_region=semiconductor.name,
+        source_box=(source.x, source.y),
+        drain_box=(drain.x, drain.y),
+        center=center,
+    )
 
 
 def mosfet_geometry(structure: Structure) -> MosfetGeometry:
     """채널 길이 L, 산화막 두께 t_ox, 접합 깊이 x_j, 도핑 n_a·n_d를 구조에서 정한다(D-13).
 
     정할 수 없으면(모호하거나 L ≤ 0이거나 t_ox ≤ 0이거나 gate가 채널을 덮지 않으면) ``GeometryError``다.
+    3D 상자 모드는 ``_mosfet_geometry_box``다.
     """
+    if structure.box3d:
+        return _mosfet_geometry_box(structure)
     device = structure.device
     boxes = _boxes(structure)
     eps = _eps(boxes)

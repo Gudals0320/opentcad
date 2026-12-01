@@ -58,6 +58,7 @@ from opentcad.results.batch import LENGTH_RTOL, load_batch_meta, write_width_ext
 from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
 from opentcad.structure.batch import _RESERVED_LABELS, WidthEntry
+from opentcad.structure.geometry import region_node_counts
 from opentcad.structure.mesh import TOLERANCE
 from opentcad.structure.schema import MeshLine, RunName
 from opentcad.verify import (
@@ -188,7 +189,13 @@ def _axis_region_nodes(lines: Sequence[MeshLine], span: tuple[float, float], mes
 
 
 def _semiconductor_nodes(structure: Structure, mesh: str) -> int:
-    """1D·2D·3D 실행의 반도체 영역 노드 수를 축별로 센다. 3D는 x–y 단면 노드 × z 노드 층(``n_layers`` + 1)이다."""
+    """1D·2D·3D 실행의 반도체 영역 노드 수를 축별로 센다. 3D는 x–y 단면 노드 × z 노드 층(``n_layers`` + 1)이다.
+
+    3D 상자 모드는 box_mesh 영역 노드 수의 합(반도체 + 절연체, 계면 노드는 영역마다 센다)이다. 상자 구조는
+    산화막이 채널을 두르고 절연체 노드가 적지 않아 반도체만 세면 모자라므로, 메모리 어림(``task_memory_gib``)은 전체 노드로 잰다.
+    """
+    if structure.box3d:
+        return sum(region_node_counts(structure)[0].values())
     if structure.dimension == 1:
         # 1D 조립은 첫째·마지막 메쉬 선을 영역의 양 끝으로 쓴다.
         return sum(1 for _ in _axis_positions(structure.mesh.x))

@@ -2,8 +2,11 @@
 
 DEVSIM 3D는 MKL CBWR을 MKL 계산 전에 켜야 해서 사례마다 새 하위 프로세스(``python -c _DRIVER``)에서 소자를 만들고 푼다
 (tests/test_run_3d.py와 같은 이유). 드라이버는 runner와 같은 순서(``build_device`` → 전위만 → 드리프트-확산 → 바이어스)로
-풀고 결과를 JSON으로 돌려준다. ``sim run`` 전체 경로(run.json·카드)는 상자 모드 소자 기하(할 일 8)가 있어야 해서 여기서
-다루지 않는다.
+풀고 결과를 JSON으로 돌려준다.
+
+- sim run tiny-box-gaa(하위 프로세스 ``python -m opentcad.cli run``): run.json device(W = W_eff를 식 2(T + W)에서 다시 계산,
+  geometry "box", center, body·x_j null), 카드(S3-1·2·6·7 P6 해당 없음, S3-5 해당 없음, S3-3 I_min = 1e-10/L × W_eff),
+  report.html의 y–z 단면 맵. 상자 모드 기하(W_eff FinFET T + 2H)와 sim check 요약 줄은 DEVSIM 없이 본다.
 
 - tiny-box-gaa: 열평형 전류 사실상 0, 짧은 스윕(구조 파일 solve 그대로) 수렴·키르히호프, Si 표면 노드 도핑(닫힌 끝 = 영역 상자 끝).
 - tiny-box-fin: source 면과 Si/BOX 계면이 노드를 공유해도 열평형 전류 사실상 0·키르히호프, 볼록하지 않은 ox 영역의 노드별
@@ -14,8 +17,10 @@ DEVSIM 3D는 MKL CBWR을 MKL 계산 전에 켜야 해서 사례마다 새 하위
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +29,9 @@ import numpy as np
 import pytest
 import yaml
 
-from opentcad.structure import axis_nodes, load_structure
+from opentcad import cli
+from opentcad.report.figures_mosfet import MOSFET_FIGURES, mosfet_figures
+from opentcad.structure import axis_nodes, load_structure, mosfet_geometry
 from opentcad.structure.geometry import region_boxes
 from opentcad.structure.gmsh_mesh import box_mesh_of
 from opentcad.units import parse_quantity
@@ -283,6 +290,105 @@ def test_check_box_rejects_volume_and_flipped_faces(runs):
     assert errors["volume"] is not None and "영역 'si'의 box 부피 합" in errors["volume"]
     assert errors["contact"] is not None and "전극 'source'의 ContactSurfaceArea 합" in errors["contact"]
     assert errors["interface"] is not None and "계면 'si_ox'" in errors["interface"]
+
+
+# ---- sim run: run.json device·카드·리포트(할 일 8) ----
+
+BOX_OK = STAGE6 / "box-gaa-ok.yaml"
+BOX_FIN_OK = STAGE6 / "box-fin-ok.yaml"
+I_MIN_COEFF = 1e-10  # S3-3 I_min = 1e-10/L × W(docs/testing.md 3단계 표), 허용치 = 1e-3 × I_min
+I_MIN_FRACTION = 1e-3
+P6_CARDS = ("S3-1", "S3-2", "S3-6", "S3-7")
+CROSS_MAPS = ("map_potential_cross_kstar", "map_electrons_cross_kstar")
+
+
+def _box_by_name(structure, name: str):
+    return [box for k, box in region_boxes(structure) if structure.regions[k].name == name]
+
+
+def _expected_device(structure) -> dict:
+    """구조 파일에서 L·t_ox·W_eff를 다시 구한다: GAA는 Si 상자(T × W)를 산화막이 네 면에서 두르므로 W_eff = 2(T + W)."""
+    (si,) = _box_by_name(structure, "si")
+    donors = sorted((d for d in structure.doping if d.species == "donor"), key=lambda d: d.x[0])
+    thickness, width = si[1][1] - si[1][0], si[2][1] - si[2][0]
+    ox_below = next(box for box in _box_by_name(structure, "ox") if box[1][1] == si[1][0])
+    return {"L": donors[1].x[0] - donors[0].x[1], "t_ox": ox_below[1][1] - ox_below[1][0], "W": 2 * (thickness + width),
+            "center": [0.5 * (donors[0].x[1] + donors[1].x[0]), 0.5 * (si[1][0] + si[1][1]), 0.5 * (si[2][0] + si[2][1])]}
+
+
+# tiny-box-gaa의 gate 스윕(0 → 0.4 V)은 I_crit = 1e-7 W/L에 닿지 않아 k*가 없고 k* 단면 맵(y–z 포함)이 비므로,
+# sim run 시험은 gate 스윕만 KSTAR_SWEEP로 늘인 사본을 푼다(구조·기하는 그대로).
+KSTAR_SWEEP = {"contact": "gate", "from": "0 V", "to": "0.6 V", "step": "0.1 V"}
+
+
+@pytest.fixture(scope="module")
+def box_run(tmp_path_factory) -> Path:
+    out = tmp_path_factory.mktemp("box-run")
+    data = yaml.safe_load(GAA.read_text(encoding="utf-8"))
+    data["solve"][0]["sweep"] = KSTAR_SWEEP
+    source = out / GAA.name
+    source.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    env = {**os.environ, "MKL_NUM_THREADS": "1", "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(
+        [sys.executable, "-m", "opentcad.cli", "run", str(source), "--out", str(out / "runs")],
+        cwd=ROOT, env=env, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return out / "runs" / data["name"]
+
+
+def test_box_run_json_device_uses_w_eff(box_run):
+    structure = load_structure(GAA)
+    meta = json.loads((box_run / "run.json").read_text(encoding="utf-8"))
+    device, expected = meta["device"], _expected_device(structure)
+    assert meta["dimension"] == 3 and meta["parallel"]["mkl_cbwr"] == "AUTO,STRICT" and (box_run / "mesh.msh").is_file()
+    assert device["kind"] == "mosfet" and device["geometry"] == "box" and device["x_j"] is None
+    assert device["roles"] == {"gate": "gate", "source": "source", "drain": "drain", "body": None}
+    for key in ("L", "t_ox", "W"):
+        assert device[key] == pytest.approx(expected[key], rel=GEOMETRY_REL), key
+    assert device["center"] == pytest.approx(expected["center"], rel=GEOMETRY_REL)
+    assert meta["units"]["terminal_current"] == "A"
+
+
+def test_box_run_cards_p6_and_s3_3_with_w_eff(box_run):
+    meta = json.loads((box_run / "run.json").read_text(encoding="utf-8"))
+    verify = json.loads((box_run / "verify.json").read_text(encoding="utf-8"))
+    cards = {c["id"]: c for c in verify["cards"]}
+    assert set(verify["diagnostics"]["premises"]) == {"P6"}
+    for card_id in P6_CARDS:
+        assert cards[card_id]["passed"] is None and "P6" in cards[card_id]["details"]["reason"], card_id
+    assert cards["S3-5"]["passed"] is None and "--mesh-check" in cards["S3-5"]["details"]["reason"]
+    i_min = I_MIN_COEFF / meta["device"]["L"] * meta["device"]["W"]
+    s3_3 = cards["S3-3"]
+    assert s3_3["details"]["i_min"] == pytest.approx(i_min, rel=1e-12)
+    assert s3_3["limit"] == pytest.approx(I_MIN_FRACTION * i_min, rel=1e-12) and s3_3["unit"] == "A"
+    assert s3_3["passed"] is (s3_3["value"] <= s3_3["limit"]) and s3_3["passed"] is True
+    assert cards["S3-4"]["passed"] is not False
+
+
+def test_box_run_report_has_cross_section_maps(box_run):
+    html = (box_run / "report.html").read_text(encoding="utf-8")
+    figures, _ = mosfet_figures(3)
+    svgs = [base64.b64decode(p).decode("utf-8") for p in re.findall(r'src="data:image/svg\+xml;base64,([^"]+)"', html)]
+    assert len(svgs) == len(figures) == len(MOSFET_FIGURES) + 2 and "그림 없음:" not in html
+    for name in CROSS_MAPS:
+        k = [f.__name__ for f in figures].index(name)
+        assert "<image" in svgs[k], name  # y–z 단면 맵은 래스터 그림이 있다(no data가 아니다)
+
+
+def test_box_geometry_fin_w_eff_and_check_summary(capsys):
+    """FinFET W_eff = T + 2H(윗면 + 옆면 둘), GAA 2(T + W). sim check 요약에 L·t_ox·W_eff 줄."""
+    fin = load_structure(BOX_FIN_OK)
+    (si,) = _box_by_name(fin, "si")
+    g = mosfet_geometry(fin)
+    assert g.W == pytest.approx((si[2][1] - si[2][0]) + 2 * (si[1][1] - si[1][0]), rel=GEOMETRY_REL)
+    assert g.x_j is None and g.center == pytest.approx([0.5 * (a + b) for a, b in ((20e-7, 40e-7), si[1], si[2])])
+    gaa = load_structure(BOX_OK)
+    expected = _expected_device(gaa)
+    assert cli.main(["check", str(BOX_OK)]) == 0
+    line = next(row for row in capsys.readouterr().out.splitlines() if "W_eff" in row)
+    assert line == (f"  L = {expected['L'] * 1e4:.6g} um, t_ox = {expected['t_ox'] * 1e7:.6g} nm, "
+                    f"W_eff = {expected['W'] * 1e4:.6g} um")
 
 
 # ---- slow: 늘이기 대 상자 쌍둥이 ----

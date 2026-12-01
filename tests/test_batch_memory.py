@@ -77,3 +77,25 @@ def test_element_current_raises_only_two_dimensional_slope():
     gain = batch.task_memory_gib(10_000, 2, vs) - batch.task_memory_gib(10_000, 2, off)
     assert gain == pytest.approx(batch.MEMORY_ELEMENT_PER_KNODE_GIB * 10)
     assert batch.task_memory_gib(10_000, 3, vs) == batch.task_memory_gib(10_000, 3, off)
+
+
+def test_box_mode_nodes_are_region_node_sum():
+    """3D 상자 모드: 배치가 세는 노드 = 영역 노드 합(반도체 + 절연체, 계면 노드는 영역마다).
+
+    tiny-box-gaa에서 따로 센다: Si는 Si 상자 안 격자점(축별 곱), 산화막은 게이트 x 구간 × (산화막 바깥 y–z 사각형 안 격자점
+    − Si y–z 사각형의 열린 안쪽 격자점)(산화막 상자 넷이 Si를 두른 고리라 고리 칸의 꼭짓점이 이 점들이다).
+    """
+    structure = load_structure(ROOT / "tests" / "data" / "stage6" / "tiny-box-gaa.yaml")
+    nodes = {axis: axis_nodes([(line.at, line.spacing) for line in getattr(structure.mesh, axis)]) for axis in "xyz"}
+    si = next(r for r in structure.regions if r.name == "si")
+    ox = next(r for r in structure.regions if r.name == "ox")
+    tol = 1e-12
+
+    def within(axis, span, *, open_=False):
+        return [n for n in nodes[axis] if (span[0] + tol < n < span[1] - tol if open_ else span[0] - tol <= n <= span[1] + tol)]
+
+    si_nodes = len(within("x", si.x)) * len(within("y", si.y)) * len(within("z", si.z))
+    gate_x = (min(b.x[0] for b in ox.boxes), max(b.x[1] for b in ox.boxes))
+    outer = [(min(b.y[0] for b in ox.boxes), max(b.y[1] for b in ox.boxes)), (min(b.z[0] for b in ox.boxes), max(b.z[1] for b in ox.boxes))]
+    ring = len(within("y", outer[0])) * len(within("z", outer[1])) - len(within("y", si.y, open_=True)) * len(within("z", si.z, open_=True))
+    assert batch._semiconductor_nodes(structure, "base") == si_nodes + len(within("x", gate_x)) * ring

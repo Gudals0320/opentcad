@@ -102,9 +102,10 @@ def _semiconductor_stats(structure: Structure) -> dict[str, AxisStats]:
 def _summary_box(structure: Structure) -> list[str]:
     """3D 상자 모드 요약: 영역 상자·도핑·전극 면, 축별 노드·최소 간격, 영역별 노드 수(box_mesh 칸 분류), 총 3D 노드.
 
-    L·t_ox·W_eff 줄은 할 일 8(상자 모드 소자 기하)이 더한다.
+    소자 줄 아래에 상자 모드 소자 기하(``mosfet_geometry``)의 L·t_ox·W_eff를 쓴다.
     """
     device = structure.device
+    geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)
     counts, total = region_node_counts(structure)
     owned = region_boxes(structure)
@@ -135,6 +136,7 @@ def _summary_box(structure: Structure) -> list[str]:
         *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, {box_text((d.x, d.y, d.z))}" for d in structure.doping),
         f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, "
         f"body {device.body or '없음'}",
+        f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, W_eff = {format_length(geometry.W)}",
         *mesh,
         "메셔: gmsh",
         "영역 노드: " + ", ".join(f"{name} {n}개" for name, n in counts.items()),

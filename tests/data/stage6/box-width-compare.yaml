@@ -1,0 +1,9 @@
+# 6단계 할 일 8: 3D 상자 구조 자식을 width_compare에 넣은 목록(거부 예). sim batch가 종료 1(EXIT_INPUT)과
+# "3D 상자 구조는 폭 비교·L 스윕에 쓰지 않는다"로 거부한다(tests/test_batch_width.py).
+batch_version: 1
+name: box-width
+children:
+  - tiny-box-gaa.yaml
+  - ../stage5/tiny2d-gmsh.yaml
+width_compare:
+  - {3d: tiny-box-gaa.idvg, 2d: mosfet-2d-gmsh-tiny.lin}

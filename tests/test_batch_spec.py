@@ -682,3 +682,26 @@ def test_width_compare_rejected_by_sim_batch(tmp_path, capsys):
     assert cli.main(["batch", str(path), "--out", str(tmp_path / "out")]) == 1
     assert "mesh.mesher가 gmsh여야 한다" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+# 3D 상자 구조 자식 거부(계획 m6-nano 할 일 8) ------------------------------------------------
+
+STAGE6 = ROOT / "tests" / "data" / "stage6"
+BOX_REJECT = "3D 상자 구조는 폭 비교·L 스윕에 쓰지 않는다"
+
+
+def test_width_compare_rejects_box_child_in_sim_batch(tmp_path, capsys):
+    path = STAGE6 / "box-width-compare.yaml"
+    assert _reject(path) == [("width_compare.0", BOX_REJECT)]
+    assert cli.main(["batch", str(path), "--out", str(tmp_path / "out")]) == 1
+    assert BOX_REJECT in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("model", [models.DENSITY_GRADIENT, "impact_ionization.vanoverstraeten"])
+def test_compare_mosfet_conditions_reject_box_child(model):
+    from opentcad.structure.batch import CompareEntry, _mosfet_conditions
+
+    box = load_structure(STAGE6 / "tiny-box-gaa.yaml")
+    assert box.box3d
+    assert _mosfet_conditions(box, CompareEntry(model, "off", "on")) == BOX_REJECT
