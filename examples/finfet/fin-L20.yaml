@@ -13,7 +13,8 @@
 #   x 선은 gaa-L20과 같다. 원안 (0, 2), (20, 0.5), (30, 2), (40, 0.5), (60, 2) nm는 조각 간격 규칙(M5)에 걸려(39.9692 nm에
 #   0.0308 nm 조각) (25, 1)·(35, 1) 두 선을 더했다(head 결정 H-3, x 노드 61).
 # 물리: poisson, continuity, srh, mobility.constant.
-# solve(D-9, §0.8 ΔV_g ≤ 10 mV): lin은 V_d 0.05 V, sat는 V_d 0.7 V, 둘 다 V_g 0 → 0.7 V 10 mV이고 V_th·SS 추출을 켠다.
+# solve(D-9, §0.8 ΔV_g ≤ 10 mV): lin은 V_d 0.05 V, sat는 V_d 0.7 V, 둘 다 V_g −0.2 → 0.7 V 10 mV이고 V_th·SS 추출을 켠다.
+#   시작을 −0.2 V로 내린 것은 D-9 대안(SS 창이 0 V 시작에서 모자라면 −0.2 → 0 V를 10 mV로 앞에 붙인다)을 head 결정 H-10으로 쓴 것이다.
 
 name: fin-L20
 dimension: 3
@@ -79,9 +80,9 @@ physics:
 solve:
   - name: lin
     bias: {drain: 0.05 V}
-    sweep: {contact: gate, from: 0 V, to: 0.7 V, step: 10 mV}
+    sweep: {contact: gate, from: -0.2 V, to: 0.7 V, step: 10 mV}
     extract_vth_ss: true
   - name: sat
     bias: {drain: 0.7 V}
-    sweep: {contact: gate, from: 0 V, to: 0.7 V, step: 10 mV}
+    sweep: {contact: gate, from: -0.2 V, to: 0.7 V, step: 10 mV}
     extract_vth_ss: true
