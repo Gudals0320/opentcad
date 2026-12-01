@@ -1,5 +1,5 @@
 # 6단계 할 일 12: 나노 판정 배치 시운전(시험 아님, 값은 판정하지 않는다). 실행: uv run sim batch tests/data/stage6/nano-dry.yaml --out <폴더>
-# 자식 3개: nano-dry-gaa.lin·sat(단채널 쌍 겸 장채널 끔)과 nano-dry-gaa-dg.lin(켬). 모두 3D 노드 3,000개 이하.
+# 자식 4개: nano-dry-gaa.lin·sat(단채널 쌍 겸 장채널 끔)과 nano-dry-gaa-dg.lin·sat(켬). 모두 3D 노드 3,000개 이하.
 batch_version: 1
 name: nano-dry
 children:
