@@ -74,7 +74,12 @@ EdgeCouple은 0이다). 그러므로 edge가 두 끝 노드에 주는 몫은 차
 충돌 이온화와의 공존: 두 모델은 영역 파라미터 하나(`edge_node0·1_volume_model`)를 쓴다. 충돌 이온화의 생성항은
 등방 노드량이라 1/(2·dim)이 맞고(impact_ionization.md 식 4, 내장 `EdgeNodeVolume`과 같은 값), 1D는 둘 다 0.5라 같다.
 2D에서 둘을 함께 켜면 드리프트-확산 조립에서 나중에 부르는 충돌 이온화가 파라미터를 제 모델(0.25)로 돌려 이 항이
-절반이 된다(알려진 한계, 후속: 두 항을 따로 적분하기). 충돌 이온화는 3D에서 열리지 않는다.
+절반이 된다(할 일 19 실측: tests/data/stage6/dg-ii-2d.yaml에서 DG 조립 뒤 파라미터 `DG_EdgeNodeVolume`·계수 0.5, 충돌 이온화 조립 뒤
+`EdgeNodeVolume`·계수 0.25). DEVSIM 2.12.0에는 방정식별 edge 부피 모델을 고르는 길이 없다: `equation`의 인자는 적분할
+`edge_volume_model` 이름뿐이고 그 부피는 영역(또는 소자·전역) 파라미터 `edge_node0·1_volume_model` 하나가 정하며, `volume_node0·1_model`은
+`element_model`용이다. 그래서 2D 이상에서 두 모델을 함께 켜는 조합은 구조 검사가 거부한다(models.py 규칙 R11, 문구
+"density_gradient.electron과 impact_ionization.*은 함께 쓸 수 없다(edge 부피 모델 파라미터를 나눠 써 DG 항이 바뀐다)"). 1D 조합은
+두 계수가 같아 허용한다. 후속: 두 항을 따로 적분하기. 충돌 이온화는 3D에서 열리지 않는다.
 
 **식 3 (ln n 기울기의 두 꼴)** d_l_n은 (ln n@n1 − ln n@n0)·EdgeInverseLength이고, 단계마다 다른 변수로 쓴다.
 
@@ -202,7 +207,8 @@ SetUniversalParameters q와 같다)다.
   단면 2D × W와 점별 1e-6 안이고 Λ가 z로 균일함을 `tests/stage6/test_dg_3d.py`가 본다).
 - `continuity.electron_element`와 함께 쓸 수 없다(R8): 전자 전류는 edge 전류만 고친다.
 - `statistics.fermi_dirac`·`bandgap_narrowing.slotboom`과 함께 쓸 수 없다(R9): 식 1·6의 n = n_i exp((ψ − Λ)/V_t)가 Boltzmann·n_i 기준이다.
-- 충돌 이온화와는 함께 쓸 수 있다(생성항이 이 모델이 다시 정의한 `ElectronCurrent`를 이름으로 읽는다).
+- 충돌 이온화와는 1D에서만 함께 쓸 수 있다(생성항이 이 모델이 다시 정의한 `ElectronCurrent`를 이름으로 읽는다). 2D 이상은 거부한다(R11):
+  두 모델이 edge 부피 모델 파라미터를 나눠 써 식 2의 edge 부피 항이 바뀐다(식 2 뒤 "충돌 이온화와의 공존").
 - 정공 density gradient와 산화막 영역의 Λ 방정식은 없다(후속).
 
 ## 4. 원본 대비 고친 점

@@ -163,6 +163,13 @@ PARAMETER_OWNER: dict[str, str] = {VS_FULLJAC: VELOCITY_SATURATION}
 # 켜기 규칙의 이름 표. 각 모델 할 일이 제 이름을 더한다.
 EDGE_ONLY: frozenset[str] = frozenset({BANDGAP_NARROWING, FERMI_DIRAC, IMPACT_IONIZATION, DENSITY_GRADIENT})  # R8: 요소 전류 모델(ELEMENT_CURRENTS)과 함께 쓸 수 없는 모델(edge 전류만 고친다)
 BOLTZMANN_ONLY: frozenset[str] = frozenset({FERMI_DIRAC, BANDGAP_NARROWING})  # R9: density_gradient.electron과 함께 쓸 수 없는 모델
+# R11: 영역 파라미터 edge_node0·1_volume_model을 제 edge 부피 모델로 바꾸는 모델(impact_ionization.*). DEVSIM 2.12.0은 방정식별
+# edge 부피 모델을 받지 않아(equation의 인자는 edge_volume_model 적분 대상뿐) 나중에 조립한 모델이 DG edge 부피
+# (0.5·EdgeCouple·EdgeLength, density_gradient.md 식 2)를 1/(2·dim) 계수로 되돌린다. 1D는 두 계수가 0.5로 같아 2D 이상만 거부한다.
+EDGE_VOLUME_SHARED: frozenset[str] = frozenset({IMPACT_IONIZATION})
+DG_EDGE_VOLUME_REJECT = (
+    "density_gradient.electron과 impact_ionization.*은 함께 쓸 수 없다(edge 부피 모델 파라미터를 나눠 써 DG 항이 바뀐다)"
+)
 
 ELEMENT_CURRENT = "continuity.electron_element"
 HOLE_ELEMENT_CURRENT = "continuity.hole_element"
@@ -199,7 +206,7 @@ def entry(name: str) -> Callable | None:
 
 
 def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
-    """모델 조합을 규칙 R1–R9로 검사한다. 돌려주는 값: [(위치 접미사, 까닭)].
+    """모델 조합을 규칙 R1–R9·R11로 검사한다(R10은 구조 검사가 본다). 돌려주는 값: [(위치 접미사, 까닭)].
 
     접미사는 ``physics.models`` 뒤에 붙는 목록 번호이고, 목록 전체의 문제는 빈 문자열이다.
     같은 문제를 두 번 말하지 않는다: 모르는 이름과 중복은 다른 규칙에서 빼고, 이 차원에서 쓸 수 없는
@@ -258,6 +265,9 @@ def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
                     f"'{DENSITY_GRADIENT}'는 '{name}'과 함께 쓸 수 없다(Λ 식이 Boltzmann·n_i 기준이다)",
                 )
             )
+    if DENSITY_GRADIENT in usable and dimension >= 2:  # R11(2D 이상: DG 계수 0.5 ≠ 1/(2·dim))
+        for name in (n for n in MODELS if n in usable and n in EDGE_VOLUME_SHARED):  # 카탈로그 순서
+            issues.append((f"{max(position[name], position[DENSITY_GRADIENT])}", DG_EDGE_VOLUME_REJECT))
     if VELOCITY_SATURATION in usable and VS_FULLJAC in usable:  # 같은 모델의 두 Jacobian은 하나만 켠다
         issues.append(
             (
