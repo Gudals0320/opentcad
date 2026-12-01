@@ -35,7 +35,8 @@ _P = "opentcad.physics"
 MODELS: dict[str, ModelSpec] = {
     spec.name: spec
     for spec in (
-        # 3D는 기본 모델 넷(poisson·continuity·srh·mobility.constant)과 6a 물리(mobility.klaassen·요소 전자·정공 연속)만 연다.
+        # 3D는 기본 모델 넷(poisson·continuity·srh·mobility.constant), 6a 물리(mobility.klaassen·요소 전자·정공 연속)와
+        # density_gradient.electron(edge 부피 계수 모든 차원 0.5, density_gradient.md 식 2)만 연다.
         # 나머지는 3D에서 검증하지 않았다(current_direction은 2D 전용).
         ModelSpec(
             "poisson", "Poisson 방정식(전위)", "poisson.md", f"{_P}.poisson:create_dd_charge", dimensions=frozenset({1, 2, 3})
@@ -133,6 +134,7 @@ MODELS: dict[str, ModelSpec] = {
             "density_gradient.md",
             f"{_P}.density_gradient:create_density_gradient",
             requires=("continuity",),
+            dimensions=frozenset({1, 2, 3}),
         ),
         ModelSpec(
             "continuity.hole_element",

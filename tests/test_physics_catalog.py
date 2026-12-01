@@ -45,7 +45,7 @@ TABLE = [
     ("statistics.fermi_dirac", ("continuity",), None, {1, 2}, "fermi_dirac.md"),
     ("velocity_saturation.philips_fulljac", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
     ("impact_ionization.vanoverstraeten", ("continuity",), None, {1, 2}, "impact_ionization.md"),
-    ("density_gradient.electron", ("continuity",), None, {1, 2}, "density_gradient.md"),
+    ("density_gradient.electron", ("continuity",), None, {1, 2, 3}, "density_gradient.md"),
     ("continuity.hole_element", ("continuity.electron_element",), None, {2, 3}, "element_continuity.md"),
 ]
 

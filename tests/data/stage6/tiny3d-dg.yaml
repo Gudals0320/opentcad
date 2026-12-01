@@ -1,0 +1,56 @@
+# 6단계 할 일 9: density gradient 3D 확인용 작은 3D 소자(tests/stage6/test_dg_3d.py). tests/data/stage5/tiny3d.yaml의 상자·도핑·전극·
+# 메쉬 선·z 폭·층(늘이기 모드) 그대로에 density_gradient.electron을 켠다. solve는 고정 drain 0.05 V에서 gate 0 → 1.2 V 0.4 V 걸음 하나다.
+# 같은 단면 2D는 tiny2d-dg.yaml이다(edge 부피 계수는 두 쪽 모두 0.5, density_gradient.md 식 2).
+
+name: mosfet-3d-tiny-dg
+dimension: 3
+temperature: 300 K
+
+z: {width: 0.2 um, layers: 2}
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 100 nm}
+    - {at: 0.4 um, spacing: 50 nm}
+    - {at: 0.5 um, spacing: 50 nm}
+    - {at: 1.5 um, spacing: 250 nm}
+    - {at: 2.5 um, spacing: 50 nm}
+    - {at: 2.6 um, spacing: 50 nm}
+    - {at: 3 um,   spacing: 100 nm}
+  y:
+    - {at: -10 nm, spacing: 5 nm}
+    - {at: -5 nm,  spacing: 5 nm}
+    - {at: 0 nm,   spacing: 2 nm}
+    - {at: 0.1 um, spacing: 50 nm}
+    - {at: 1 um,   spacing: 250 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 3 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [2.5 um, 3 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 2.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [2.6 um, 3 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 3 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant, density_gradient.electron]
+
+solve:
+  - name: lin
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0 V, to: 1.2 V, step: 0.4 V}

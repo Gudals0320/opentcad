@@ -196,7 +196,7 @@ for path in json.loads(sys.argv[3]):
         out[f"flow:{Path(path).name}"] = {"error": f"{type(error).__name__}: {error}"}
 print("RESULT " + json.dumps(out))
 '''
-FLOW_CASES = (ROOT / "tests" / "data" / "stage5" / "tiny2d-gmsh.yaml",)  # DG를 더해 런너 흐름으로 푼다
+FLOW_CASES = tuple(ROOT / "tests" / "data" / "stage5" / name for name in ("tiny2d-gmsh.yaml", "tiny3d.yaml"))  # DG를 더해 런너 흐름으로 푼다
 BOX_GAA = ROOT / "tests" / "data" / "stage6" / "tiny-box-gaa.yaml"
 GRADIENT = (1.0e5, -2.0e5, 3.0e5)  # 선형 f의 기울기(모든 방향 성분이 0이 아니다)
 

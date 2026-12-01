@@ -198,7 +198,8 @@ SetUniversalParameters q와 같다)다.
 
 ## 3. 켜기 조건
 
-- `continuity`가 필요하다. 1D·2D.
+- `continuity`가 필요하다. 1D·2D·3D(3D는 같은 조립: edge 부피 계수 0.5(식 2), AtOx·SurfaceArea/NodeVolume 경계(식 4). 늘이기 3D가 같은
+  단면 2D × W와 점별 1e-6 안이고 Λ가 z로 균일함을 `tests/stage6/test_dg_3d.py`가 본다).
 - `continuity.electron_element`와 함께 쓸 수 없다(R8): 전자 전류는 edge 전류만 고친다.
 - `statistics.fermi_dirac`·`bandgap_narrowing.slotboom`과 함께 쓸 수 없다(R9): 식 1·6의 n = n_i exp((ψ − Λ)/V_t)가 Boltzmann·n_i 기준이다.
 - 충돌 이온화와는 함께 쓸 수 있다(생성항이 이 모델이 다시 정의한 `ElectronCurrent`를 이름으로 읽는다).
