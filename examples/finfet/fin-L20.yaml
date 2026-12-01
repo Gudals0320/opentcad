@@ -1,0 +1,87 @@
+# 3D FinFET n채널(L = 20 nm): testing 6단계 6b 기준 소자(docs/testing.md 6단계, docs/research/testing-basis.md "6b 기준 소자 표").
+# 계획 m6-nano 할 일 10.
+#
+# 상자 모드 규칙은 examples/nanosheet/gaa-L20.yaml 머리와 같다(x는 채널 방향, 어느 상자에도 없는 곳은 빈 곳·자연 경계).
+# 기하(nm): Si fin x [0, 60], y [0, 30](높이 H = 30), z [0, 8](폭 W = 8). SiO2 영역 ox 하나가 boxes 4개를 합친다(D-4: 절연체끼리
+# 맞닿으면 거부하므로 같은 재료는 한 영역): BOX y [−20, 0] × z [−1, 9](전 x), 게이트 산화막 윗면 y [30, 31] × z [−1, 9],
+# 옆면 y [0, 30] × z [−1, 0]·[8, 9](모두 x [20, 40], t_ox = 1 nm).
+# D-5: BOX의 z 폭은 게이트 스택 폭(−1 … 9 nm), 두께 20 nm, 바닥은 자연 경계, 기판·body 전극 없음, 게이트 산화막과 한 SiO2 영역.
+# gate faces는 윗면 y = 31(z [−1, 9])과 옆면 z = −1·z = 9(y [0, 31]), 모두 x [20, 40]이고 W_eff = 2H + W = 68 nm다.
+# source·drain은 x 끝 면(y [0, 30] × z [0, 8]). 일함수는 쓰지 않는다.
+# 도핑: acceptor 1e15 Si 전체, donor 1e20 x [0, 20]·[40, 60](급접합은 게이트 가장자리).
+# 메쉬(D-3, 전체 단면, 대칭 자르기 없음): 계면 0.2 nm, fin 가운데 y 2 nm·z 1 nm, BOX 바닥 5 nm.
+#   x 선은 gaa-L20과 같다. 원안 (0, 2), (20, 0.5), (30, 2), (40, 0.5), (60, 2) nm는 조각 간격 규칙(M5)에 걸려(39.9692 nm에
+#   0.0308 nm 조각) (25, 1)·(35, 1) 두 선을 더했다(head 결정 H-3, x 노드 61).
+# 물리: poisson, continuity, srh, mobility.constant.
+# solve(D-9, §0.8 ΔV_g ≤ 10 mV): lin은 V_d 0.05 V, sat는 V_d 0.7 V, 둘 다 V_g 0 → 0.7 V 10 mV이고 V_th·SS 추출을 켠다.
+
+name: fin-L20
+dimension: 3
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,  spacing: 2 nm}
+    - {at: 20 nm, spacing: 0.5 nm}
+    - {at: 25 nm, spacing: 1 nm}
+    - {at: 30 nm, spacing: 2 nm}
+    - {at: 35 nm, spacing: 1 nm}
+    - {at: 40 nm, spacing: 0.5 nm}
+    - {at: 60 nm, spacing: 2 nm}
+  y:
+    - {at: -20 nm, spacing: 5 nm}
+    - {at: 0 nm,   spacing: 0.2 nm}
+    - {at: 15 nm,  spacing: 2 nm}
+    - {at: 30 nm,  spacing: 0.2 nm}
+    - {at: 31 nm,  spacing: 0.2 nm}
+  z:
+    - {at: -1 nm, spacing: 0.2 nm}
+    - {at: 0 nm,  spacing: 0.2 nm}
+    - {at: 4 nm,  spacing: 1 nm}
+    - {at: 8 nm,  spacing: 0.2 nm}
+    - {at: 9 nm,  spacing: 0.2 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 nm, 60 nm], y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - name: ox
+    material: SiO2
+    boxes:
+      - {x: [0 nm, 60 nm],  y: [-20 nm, 0 nm], z: [-1 nm, 9 nm]}
+      - {x: [20 nm, 40 nm], y: [30 nm, 31 nm], z: [-1 nm, 9 nm]}
+      - {x: [20 nm, 40 nm], y: [0 nm, 30 nm],  z: [-1 nm, 0 nm]}
+      - {x: [20 nm, 40 nm], y: [0 nm, 30 nm],  z: [8 nm, 9 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e15, x: [0 nm, 60 nm],  y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 nm, 20 nm],  y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [40 nm, 60 nm], y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+
+contacts:
+  - name: gate
+    type: oxide
+    faces:
+      - {x: [20 nm, 40 nm], y: 31 nm, z: [-1 nm, 9 nm]}
+      - {x: [20 nm, 40 nm], y: [0 nm, 31 nm], z: -1 nm}
+      - {x: [20 nm, 40 nm], y: [0 nm, 31 nm], z: 9 nm}
+  - {name: source, type: ohmic, x: 0 nm,  y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+  - {name: drain,  type: ohmic, x: 60 nm, y: [0 nm, 30 nm], z: [0 nm, 8 nm]}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: lin
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0 V, to: 0.7 V, step: 10 mV}
+    extract_vth_ss: true
+  - name: sat
+    bias: {drain: 0.7 V}
+    sweep: {contact: gate, from: 0 V, to: 0.7 V, step: 10 mV}
+    extract_vth_ss: true

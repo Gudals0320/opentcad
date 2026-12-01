@@ -1,0 +1,81 @@
+# 3D GAA 나노시트 n채널 MOSFET(L = 1 um) + 전자 density gradient: testing 6단계 6b 장채널 DG 소자(S6-3 양자 구속 V_g 이동).
+# 계획 m6-nano 할 일 10. examples/nanosheet/gaa-L1000.yaml(끔 짝)과 이름·physics만 다르다(상자 모드 규칙은 gaa-L20.yaml 머리).
+#
+# 기하(nm): Si 시트 x [0, 1040], y [1, 6](T = 5), z [1, 21](W = 20), SiO2 boxes 4개(게이트 x [20, 1020], t_ox 1 nm),
+# gate faces y = 0, y = 7, z = 0, z = 22, W_eff = 2(T + W) = 50 nm. body 없음(D-5). 일함수 없음.
+# 도핑: acceptor 1e15 Si 전체, donor 1e20 x [0, 20]·[1020, 1040].
+# 메쉬(D-3, 전체 단면, 대칭 자르기 없음): gaa-L1000과 같다(계면 0.2 nm, x (0, 2), (20, 0.5), (520, 200), (1020, 0.5), (1040, 2) nm).
+# 물리: poisson, continuity, srh, mobility.constant, density_gradient.electron(src/opentcad/physics/density_gradient.md).
+# solve(D-9): lin만, V_d 0.05 V, V_g 0 → 0.25 V 50 mV, 0.25 → 0.6 V 10 mV.
+# 고정 drain 0.05 V 램프(D-7): runner가 0 V에서 목표로 한 번에 가 보고 실패하면 반분한다(run/sweep.py ramp). NaN 해는
+# runner의 NaN 지킴(B-11)이 미수렴으로 바꾸므로 0.025·0.0125 V 걸음으로 줄어든다. 램프 걸음 키는 더하지 않는다.
+
+name: gaa-L1000-dg
+dimension: 3
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,    spacing: 2 nm}
+    - {at: 20 nm,   spacing: 0.5 nm}
+    - {at: 520 nm,  spacing: 200 nm}
+    - {at: 1020 nm, spacing: 0.5 nm}
+    - {at: 1040 nm, spacing: 2 nm}
+  y:
+    - {at: 0 nm,   spacing: 0.2 nm}
+    - {at: 1 nm,   spacing: 0.2 nm}
+    - {at: 3.5 nm, spacing: 0.5 nm}
+    - {at: 6 nm,   spacing: 0.2 nm}
+    - {at: 7 nm,   spacing: 0.2 nm}
+  z:
+    - {at: 0 nm,  spacing: 0.2 nm}
+    - {at: 1 nm,  spacing: 0.2 nm}
+    - {at: 11 nm, spacing: 1 nm}
+    - {at: 21 nm, spacing: 0.2 nm}
+    - {at: 22 nm, spacing: 0.2 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 nm, 1040 nm], y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - name: ox
+    material: SiO2
+    boxes:
+      - {x: [20 nm, 1020 nm], y: [0 nm, 1 nm], z: [0 nm, 22 nm]}
+      - {x: [20 nm, 1020 nm], y: [6 nm, 7 nm], z: [0 nm, 22 nm]}
+      - {x: [20 nm, 1020 nm], y: [1 nm, 6 nm], z: [0 nm, 1 nm]}
+      - {x: [20 nm, 1020 nm], y: [1 nm, 6 nm], z: [21 nm, 22 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e15, x: [0 nm, 1040 nm],    y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 nm, 20 nm],      y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [1020 nm, 1040 nm], y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+
+contacts:
+  - name: gate
+    type: oxide
+    faces:
+      - {x: [20 nm, 1020 nm], y: 0 nm, z: [0 nm, 22 nm]}
+      - {x: [20 nm, 1020 nm], y: 7 nm, z: [0 nm, 22 nm]}
+      - {x: [20 nm, 1020 nm], y: [0 nm, 7 nm], z: 0 nm}
+      - {x: [20 nm, 1020 nm], y: [0 nm, 7 nm], z: 22 nm}
+  - {name: source, type: ohmic, x: 0 nm,    y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+  - {name: drain,  type: ohmic, x: 1040 nm, y: [1 nm, 6 nm], z: [1 nm, 21 nm]}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant, density_gradient.electron]
+
+solve:
+  - name: lin
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.25 V, step: 50 mV}
+        - {to: 0.6 V,  step: 10 mV}
