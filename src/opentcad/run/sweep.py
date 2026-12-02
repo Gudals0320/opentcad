@@ -64,6 +64,14 @@ def point_count(start: float, segments: Sequence[tuple[float, float]]) -> int:
     return total - (len(segments) - 1)
 
 
+def leading_points(bias: dict | None, start: float) -> int:
+    """iv.csv에서 격자 점 앞에 오는 점 수: 점 1이 "고정 바이어스 + 스윕 전극 = from"이면 1이다.
+
+    고정 바이어스가 있거나(D-9) from ≠ 0이다(H-10, 점 0은 0 V 열평형). 요청 점 수는 ``point_count`` + 이 값이다.
+    """
+    return 1 if bias or start != 0 else 0
+
+
 def ramp(
     solve_at: Callable[[float], SolveOutcome],
     start_bias: float,

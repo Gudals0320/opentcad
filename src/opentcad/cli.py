@@ -27,7 +27,7 @@ from opentcad import __version__, batch, pipeline
 from opentcad.physics.params import MATERIALS, parse_overrides
 from opentcad.pipeline import EXIT_INPUT, EXIT_INTERNAL, EXIT_OK, EXIT_USAGE, MESH_HALF
 from opentcad.run.runner import OutputDirExistsError
-from opentcad.run.sweep import point_count
+from opentcad.run.sweep import leading_points, point_count
 from opentcad.structure import (
     BatchChild,
     BatchSpec,
@@ -64,8 +64,8 @@ def _position(structure_axis: str, value: float | tuple[float, float]) -> str:
 
 
 def _requested_points(entry) -> int:
-    """요청 점 수(n_requested): 격자 점 수에 고정 바이어스를 올리는 점이 더해진다(D-9)."""
-    return point_count(entry.sweep.start, entry.sweep.segment_list()) + (1 if entry.bias else 0)
+    """요청 점 수(n_requested): 격자 점 수에 격자 앞 점(고정 바이어스 D-9, from ≠ 0 H-10)이 더해진다(runner와 같은 규칙)."""
+    return point_count(entry.sweep.start, entry.sweep.segment_list()) + leading_points(entry.bias, entry.sweep.start)
 
 
 def _sweep_line(entry) -> str:
