@@ -4,7 +4,8 @@
 setup_dg_edge·setup_dg_volume·setup_edge_volume·setup_dg_equation·setup_dg_contact, dg_physics.py CreateSiliconPotentialOnly
 (IntrinsicElectrons 꼴), test_1d.py ActivateLe2, Copyright 2013 DEVSIM LLC, Apache-2.0.
 고친 점: 드리프트-확산 단계 ln n 기울기의 부호를 전위 전용 꼴에 맞췄다(density_gradient.md 식 3). 전자만 옮기고 정공·산화막 Λ 식은 없다.
-edge 부피 계수는 모든 차원 0.5다(원본 setup_edge_volume의 2D 0.25는 ½|∇ln n|² 항을 절반으로 센다, 식 2).
+½|∇ln n|² 항은 dim × del_log_n2를 내장 EdgeNodeVolume(EC·EL/(2·dim))으로 적분해 모든 차원에서 0.5·EC·EL 적분이 된다
+(원본 setup_edge_volume은 내장 이름을 다시 정의하고 그 2D 0.25는 이 항을 절반으로 센다, 식 2).
 계수의 ħ·m_0는 숫자로, q는 `ElectronCharge`, Γ·질량비·장벽은 `dg_*` 파라미터다. 진성 농도의 지수 80 상한과 `V_t_edge`는 쓰지 않는다.
 SRH는 DG 평형 꼴(식 8)로 다시 정의한다(effective_potential.py). 함수가 ds를 첫 인자로 받고 모듈 수준 devsim import가 없다.
 어림 함수는 devsim 없이 쓰는 순수 함수다.
@@ -14,13 +15,16 @@ SRH는 DG 평형 꼴(식 8)로 다시 정의한다(effective_potential.py). 함�
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from types import ModuleType
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from opentcad.physics import models
 from opentcad.physics.effective_potential import Shifts
 from opentcad.physics.model_create import (
+    BUILTIN_EDGE_VOLUME,
     create_contact_node_model,
     create_edge_model,
     create_node_model,
@@ -37,10 +41,8 @@ NAME = models.DENSITY_GRADIENT
 VARIABLE = "Le"
 EQUATION = "Lambda_e"
 AT_OXIDE = "AtOx"
-# DEVSIM 내장 edge 모델 `EdgeNodeVolume`(EC·EL/(2·dim))은 내장 NodeVolume이 쓰므로 같은 이름을 다시 정의하지 않는다(식 2).
-EDGE_VOLUME = "DG_EdgeNodeVolume"
-# edge 부피 모델 = 계수·EdgeCouple·EdgeLength(식 2). 이산 Dirichlet 적분에서 노드 몫은 차원과 무관하게 EdgeCouple·EdgeLength/2다.
-EDGE_VOLUME_COEFFICIENT = "0.5"
+# 내장 EdgeNodeVolume이 EdgeCouple·EdgeLength/(2·dim)과 이 상대 차 안이어야 dim × del_log_n2 적분이 맞다(식 2 항등식 검사).
+EDGE_VOLUME_TOLERANCE = 1e-12
 
 # 열평형 연속 단계(식 5): (Γ_n, Γ_nox) = 인자 × 파라미터 값. 인자 0은 Λ_n = 0이 바로 해다.
 GAMMA = ("dg_gamma_n", "dg_gamma_nox")
@@ -80,32 +82,35 @@ def set_at_oxide(ds: ModuleType, device: str, region: str, interfaces: Iterable[
 
 
 def _create_edge_terms(ds: ModuleType, device: str, region: str, variables: tuple[str, ...]) -> None:
-    """flux `del_log_n1`·edge 부피 `del_log_n2`와 ``variables``의 도함수(식 2, setup_dg_edge 그대로)."""
+    """flux `del_log_n1`·edge 부피 `del_log_n2`와 ``variables``의 도함수(식 2, setup_dg_edge 식).
+
+    내장 EdgeNodeVolume(EC·EL/(2·dim))으로 적분하므로 `del_log_n2`와 그 도함수는 원본 식의 dim배다(식 2).
+    """
+    dim = ds.get_dimension(device=device)
     flux = "0.5*b_ne*d_l_n"
     create_edge_model(ds, device, region, "del_log_n1", flux)  # (식 2)
     for variable in variables:
         for end in ("n0", "n1"):
             create_edge_model(ds, device, region, f"del_log_n1:{variable}@{end}", f"{flux}:{variable}@{end}")
-    create_edge_model(ds, device, region, "del_log_n2", "0.25*b_ne*1e8*(1e-4*d_l_n)^2")  # (식 2)
+    create_edge_model(ds, device, region, "del_log_n2", f"{dim}*(0.25*b_ne*1e8*(1e-4*d_l_n)^2)")  # (식 2) dim × 원본 식
     derivative = "0.50*b_ne*d_l_n*d_l_n"
     for variable in variables:
         for end in ("n0", "n1"):
-            create_edge_model(ds, device, region, f"del_log_n2:{variable}@{end}", f"{derivative}:{variable}@{end}")
+            create_edge_model(ds, device, region, f"del_log_n2:{variable}@{end}", f"{dim}*({derivative}:{variable}@{end})")  # (식 2)
 
 
 def create_density_gradient(ds: ModuleType, device: str, region: str, interfaces: Iterable[str]) -> None:
     """전위 전용 단계의 Λ_n 방정식 `Lambda_e`를 반도체 영역 하나에 만든다(식 1–6).
 
-    해 `Le`, `AtOx`(식 4), 계수(식 5), edge 부피, Λ_n을 넣은 진성 농도(식 6), 전위 꼴 ln n 기울기(식 3), flux·edge 부피·노드 항(식 2)을
+    해 `Le`, `AtOx`(식 4), 계수(식 5), edge 부피 파라미터(내장 EdgeNodeVolume), Λ_n을 넣은 진성 농도(식 6), 전위 꼴 ln n 기울기(식 3), flux·edge 부피·노드 항(식 2)을
     만들고 IntrinsicElectrons·IntrinsicHoles·IntrinsicCharge·PotentialIntrinsicCharge를 같은 이름으로 다시 정의한다. ``interfaces``는
     반도체–절연체 계면 이름이다. poisson.create_potential_only 뒤에 부른다. Γ는 영역 파라미터 `dg_gamma_n`·`dg_gamma_nox` 값이다.
     """
     create_solution(ds, device, region, VARIABLE)
     set_at_oxide(ds, device, region, interfaces)
     _create_coefficients(ds, device, region)
-    create_edge_model(ds, device, region, EDGE_VOLUME, f"{EDGE_VOLUME_COEFFICIENT}*EdgeCouple*EdgeLength")  # (식 2) setup_edge_volume, 모든 차원
-    for node in (0, 1):
-        ds.set_parameter(device=device, region=region, name=f"edge_node{node}_volume_model", value=EDGE_VOLUME)
+    for node in (0, 1):  # (식 2) 내장 이름을 명시한다(다시 정의하지 않는다)
+        ds.set_parameter(device=device, region=region, name=f"edge_node{node}_volume_model", value=BUILTIN_EDGE_VOLUME)
 
     for name, expression in (  # (식 6)
         ("IntrinsicElectrons", "n_i*exp((Potential-Le)/V_t)"),
@@ -165,7 +170,18 @@ def create_drift_diffusion(ds: ModuleType, device: str, region: str) -> Shifts:
     return SHIFTS
 
 
-# 순수 함수(devsim 없음): 계수, S4-5·S6-3 어림, 다이오드 어림 ----------------------------------------------------
+# 순수 함수(devsim 없음): edge 부피 항등식, 계수, S4-5·S6-3 어림, 다이오드 어림 ------------------------------------
+
+
+def edge_volume_deviation(
+    edge_node_volume: Sequence[float], edge_couple: Sequence[float], edge_length: Sequence[float], dimension: int
+) -> float:
+    """내장 EdgeNodeVolume의 항등식 벗어남 max|ENV − EC·EL/(2·dim)| / max|ENV| (식 2). 빈 배열은 0이다."""
+    volume = np.asarray(edge_node_volume, dtype=float)
+    if volume.size == 0:
+        return 0.0
+    expected = np.asarray(edge_couple, dtype=float) * np.asarray(edge_length, dtype=float) / (2 * dimension)
+    return float(np.max(np.abs(volume - expected)) / np.max(np.abs(volume)))
 
 
 def coefficients(parameters: Mapping[str, float]) -> tuple[float, float, float]:

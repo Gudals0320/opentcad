@@ -204,11 +204,9 @@ E = 6e5 → α_n 90349.9284523838, α_p 39928.98376368137.
 - `continuity.electron_element`(요소 전자 전류)와는 함께 쓸 수 없다(R8): 생성항은 edge 전류 `ElectronCurrent`·`HoleCurrent`와 edge 전계 위에서 만들어진다.
 - 밴드갭 축소·Fermi–Dirac과는 함께 쓸 수 있다. 이 모델은 켠 모델이 다시 정의한 `ElectronCurrent`·`HoleCurrent`를 이름으로 읽고 연속 방정식을 마지막에 다시
   정의하므로 유효 전위 전류가 그대로 구동력에 들어간다. 열평형(전류 0)에서는 생성이 0이라 열평형 해와 전류가 바뀌지 않는다.
-- `density_gradient.electron`과는 2D에서 함께 쓸 수 없다(R11). 두 모델이 영역 파라미터 `edge_node0·1_volume_model` 하나를 제 edge 부피
-  모델로 바꾸고(식 4의 `EdgeNodeVolume` 0.25·EC·EL, density_gradient.md 식 2의 `DG_EdgeNodeVolume` 0.5·EC·EL) DEVSIM 2.12.0은
-  방정식별 edge 부피 모델을 받지 않는다. 드리프트-확산 조립에서 이 모델이 나중에 불려 DG의 edge 부피 항을 절반으로 센다. 1D는 두 계수가
-  0.5로 같아 허용한다. 문구: "density_gradient.electron과 impact_ionization.*은 함께 쓸 수 없다(edge 부피 모델 파라미터를 나눠 써
-  DG 항이 바뀐다)".
+- `density_gradient.electron`과 함께 쓸 수 있다(둘 다 내장 EdgeNodeVolume). 이 모델이 영역 파라미터
+  `edge_node0·1_volume_model`에 두는 식 4의 `EdgeNodeVolume`(1/(2·dim)·EC·EL)은 내장 값과 같고, DG는 같은 부피로 dim × 제 항을
+  적분해(density_gradient.md 식 2) 드리프트-확산 조립에서 이 모델이 나중에 불려도 DG 항이 바뀌지 않는다.
 - 차원: 1D·2D(EdgeNodeVolume의 계수만 다르다).
 
 ## 5. 원본과 다른 점

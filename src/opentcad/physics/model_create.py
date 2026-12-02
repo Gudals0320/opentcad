@@ -22,6 +22,10 @@ from __future__ import annotations
 
 from types import ModuleType
 
+# DEVSIM 내장 edge 모델 이름: EdgeCouple·EdgeLength/(2·dim). 내장 NodeVolume이 solve 때 이 이름에서 다시 평가되고,
+# 영역 파라미터 edge_node0·1_volume_model의 값으로 density gradient와 충돌 이온화가 함께 쓴다(density_gradient.md 식 2).
+BUILTIN_EDGE_VOLUME = "EdgeNodeVolume"
+
 
 def create_solution(ds: ModuleType, device: str, region: str, name: str) -> None:
     """해 변수와 edge마다의 값(`name@n0`, `name@n1`)을 만든다."""

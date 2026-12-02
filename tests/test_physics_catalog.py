@@ -354,32 +354,30 @@ def test_R8_R9_실제_이름_DG는_요소_전류_FD_BGN과_함께_거부되고_I
         assert check([*BASE_2D, "srh", partner, dg], 1) == [("5", message)]
         assert check([*BASE_2D, "srh", dg, partner], 1) == [("5", message)]  # 위치는 뒤에 나온 모델의 번호
     for names, dimension in (([*BASE_2D, dg], 1), ([*BASE_2D, "srh", dg], 2), ([*BASE_2D, models.IMPACT_IONIZATION, dg], 1),
-                             ([*BASE_2D, dg, models.IMPACT_IONIZATION], 1)):  # 2D 이상은 R11이 거부한다
+                             ([*BASE_2D, dg, models.IMPACT_IONIZATION], 1), ([*BASE_2D, models.IMPACT_IONIZATION, dg], 2),
+                             ([*BASE_2D, dg, models.IMPACT_IONIZATION], 2)):
         assert check(names, dimension) == [], names
 
 
 DG_II_2D = Path(__file__).resolve().parent / "data" / "stage6" / "dg-ii-2d.yaml"
-DG_II_REJECT = "density_gradient.electron과 impact_ionization.*은 함께 쓸 수 없다(edge 부피 모델 파라미터를 나눠 써 DG 항이 바뀐다)"
 
 
-def test_R11_2D에서_density_gradient와_충돌_이온화는_함께_거부되고_1D와_단독은_통과한다(capsys):
-    """두 조립이 영역 파라미터 edge_node0·1_volume_model 하나를 나눠 써, 나중의 충돌 이온화가 DG edge 부피(0.5·EC·EL)를
-    2D 내장 계수 0.25로 되돌린다(density_gradient.md 식 2·알려진 한계, impact_ionization.md 식 4). 1D는 두 계수가 0.5로 같다."""
+def test_2D_density_gradient와_충돌_이온화는_함께_통과하고_edge_부피_거부_문구가_없다(capsys):
+    """두 모델이 모두 내장 EdgeNodeVolume을 쓰고 DG 항은 dim × 그 부피로 적분해 함께 켤 수 있다(density_gradient.md 식 2,
+    impact_ionization.md 식 4)."""
     from opentcad import cli
-    from opentcad.structure import StructureError, load_structure
+    from opentcad.structure import load_structure
 
     dg, ii = models.DENSITY_GRADIENT, models.IMPACT_IONIZATION
-    assert check([*BASE_2D, dg, ii], 2) == [("4", DG_II_REJECT)]
-    assert check([*BASE_2D, ii, "srh", dg], 2) == [("5", DG_II_REJECT)]  # 위치는 뒤에 나온 모델의 번호
-    for names, dimension in (([*BASE_2D, dg, ii], 1), ([*BASE_2D, ii, dg], 1), ([*BASE_2D, dg], 2), ([*BASE_2D, ii], 2)):
-        assert check(names, dimension) == [], (names, dimension)
+    for names in ([*BASE_2D, dg, ii], [*BASE_2D, ii, "srh", dg]):
+        for dimension in (1, 2):
+            assert check(names, dimension) == [], (names, dimension)
     assert check([*BASE_2D, dg, ii], 3) == [("4", f"'{ii}'는 1D·2D에서만 쓴다")]  # 3D에서 못 쓰는 II는 R7만 말한다
 
-    with pytest.raises(StructureError) as exc:
-        load_structure(DG_II_2D)
-    assert [(i.loc, i.message) for i in exc.value.issues] == [("physics.models.5", DG_II_REJECT)]
-    assert cli.main(["check", str(DG_II_2D)]) == 1
-    assert DG_II_REJECT in capsys.readouterr().err
+    assert list(load_structure(DG_II_2D).physics.models)[-2:] == [ii, dg]
+    assert cli.main(["check", str(DG_II_2D)]) == 0
+    captured = capsys.readouterr()
+    assert "edge 부피 모델 파라미터" not in captured.out + captured.err
 
 
 def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():
@@ -427,6 +425,4 @@ def test_R8_R9_거부_순서는_카탈로그_순서이고_해시_시드와_무�
     edge = [name for name in catalog if name in models.EDGE_ONLY]
     assert [m.split("'")[1] for _, m in r8 if "continuity.electron_element" in m] == edge  # R8: 요소 전류와 함께 쓸 수 없는 모델이 카탈로그 순서로
     partners = [name for name in catalog if name in models.BOLTZMANN_ONLY]
-    r11 = [m for _, m in r9 if m == models.DG_EDGE_VOLUME_REJECT]  # 2D의 DG·II는 R11도 한 번 말한다
-    assert r11 == [models.DG_EDGE_VOLUME_REJECT]
-    assert [m.split("'")[3] for _, m in r9 if m not in r11] == partners  # R9: density_gradient와 함께 쓸 수 없는 상대가 카탈로그 순서로
+    assert [m.split("'")[3] for _, m in r9] == partners  # R9: density_gradient와 함께 쓸 수 없는 상대가 카탈로그 순서로

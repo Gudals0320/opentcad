@@ -43,7 +43,7 @@ from opentcad.physics import (
     srh,
     velocity_saturation,
 )
-from opentcad.physics.model_create import create_node_model, create_solution
+from opentcad.physics.model_create import BUILTIN_EDGE_VOLUME, create_node_model, create_solution
 from opentcad.physics.params import MATERIAL_CLASS, MATERIALS, ResolvedParam, devsim_parameters, resolve_material
 
 SEMICONDUCTOR = "semiconductor"
@@ -227,14 +227,30 @@ def continuation(spec: DeviceSpec) -> list[dict]:
 def quantum_potential_only(ds: ModuleType, spec: DeviceSpec) -> None:
     """density gradient의 전위 전용 모델(반도체 영역의 Λ_n 방정식, 오믹 접촉 Λ_n = 0)을 더한다(B-9, density_gradient.md 식 1–6).
 
-    ``potential_only``로 푼 고전 전위 뒤에 부르고, 그다음 ``continuation`` 단계를 푼다.
+    ``potential_only``로 푼 고전 전위 뒤에 부르고, 그다음 ``continuation`` 단계를 푼다. 영역마다 조립 전에 내장 EdgeNodeVolume이
+    EdgeCouple·EdgeLength/(2·dim)과 같은지 본다(식 2 항등식: DG 항은 dim × 그 부피로 적분한다). 다르면 PhysicsError다.
     """
     check(spec)
     device = spec.device
     classes = _region_classes(spec)
     oxide_interfaces = [i.name for i in spec.interfaces if i.type == "semiconductor_insulator"]
+    dimension = ds.get_dimension(device=device)
     for region in spec.regions:
         if classes[region.name] == SEMICONDUCTOR:
+            edge = {
+                name: ds.get_edge_model_values(device=device, region=region.name, name=name)
+                for name in (BUILTIN_EDGE_VOLUME, "EdgeCouple", "EdgeLength")
+            }
+            deviation = density_gradient.edge_volume_deviation(
+                edge[BUILTIN_EDGE_VOLUME], edge["EdgeCouple"], edge["EdgeLength"], dimension
+            )
+            if deviation > density_gradient.EDGE_VOLUME_TOLERANCE:
+                raise PhysicsError(
+                    [
+                        f"{models.DENSITY_GRADIENT}: 영역 {region.name}의 내장 EdgeNodeVolume이 EdgeCouple·EdgeLength/(2·dim)과 "
+                        f"상대 {deviation:.3g}만큼 달라(원통 좌표 등) DG 항을 적분할 수 없다"
+                    ]
+                )
             density_gradient.create_density_gradient(ds, device, region.name, oxide_interfaces)
     for contact in spec.contacts:
         if contact.type == "ohmic":
