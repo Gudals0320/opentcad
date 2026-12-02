@@ -4,11 +4,10 @@
 
 ## 지금
 
-- 다음 일 고르기(사람): 후속 묶음과 멀티셀 트랙 가운데 무엇을 먼저 할지
+- v1 후속 묶음 계획(OMO ulw-plan, 브리프 `.omo/briefs/followup-v1.md`): R11 풀기, 4a·5·6단계 남은 후속, 리포트·마커 문구, 기본 묶음 병렬 분배 조사
 
 ## 다음
 
-- 후속 묶음: R11 풀기(DG edge 부피를 dim × del_log_n2 + 내장 EdgeNodeVolume으로, `docs/research/engine-needs.md` 7절)와 아래 4a·5·6단계 남은 후속에서 고른 것
 - 멀티셀 트랙(위 단계와 별도, 판 레인 "opentcad multicell"): 축대칭 2D 메모리 셀 → NAND 스트링 정전기 → 패턴 배치 → 도구 호출 데모 → 동작 동역학 → 3D DRAM 미니 어레이(`docs/research/multicell.md`). M1–M5는 지금 직접 풀이로 충분하고, M6 착수 직전에 선형 풀이 콜백 시제품(MKL Pardiso 콜백 → out-of-core → 잔차 감시)을 한다
 
 ## 열린 결정
