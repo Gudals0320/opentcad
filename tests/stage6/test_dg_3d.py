@@ -16,7 +16,7 @@ from test_run_3d import REL_TOL, TERMINALS, _check_exit, _finish, _start_sim
 
 from opentcad.physics.density_gradient import CONTINUATION, CONTINUATION_LABEL
 from opentcad.results import extraction, load_run
-from opentcad.verify.cards_width import _column_spread
+from opentcad.verify.cards_width import column_spread
 from opentcad.verify.compare import FLOOR_FACTOR
 
 pytestmark = pytest.mark.slow
@@ -75,7 +75,7 @@ def test_3D_Lambda는_같은_xy_열에서_z로_같고_계면에서_양수다(run
     for decl in run.meta["sweeps"]:
         for point in decl["field_points"]:
             le = run.fields(decl["name"], int(point)).node["si"]["Le"]
-            spread, where = _column_spread(coords, le, relative=False)
+            spread, where = column_spread(coords, le, relative=False)
             assert spread <= LE_Z_TOL, (decl["name"], point, spread, where)
             assert le.max() > 0.0  # 식 1: 산화막 계면 노드는 Λ_n > 0
             checked += 1

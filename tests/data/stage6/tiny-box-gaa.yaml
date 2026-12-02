@@ -2,7 +2,7 @@
 #
 # 기하(nm): Si x [0, 30], y [1, 4], z [1, 5]. SiO2 boxes 4개가 게이트 x [10, 20]에서 Si를 두른다(두께 1 nm).
 # source·drain은 x 끝 면, gate는 산화막 바깥 면 넷이다. 계면 근처 간격 0.5 nm, 3D 노드 3,000개 이하.
-# 상자 모드 소자 기하(L·W_eff)와 run.json device는 할 일 8이 더한다.
+# 상자 모드 소자 기하(L·W_eff)와 run.json device는 구조 검사·runner가 채운다.
 
 name: tiny-box-gaa
 dimension: 3

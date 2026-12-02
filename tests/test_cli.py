@@ -154,7 +154,7 @@ def test_check_1d_ten_million_points_summary_allocates_no_grid(tmp_path, capsys)
     assert peak < 20 * 2**20, peak
 
 
-# 1D에서 거부하는 2D 문법(고정 바이어스·구간 스윙·oxide 전극): 실행 전에 종료 1로 막는다.
+# 1D에서 거부하는 2D 문법(고정 바이어스·구간 스윕·oxide 전극): 실행 전에 종료 1로 막는다.
 @pytest.mark.parametrize(
     ("old", "new", "line"),
     [

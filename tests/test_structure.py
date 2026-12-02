@@ -187,7 +187,7 @@ REJECTIONS = [
     # (30~33) 스키마가 2D 문법(bias·segments·device·oxide 전극)을 받게 된 데 따른 1D 거부
     ("30-1D고정바이어스", {"solve.0.bias": {"cathode": "0.05 V"}}, [("solve.0.bias", "1D에서는 bias")]),
     (
-        "31-1D구간스윙",
+        "31-1D구간스윕",
         {"solve.0.sweep": {"contact": "anode", "from": "0 V", "segments": [{"to": "0.4 V", "step": "0.05 V"}, {"to": "0.8 V", "step": "0.1 V"}]}},
         [("solve.0.sweep.segments", "1D에서는 segments")],
     ),

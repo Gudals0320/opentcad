@@ -184,7 +184,7 @@ def test_pointwise_floor_uses_per_point_kcl_instead_of_global_floor():
 
 
 def _mos_run(i_d: np.ndarray, floor: float, n_requested: int) -> Run:
-    """gate를 스윙하는 MOSFET 꼴 합성 실행. 점 0은 열평형(drain·source 전류 ±floor), 나머지는 V_d = 0.05 V.
+    """gate를 스윕하는 MOSFET 꼴 합성 실행. 점 0은 열평형(drain·source 전류 ±floor), 나머지는 V_d = 0.05 V.
 
     gate(산화막 전극) 전류는 0, drain = i_d, source = −i_d(키르히호프 합 0)."""
     n = len(i_d)
@@ -205,7 +205,7 @@ def test_current_and_scale_b_compare_drain_against_width_times_reference():
     i_2d = np.concatenate([[0.0], 1e-12 * 10.0 ** np.arange(6)])  # 점 0은 열평형(값은 floor로 바뀜)
     a = _mos_run(width * i_2d * 1.01, width * floor, 7)
     b = _mos_run(i_2d, floor, 7)
-    # 스윙 전극(gate) 전류는 0이라 기본 호출은 비교할 점이 없다
+    # 스윕 전극(gate) 전류는 0이라 기본 호출은 비교할 점이 없다
     assert compare_currents(a, b).status == "비교 불가(잡음)"
     cmp = compare_currents(a, b, current="drain", scale_b=width)
     entry = cmp.per_sweep["idvg"]
@@ -214,7 +214,7 @@ def test_current_and_scale_b_compare_drain_against_width_times_reference():
     assert entry["compared"] == list(range(1, 7)) and entry["thresholds"][1] == pytest.approx(1000.0 * width * floor)
     assert cmp.e_max == pytest.approx(0.01, rel=1e-9)
     assert entry["min_abs_ref"] == pytest.approx(width * 1e-12, rel=1e-12)
-    assert entry["bias"][3] == pytest.approx(0.2 - 0.05)  # 바이어스는 스윙 전극(gate) 기준
+    assert entry["bias"][3] == pytest.approx(0.2 - 0.05)  # 바이어스는 스윕 전극(gate) 기준
     assert cmp.status == "ok"
     # scale_b가 없으면 B는 2D 값 그대로라 상대차가 |W·1.01 − 1|이다
     assert compare_currents(a, b, current="drain").e_max == pytest.approx(abs(width * 1.01 - 1.0), rel=1e-9)

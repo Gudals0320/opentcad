@@ -361,7 +361,7 @@ def _registered_half(tmp_path, smoke) -> tuple[Path, Path]:
 
 
 def _drop_last_row(run_dir: Path, *, status: str, failure: dict | None) -> None:
-    """하위 실행이 스윙을 끝까지 못 돈 것처럼: 마지막 행을 빼고 n_converged를 하나 줄이고 상태를 바꾼다(이전 extract.json은 그대로)."""
+    """하위 실행이 스윕을 끝까지 못 돈 것처럼: 마지막 행을 빼고 n_converged를 하나 줄이고 상태를 바꾼다(이전 extract.json은 그대로)."""
 
     def edit(meta):
         if status != "ok":

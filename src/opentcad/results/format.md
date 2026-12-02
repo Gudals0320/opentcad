@@ -243,7 +243,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 | `mesh_check` | `--mesh-check`로 돌렸는가 |
 | `parallel` | `{jobs, threads, threads_policy, core_budget, memory_jobs}`. 동시 실행 설정과 코어·메모리 예산. 기록용 |
 | `parallel.threads_policy` | `"fixed"`(`--threads`·API `threads`를 주어 모든 자식이 그 값) 또는 `"dynamic"`(주지 않아 부모가 자식 스레드 수를 다시 나눔, 아래). `threads`는 고정이면 준 값, 동적이면 `default_threads(jobs)`(코어 예산 ÷ `jobs`, 1–6). 남는 코어의 +1 몫은 자식의 배분값에만 쓰고 이 값에는 넣지 않는다 |
-| `parallel.memory_jobs` | `{available_gib, reserve_gib, task_estimates_gib, jobs_mem, cap, chosen}`. 시작 때 가용 물리 메모리, 예약 4 GiB, 실행 작업 목록 순서(mesh-half 먼저)의 어림값, 메모리 한도, mesh-check 상한(6, 일반 배치는 null), 실제 선택한 `jobs` |
+| `parallel.memory_jobs` | `{available_gib, reserve_gib, task_estimates_gib, jobs_mem, cap, chosen}`. 시작 때 가용 메모리(물리 가용과 커밋 여유 가운데 작은 값, `batch.available_memory_gib()`; 커밋 여유를 못 읽으면 물리 가용), 예약 4 GiB, 실행 작업 목록 순서(mesh-half 먼저)의 어림값, 메모리 한도, mesh-check 상한(6, 일반 배치는 null), 실제 선택한 `jobs` |
 | `children` | 목록 파일 순서(끝난 순서가 아니다)의 `[{label, path, structure, solve, status, exit_code, reason, mesh_half}]` |
 | `provenance` | `{created, wall_time_s, host, versions}` |
 
@@ -367,7 +367,7 @@ I–V 바이어스 조회는 `V_<전극>`이 목표에서 1e-9 V 이내인 행 �
 | `모르는 자식 레이블: <이름>` | 목록의 자식에 없는 레이블이다 |
 | `3d 자식은 dimension 3이어야 한다` | `3d` 자식이 3D가 아니다 |
 | `2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다` | `2d` 자식이 2D가 아니거나 `mesh.mesher: gmsh`를 쓰지 않았다 |
-| `3d와 2d 자식의 단면·물리·스윙이 다르다: <키 경로>` | 두 자식 구조 dump에서 `name`·`dimension`·`z`·`mesh.mesher`를 뺀 표가 다르다. 경로는 처음 다른 키(예: `solve.0.bias.drain`) |
+| `3d와 2d 자식의 단면·물리·스윕이 다르다: <키 경로>` | 두 자식 구조 dump에서 `name`·`dimension`·`z`·`mesh.mesher`를 뺀 표가 다르다. 경로는 처음 다른 키(예: `solve.0.bias.drain`) |
 | `레이블은 width_compare에 한 번만 쓴다` | 같은 레이블을 두 번 이상 썼다(두 번째 항목의 위치) |
 
 `write_width_extraction`이 `extract_width`의 결과를 같은 이름의 `batch-extract.json`에 원자적으로 쓴다. L별·모델 비교 형식은 그대로다.

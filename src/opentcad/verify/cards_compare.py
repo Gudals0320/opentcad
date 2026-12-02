@@ -144,7 +144,7 @@ def _json(path: Path) -> dict:
     return doc
 
 
-def _scrub(text: str, batch_dir: Path) -> str:
+def scrub(text: str, batch_dir: Path) -> str:
     for root in {str(batch_dir.absolute()), batch_dir.absolute().as_posix()}:
         text = text.replace(root, ".")
     return text
@@ -274,7 +274,7 @@ def _s4_4_label(batch_dir: Path, meta: dict, label: str, reference: dict) -> dic
     try:
         run = load_run(batch_dir / child["path"])
     except ResultsError as exc:
-        raise _Unjudged(_scrub(exc.reason, batch_dir)) from None
+        raise _Unjudged(scrub(exc.reason, batch_dir)) from None
     if run.meta["status"] != "ok" or solve not in run.sweeps or run.sweeps[solve].status != "ok":
         raise _Unjudged("자식 실행 또는 스윕이 ok가 아니다")
     try:
@@ -426,7 +426,7 @@ def run_cards_compare(batch_dir: str | Path) -> list[Card]:
     try:
         meta = load_batch_meta(batch_dir)
     except ResultsError as exc:
-        return [_unjudged(*S4_4, f"batch.json을 읽을 수 없다: {_scrub(exc.reason, batch_dir)}")]
+        return [_unjudged(*S4_4, f"batch.json을 읽을 수 없다: {scrub(exc.reason, batch_dir)}")]
     cards = [_card_s4_4(batch_dir, meta)]
     compare = meta.get("compare")
     models = list(dict.fromkeys(e["model"] for e in compare if isinstance(e, dict) and "model" in e)) if isinstance(compare, list) else []

@@ -647,12 +647,12 @@ def test_width_compare_absent_is_empty(spec):
     ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], ("  mesher: gmsh\n", ""), None,  # 생략한 2D mesher는 devsim이다
      [("width_compare.0", "2d 자식은 dimension 2이고 mesh.mesher가 gmsh여야 한다")]),
     ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], ("temperature: 300 K", "temperature: 310 K"), None,
-     [("width_compare.0", "3d와 2d 자식의 단면·물리·스윙이 다르다: temperature")]),
+     [("width_compare.0", "3d와 2d 자식의 단면·물리·스윕이 다르다: temperature")]),
     ([_wpair(f"{W3D}.lin", f"{W2D}.lin")], ("conc: 1e17", "conc: 2e17"), None,
-     [("width_compare.0", "3d와 2d 자식의 단면·물리·스윙이 다르다: doping.0.conc")]),
+     [("width_compare.0", "3d와 2d 자식의 단면·물리·스윕이 다르다: doping.0.conc")]),
     ([_wpair(f"{W3D}.lin", f"{W2D}.lin"), _wpair(f"{W3D}.lin", f"{W2D}.sat")], None, None,
      [("width_compare.1", "레이블은 width_compare에 한 번만 쓴다"),
-      ("width_compare.1", "3d와 2d 자식의 단면·물리·스윙이 다르다: solve.0.name")]),
+      ("width_compare.1", "3d와 2d 자식의 단면·물리·스윕이 다르다: solve.0.name")]),
 ])
 def test_width_compare_rejects(tmp_path, pairs, two_d, extra, issues):
     text = None if two_d is None else _two_d_with(*two_d)
@@ -673,7 +673,7 @@ def test_width_compare_sweep_difference_names_the_first_key(tmp_path):
     # V_d만 바꾸면 처음 다른 키는 solve.0.bias.drain이다.
     text = _two_d_with("bias: {drain: 0.05 V}", "bias: {drain: 0.1 V}")
     issues = _reject(_width_list(tmp_path, [_wpair(f"{W3D}.lin", f"{W2D}.lin")], two_d_text=text))
-    assert issues == [("width_compare.0", "3d와 2d 자식의 단면·물리·스윙이 다르다: solve.0.bias.drain")]
+    assert issues == [("width_compare.0", "3d와 2d 자식의 단면·물리·스윕이 다르다: solve.0.bias.drain")]
 
 
 def test_width_compare_rejected_by_sim_batch(tmp_path, capsys):
