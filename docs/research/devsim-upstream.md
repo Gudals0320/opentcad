@@ -26,3 +26,16 @@ opentcad가 DEVSIM 2.12.0을 쓰며 찾은 DEVSIM 쪽 결함이다. 올리는 �
 - 영향(opentcad S4-5, 3단계 소자 L 2 µm, V_d 0.05 V): 계수 0.25에서 V_th 이동 38.0 mV(어림 44.49 mV의 0.854배), 0.5에서 28.65 mV(0.644배), 계면 n 비 3.92e-3. 어느 쪽도 판정 창(0.3–3배) 안이라 판정만으로는 가를 수 없다.
 - opentcad는 계수 0.5와 별도 이름 `DG_EdgeNodeVolume`을 쓰고, 1D·2D 균일 격자와 3D Kuhn 사면체에서 선형 f의 Σ_edge 항 = ∫|∇f|² dV(상대 1e-12)를 시험한다(`src/opentcad/physics/density_gradient.md`).
 - 제안: 2D 계수를 0.5로 고치고 별도 edge 부피 이름을 쓰며, 선형 f 대조 시험을 붙인다.
+
+## 4. NaN 해를 수렴으로 돌려줌(src/Equation/Equation.cc:287–312, 2.12.0)
+
+- 상대 오차 최대값을 `if (nrerror > rerr)`로 찾으므로 NaN이 비교에서 건너뛰어진다. 해가 NaN이 되어도 마지막 오차가 0으로 찍히고 solve가 converged True를 돌려줄 수 있다.
+- 재현: 3D density gradient에서 drain 0.01 → 0.05 V 한 걸음(`docs/research/testing-basis.md` 6단계).
+- opentcad는 solve 직전 해를 보관하고 해가 유한하지 않으면 그 해로 되돌린 뒤 미수렴으로 바꾼다(runner `_guarded`).
+- 제안: 오차가 NaN이면 무한대로 두고 비수렴으로 끝낸다.
+
+## 5. devsim_3dmos mos90.py의 Jacobian 열 인덱스(별도 저장소, 커밋 405b058)
+
+- `source_ox`·`drain_ox` 쪽 Jacobian 열 인덱스가 `sieq[i]`로 쓰여 있다(맞는 값 `sieq[j]`).
+- opentcad 6a 재현은 원본과의 비교가 목적이라 원본대로 둔다(`docs/research/testing-basis.md` 6단계).
+- 제안: 인덱스를 고치는 이슈.

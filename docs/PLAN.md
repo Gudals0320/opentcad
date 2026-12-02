@@ -4,12 +4,12 @@
 
 ## 지금
 
-- 7단계 검토(사람 결정): 엔진 수준 확장 필요성 문서. 1–6단계에서 부딪힌 DEVSIM 한계·결함·우회, 새 DEVSIM 버전의 변화, 멀티셀·대형 3D 규모 수요를 모아 fork를 시작할지 판단한다(@engine-review)
+- 다음 일 고르기(사람): 후속 묶음과 멀티셀 트랙 가운데 무엇을 먼저 할지
 
 ## 다음
 
-- 7단계(선택) 실행 여부: 검토 결과로 정한다
-- 멀티셀 트랙(위 단계와 별도, 판 레인 "opentcad multicell"): 축대칭 2D 메모리 셀 → NAND 스트링 정전기 → 패턴 배치 → 도구 호출 데모 → 동작 동역학 → 3D DRAM 미니 어레이(`docs/research/multicell.md`)
+- 후속 묶음: R11 풀기(DG edge 부피를 dim × del_log_n2 + 내장 EdgeNodeVolume으로, `docs/research/engine-needs.md` 7절)와 아래 4a·5·6단계 남은 후속에서 고른 것
+- 멀티셀 트랙(위 단계와 별도, 판 레인 "opentcad multicell"): 축대칭 2D 메모리 셀 → NAND 스트링 정전기 → 패턴 배치 → 도구 호출 데모 → 동작 동역학 → 3D DRAM 미니 어레이(`docs/research/multicell.md`). M1–M5는 지금 직접 풀이로 충분하고, M6 착수 직전에 선형 풀이 콜백 시제품(MKL Pardiso 콜백 → out-of-core → 잔차 감시)을 한다
 
 ## 열린 결정
 

@@ -32,13 +32,13 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 4 | 2D 단채널과 모델 확장 | L을 줄일수록 Vth roll-off와 DIBL 증가 경향. 추가한 모델마다 켜고 끈 비교 리포트 |
 | 5 | 3D 구조와 메쉬 | 폭 방향 균일 3D MOSFET 전류가 2D × 폭과 2% 이내 |
 | 6 | 3D 나노 소자(FinFET, GAA 나노시트) | DEVSIM 3D MOSFET 예제 재현. 나노시트 Id–Vg와 파라미터 추출. 양자 보정 켬·끔 차이 리포트 |
-| 7 | (선택) 엔진 수준 확장 | 필요성 문서 → C++ 엔진 fork → upstream 기여 우선 |
+| 7 | (선택) 엔진 수준 확장 | 필요성 문서(`docs/research/engine-needs.md`)로 닫음. fork는 문턱(T1 콜백 풀이로도 안 되는 3D 용량, T2 우회 없는 C++ 정확성 결함, T3 비국소 식 성능)이 생기면 그 항목부터 열고 upstream 기여를 우선한다 |
 
 ## 정한 것
 
 | 주제 | 정한 것 | 까닭 |
 |---|---|---|
-| 엔진 | DEVSIM 2.12.0(pip, 버전 고정). 기본은 수정하지 않는다. 원본 예제 비교는 PyPI 2.12.0과 같은 GitHub 태그 `v2.12.0rc2` 기준 | 검증된 엔진 위에 물리·흐름·검증을 쌓는 것이 목표. 엔진을 고칠 일은 필요성을 문서로 남긴 뒤 fork하고 upstream 기여를 우선한다 |
+| 엔진 | DEVSIM 2.12.0(pip, 버전 고정). 기본은 수정하지 않는다. 원본 예제 비교는 PyPI 2.12.0과 같은 GitHub 태그 `v2.12.0rc2` 기준 | 검증된 엔진 위에 물리·흐름·검증을 쌓는 것이 목표. 엔진을 고칠 일은 필요성을 문서로 남긴 뒤 fork하고 upstream 기여를 우선한다. 3D 용량은 `solver_callback`(MKL Pardiso 콜백, out-of-core, 잔차 감시)으로 먼저 넓히고, 외부 풀이 의존성은 그것이 모자랄 때 상의한다 |
 | 수학 라이브러리 | Windows에서는 pip `mkl`을 함께 설치한다 | DEVSIM은 BLAS/LAPACK을 실행 중에 불러오며, 없으면 `import devsim`이 실패한다 |
 | 파이썬·환경 | Python 3.12(`.python-version`), uv(pyproject + uv.lock) | 고정·재현 가능한 환경 |
 | 3D 메쉬 | 늘이기 모드: Gmsh 4.15.2 Python API로 x–y 단면을 transfinite 삼각형(Right)으로 만들고 z로 층을 쌓아 Kuhn 순서 사면체로 나눈다. 비교용 2D도 같은 단면(`mesh.mesher: gmsh`). 상자 모드: 축별 메쉬 선의 텐서 격자 칸마다 영역을 정하고 칸을 Kuhn 사면체 여섯으로 나눈다. 둘 다 msh 2.2로 써서 DEVSIM `create_gmsh_mesh`로 읽고, 영역마다 Σ NodeVolume = 부피, EdgeCouple 유한·음수 없음, 전극 측도를 검사한다 | DEVSIM 내장 메셔는 1D·2D만 있고 msh 2.1·2.2만 읽는다. Gmsh extrude 사면체는 box 부피를 1.002–1.333배로 부풀리고 Kuhn 순서는 정확하다. 산화막이 채널을 두르는 GAA·FinFET은 단면을 쌓아 만들 수 없다 |
@@ -62,4 +62,4 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 구조 파일 형식 | `examples/diode1d.yaml`(공통)·`examples/mosfet2d.yaml`(2D) 머리의 규칙: 축별 구간, 반열린 구간 [시작, 끝), 단위 표기, 구조·물리·스윕을 한 파일에. 2D는 x·y 상자, 선분 전극(게이트 `oxide`), `device:` MOSFET 역할, 고정 바이어스 `bias:`, 구간 간격 `segments:`. 3D 늘이기(`examples/mosfet3d/`)는 최상위 `z`(폭 W, 층)를 더한다. 3D 상자(`examples/nanosheet/gaa-L20.yaml`)는 `mesh.z`, x·y·z 상자(`boxes:`), 축에 수직인 면 전극(`faces:`)을 쓰고 gate 스윕이 음수에서 시작할 수 있다. 배치 목록은 `batch_version`과 구조 파일 목록이고 solve마다 자식 하나다 | 1D·2D·3D가 같은 형식을 쓰고 `sim run <파일>` 하나로 돈다 |
 | 작업 방식 | head 세션이 구조, 판정 기준, 라이브러리 검증, 문서·결정, 검토와 main 병합을 맡는다. 기능 구현은 OMO 워커가 단계마다 새로 만든 별도 워크트리(브랜치 `omo/<단계>`)에서 하고, 병합 뒤 보드 merger가 그 워크트리를 지운다. 에이전트 규칙은 AGENTS.md에 둔다 | 실행은 체크아웃된 브랜치에 바로 합치므로 main과 떼어 둔다. main은 단계가 끝날 때 origin(GitHub 공개 저장소)에 올린다 |
 | 만들지 않을 것 | 공정 시뮬레이션, 원자 단위 계산, NEGF 양자 수송(양자 효과는 density gradient까지), 구조 GUI 편집기(v1), 상용 TCAD 파일 형식 호환, 필요성이 입증되기 전의 엔진 재작성 | 범위 고정 |
-| DEVSIM upstream | 찾은 DEVSIM 결함(Fermi.cc 계수, mos_physics.py Eparallel 도함수 누락, devsim_density_gradient 2D edge 부피 계수)은 `docs/research/devsim-upstream.md`에 재현 값과 함께 두고, opentcad가 안정된 뒤 이슈·PR로 올린다 | DEVSIM 위에서 계속 고쳐 가므로 지금은 자체 식으로 피해 가고 기록만 잘 남긴다 |
+| DEVSIM upstream | 찾은 DEVSIM 결함(Fermi.cc 계수, mos_physics.py Eparallel 도함수 누락, devsim_density_gradient 2D edge 부피 계수, NaN 해를 수렴으로 돌려줌)은 `docs/research/devsim-upstream.md`에 재현 값과 함께 두고, opentcad가 안정된 뒤 이슈·PR로 올린다 | DEVSIM 위에서 계속 고쳐 가므로 지금은 자체 식으로 피해 가고 기록만 잘 남긴다 |
