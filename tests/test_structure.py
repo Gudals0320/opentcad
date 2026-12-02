@@ -667,6 +667,28 @@ def test_2D_소자끝_허용오차_안_메쉬선도_끝_노드의_도핑을_닫�
     assert (donors[0], acceptors[0]) == (0.0, 1e17)
 
 
+def test_2D_도핑_구간_비교는_길이_허용치를_둔다():
+    from opentcad.structure import axis_nodes
+
+    s = load_structure(EXAMPLE_2D)
+    nodes = axis_nodes(s)
+
+    def node(axis: str, um: float) -> float:
+        return float(nodes[axis][np.argmin(np.abs(nodes[axis] - um * UM))])
+
+    def donors_at(x: float, y: float) -> float:
+        return float(net_doping(s, "si", np.array([x]), np.array([y]))[0][0])
+
+    y = node("y", 0.05)
+    end = nodes["x"][-1]
+    over = np.nextafter(np.nextafter(end, np.inf), np.inf)
+    assert donors_at(over, y) == 1e20  # (a) 닫힌 끝: 소자 끝 + 2 ulp도 구간에 든다
+    open_end = node("x", 0.5)
+    assert donors_at(np.nextafter(open_end, -np.inf), y) == 0.0  # (b) 열린 끝 - 1 ulp는 끝값과 같게 보아 빠진다
+    start = node("x", 2.5)
+    assert donors_at(np.nextafter(start, -np.inf), y) == 1e20  # (c) 시작 - 1 ulp는 구간에 든다
+
+
 def test_1D_동작은_2D_규칙에_끌려_바뀌지_않는다():
     # air는 2D 실행이 더하는 공기 영역의 이름이라 2D에서만 예약이다.
     data = apply_edits(base(), {"regions.0.name": "air", "doping.0.region": "air", "doping.1.region": "air"})

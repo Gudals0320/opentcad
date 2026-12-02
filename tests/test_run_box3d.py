@@ -421,27 +421,6 @@ def test_box_geometry_fin_w_eff_and_check_summary(capsys):
 
 # ---- slow: 늘이기 대 상자 쌍둥이 ----
 
-# tiny3d의 x 끝 3 um는 복제 노드 3.0000000000000003e-4 cm가 msh의 µm × ScalingFactor 왕복에서 3.000000000000001e-4로
-# 바뀌어 늘이기 도핑의 정확 비교(닫힌 끝 coord ≤ end)가 그 열의 도핑을 빠뜨린다(상자 모드는 허용치로 비교한다,
-# doping.py). 늘이기 결과는 이 할 일에서 바꾸지 않으므로(계획 할 일 6 Must NOT) 쌍둥이는 왕복에서 값이 그대로인 x 끝을 쓴다.
-TWIN_X_END = ("3 um", "2.9 um")
-
-
-def _stretch_twin(source: Path, directory: Path) -> Path:
-    """늘이기 구조에서 x 끝만 ``TWIN_X_END``대로 옮긴 사본(영역·도핑·전극 구간 끝과 마지막 x 메쉬 선)."""
-    old, new = TWIN_X_END
-    data = yaml.safe_load(source.read_text(encoding="utf-8"))
-    assert data["mesh"]["x"][-1]["at"] == old
-    data["mesh"]["x"][-1]["at"] = new
-    for section in ("regions", "doping", "contacts"):
-        for item in data[section]:
-            if isinstance(item["x"], list) and item["x"][1] == old:
-                item["x"][1] = new
-    path = directory / f"{source.stem}-x.yaml"
-    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    return path
-
-
 def _box_twin(source: Path, directory: Path) -> Path:
     """늘이기 구조의 상자 모드 쌍둥이: 모든 영역·도핑·전극에 z [0, width], mesh.z에 width/layers 간격 선 둘.
 
@@ -473,7 +452,7 @@ def _short_biases() -> list[tuple[str, float]]:
 @pytest.fixture(scope="module")
 def twins(tmp_path_factory) -> dict[str, tuple[dict, Path]]:
     work = tmp_path_factory.mktemp("box3d-twin")
-    stretch = _stretch_twin(TINY3D, work)
+    stretch = TINY3D
     cases = {
         "stretch": {"yaml": str(stretch), "msh": str(work / "stretch.msh"), "biases": _short_biases(), "dump": True},
         "box": {"yaml": str(_box_twin(stretch, work)), "schema_only": True, "msh": str(work / "box.msh"),

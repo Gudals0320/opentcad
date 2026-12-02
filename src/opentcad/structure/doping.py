@@ -5,8 +5,11 @@
 더한다. 1D는 x 구간만, 2D는 상자의 x·y 구간을 축마다 같은 규칙으로 본다(그 축의 소자 끝이 닫힌 끝).
 노드 좌표는 구조 파일과 같은 단위(cm)다.
 
+2D·늘이기·상자는 길이 허용치 비교, 1D는 정확 비교다(1D 노드는 DEVSIM 1D 메셔 좌표 그대로라 구조 파일 값과 어긋나지 않는다).
+
 2D 상자의 끝점은 그 축의 복제 노드 좌표로 맞춘 값(``mesh.snap``, D-5)을 쓴다. 노드 float와 YAML 값이 한
-ulp만 달라도 반열린 비교가 노드 한 줄을 상자 안팎으로 옮기기 때문이다. 3D 늘이기 모드는 2D 규칙 그대로다(z 무관).
+ulp만 달라도 반열린 비교가 노드 한 줄을 상자 안팎으로 옮기기 때문이다. 3D 늘이기 모드는 2D 규칙 그대로다(z 무관). 2D·늘이기의 비교는 아래 상자 모드와 같은 길이 허용치다(Gmsh msh의
+µm × ScalingFactor 왕복이 끝 열 좌표를 ulp만큼 옮기므로, 정확 비교는 끝 열의 도핑을 빠뜨린다).
 
 3D 상자 모드(``Structure.box3d``)는 x·y·z 세 축을 보고, 닫힌 끝은 소자 끝이 아니라 "그 영역 상자의 끝"이다
 (그 축에서 도핑 끝이 그 영역 상자 가운데 하나의 끝과 같으면 닫는다). 상자 모드의 반도체는 절연체에 둘러싸여
@@ -63,7 +66,8 @@ def net_doping(
         member = np.ones(x.shape, dtype=bool)
         for axis, coord in (("x", x), ("y", y)):
             start, end = (snap(v, nodes[axis], tol) for v in getattr(d, axis))
-            member &= _inside(coord, start, end, device_end[axis])
+            closed = abs(end - device_end[axis]) <= tol
+            member &= (coord >= start - tol) & ((coord <= end + tol) if closed else (coord < end - tol))
         (donors if d.species == "donor" else acceptors)[member] += d.conc
     return donors, acceptors
 
