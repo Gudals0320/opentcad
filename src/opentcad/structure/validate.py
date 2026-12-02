@@ -142,8 +142,8 @@ def validate_structure(data: Any, source: str) -> Structure:
     except ValidationError as e:
         issues.extend(_schema_issue(err) for err in e.errors())
     issues.extend(_cross_checks(data))
-    # 3D 상자 모드의 소자 기하(L·W_eff)는 할 일 8이 더한다. gate 면 규칙은 _geometry_3d_box(V2·V4)가 본다.
-    if structure is not None and not issues and structure.dimension in (2, 3) and not structure.box3d:
+    # 3D 상자 모드도 실행과 같은 소자 기하(mosfet_geometry → _mosfet_geometry_box)로 본다. gate 면 규칙은 _geometry_3d_box(V2·V4)가 먼저 본다.
+    if structure is not None and not issues and structure.dimension in (2, 3):
         issues.extend(_mosfet_issues(structure))
     if issues:
         raise StructureError(source, issues)

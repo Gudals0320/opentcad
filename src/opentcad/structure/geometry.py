@@ -164,7 +164,7 @@ def box_cells(structure: Structure) -> tuple[dict[str, np.ndarray], np.ndarray]:
 def region_node_counts(structure: Structure) -> tuple[dict[str, int], int]:
     """3D 상자 모드의 영역별 노드 수(그 영역 칸의 꼭짓점, box_mesh.BoxMesh.region_nodes와 같다)와 총 3D 노드 수.
 
-    사면체 배열을 만들지 않고 칸 분류만으로 셈다(sim check의 메모리를 낮게).
+    사면체 배열을 만들지 않고 칸 분류만으로 센다(sim check의 메모리를 낮게).
     """
     _, cells = box_cells(structure)
     counts = {}

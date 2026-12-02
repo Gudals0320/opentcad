@@ -82,19 +82,23 @@ def _sweep_line(entry) -> str:
 
 
 def _semiconductor_stats(structure: Structure) -> dict[str, AxisStats]:
-    """MOSFET 반도체 영역 안 노드의 축별 통계(x, y)."""
+    """MOSFET 반도체 영역 안 노드의 축별 통계(x, y). 3D 상자 모드는 z도 있고 반도체 상자(검증 R4로 하나)를 본다."""
     geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)
-    semiconductor = next(r for r in structure.regions if r.name == geometry.semiconductor_region)
+    if structure.box3d:
+        owned = region_boxes(structure)
+    else:
+        owned = [(k, (r.x, r.y)) for k, r in enumerate(structure.regions)]
+    k = next(k for k, r in enumerate(structure.regions) if r.name == geometry.semiconductor_region)
+    semiconductor = next(box for owner, box in owned if owner == k)
     # 반도체 범위 경계는 검증(D-5)과 같은 허용치로 복제 노드에 맞춘 뒤 닫힌 범위로 센다.
     # 허용치는 검증과 같이 영역 범위 기준 소자 크기에 비례한다(마지막 메쉬 노드 기준이 아니다).
     tol = LENGTH_REL_TOL * max(
-        max(getattr(r, axis)[1] for r in structure.regions) - min(getattr(r, axis)[0] for r in structure.regions)
-        for axis in ("x", "y")
+        max(box[a][1] for _, box in owned) - min(box[a][0] for _, box in owned) for a in range(len(nodes))
     )
     found = {}
-    for axis in ("x", "y"):
-        lo, hi = (snap(v, nodes[axis], tol) for v in getattr(semiconductor, axis))
+    for a, axis in enumerate(nodes):
+        lo, hi = (snap(v, nodes[axis], tol) for v in semiconductor[a])
         found[axis] = axis_stats(nodes[axis], lo, hi)
     return found
 
@@ -234,7 +238,7 @@ def _load(path: str) -> Structure | None:
 
 
 def _child_line(child: BatchChild) -> str:
-    """목록 검사의 자식 한 줄(E-14). MOSFET: 레이블, L, drain 바이어스, Si 노드 x×y, 요청 점 수.
+    """목록 검사의 자식 한 줄(E-14). MOSFET: 레이블, L, drain 바이어스, Si 노드 x×y(3D 상자 모드는 x×y×z), 요청 점 수.
     다이오드(1D): 레이블, 스윕 전극, 1D 노드 수, 요청 점 수."""
     structure = child.structure
     entry = structure.solve[0]
@@ -247,7 +251,7 @@ def _child_line(child: BatchChild) -> str:
             bias = f"drain {(entry.bias or {}).get(drain, 0.0):g} V"
         stats = _semiconductor_stats(structure)
         return (f"  {child.label}: L = {format_length(mosfet_geometry(structure).L)}, {bias}, "
-                f"Si 노드 {stats['x'].n_nodes} × {stats['y'].n_nodes}, {points}점")
+                f"Si 노드 {' × '.join(str(s.n_nodes) for s in stats.values())}, {points}점")
     nodes = line_nodes([(line.at, line.spacing) for line in structure.mesh.x])
     return f"  {child.label}: 스윕 전극 {entry.sweep.contact}, 1D 노드 {len(nodes)}, {points}점"
 

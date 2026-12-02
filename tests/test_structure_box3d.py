@@ -21,7 +21,8 @@ import yaml
 from opentcad import cli
 from opentcad.structure import axis_nodes, interfaces, load_structure, validate_structure
 from opentcad.structure import box_mesh
-from opentcad.structure.geometry import contact_region, region_boxes, region_node_counts
+from opentcad.structure.batch import load_batch
+from opentcad.structure.geometry import contact_region, mosfet_geometry, region_boxes, region_node_counts
 from opentcad.structure.mesh import SLIVER_ABS, slivers
 from opentcad.structure.mesh import axis_nodes as line_nodes
 from opentcad.units import format_length
@@ -273,6 +274,50 @@ def test_sim_check_상자_요약(capsys):
 def test_sim_check_상자_거부는_입력_오류(path, message, capsys):
     assert cli.main(["check", str(path)]) == 1  # EXIT_INPUT(구조 검사 실패)
     assert capsys.readouterr().err.splitlines() == [f"{path}: {message}"]
+
+
+# 상자 모드 소자 기하(_mosfet_geometry_box)가 정하지 못하는 MOSFET은 검사가 거부한다(앞 검사는 모두 통과한다).
+# 기준 GAA의 도핑: 0 acceptor, 1 source 쪽 donor x [0, 20 nm], 2 drain 쪽 donor x [40, 60 nm].
+BOX_GEOMETRY_REJECTIONS = [
+    ("source-n+없음", {"doping": [G["doping"][0], G["doping"][2]]},
+     ("device.source", "source 전극에 맞는 n+ 상자를 하나로 정할 수 없다(후보 0개)")),
+    ("source-n+둘", {"doping": [*G["doping"], G["doping"][1]]},
+     ("device.source", "source 전극에 맞는 n+ 상자를 하나로 정할 수 없다(후보 2개)")),
+    ("L이0", {"doping.1.x": ["0 nm", "40 nm"]},
+     ("device", f"채널 길이 L이 0 이하다: source n+ 상자와 drain n+ 상자 사이가 {0.0:.6g} cm")),
+]
+
+
+@pytest.mark.parametrize("edits, expected", [pytest.param(e, x, id=i) for i, e, x in BOX_GEOMETRY_REJECTIONS])
+def test_상자_모드_MOSFET_기하를_정할_수_없으면_거부(edits, expected):
+    assert [(i.loc, i.message) for i in issues_of(apply_edits(G, edits))] == [expected]
+
+
+def test_sim_check_상자_모드_기하_거부는_입력_오류(tmp_path, capsys):
+    path = tmp_path / "no-source-n.yaml"
+    path.write_text(yaml.safe_dump(apply_edits(G, BOX_GEOMETRY_REJECTIONS[0][1]), allow_unicode=True), encoding="utf-8")
+    loc, message = BOX_GEOMETRY_REJECTIONS[0][2]
+    assert cli.main(["check", str(path)]) == 1  # EXIT_INPUT(구조 검사 실패), Traceback이 아니다
+    assert capsys.readouterr().err.splitlines() == [f"{path}: {loc}: {message}"]
+
+
+def test_sim_check_상자_모드_자식_목록(capsys):
+    path = DATA / "nano-dry.yaml"
+    spec = load_batch(path)
+    assert cli.main(["check", str(path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"{spec.name}: 목록 검사 통과, 자식 {len(spec.children)}개"
+    for child in spec.children:
+        structure = child.structure
+        assert structure.box3d
+        nodes = axis_nodes(structure)
+        k = next(k for k, r in enumerate(structure.regions) if r.material == "Si")
+        (box,) = [b for owner, b in region_boxes(structure) if owner == k]
+        counts = [int(((nodes[a] >= lo - 1e-3 * NM) & (nodes[a] <= hi + 1e-3 * NM)).sum()) for a, (lo, hi) in zip("xyz", box)]
+        found = [line for line in lines if line.startswith(f"  {child.label}: ")]
+        assert len(found) == 1, lines
+        assert f"L = {format_length(mosfet_geometry(structure).L)}" in found[0]
+        assert f"Si 노드 {' × '.join(map(str, counts))}, " in found[0], found[0]
 
 
 def test_sim_check_상자_모드는_devsim을_불러오지_않는다(tmp_path):
