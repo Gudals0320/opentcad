@@ -23,7 +23,7 @@ k = 0, 1, 2). 원본 주석은 "방향의 크기만 바꾸므로 도함수가 �
 
 Ĵ_x = J_x / |J|, Ĵ_y = J_y / |J|  (`<low_curr>_norm_x`, `<low_curr>_norm_y`)
 
-도함수는 `create_element_model_derivative_2d`(`diff`만, `simplify` 없음)가 만든다. 변수는 Electrons, Holes, Potential.
+도함수는 `create_element_model_derivative`(`diff`만, `simplify` 없음)가 만든다. 변수는 Electrons, Holes, Potential.
 
 **식 3 (평행 전계)** — mos_physics.py:110-124
 

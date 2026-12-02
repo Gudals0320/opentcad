@@ -11,6 +11,8 @@
 ``model_compare``), 배치 카드를 S4-4·S4-5(``run_cards_compare``)로 바꾼다. 4a L 추출과 S4-1…S4-3은 만들지 않는다.
 폭 비교 배치(``width_compare``가 있는 목록, 5단계)는 배치 추출을 ``write_width_extraction``(batch-extract.json ``width_compare``),
 배치 카드를 S5-1…S5-4(``run_cards_width``)로 바꾼다.
+나노 배치(``nano``가 있는 목록, 6단계)는 배치 추출을 ``write_nano_extraction``(batch-extract.json ``nano``),
+배치 카드를 S6-1…S6-4(``run_cards_nano``)로 바꾼다.
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 작업은 큰 것부터 띄우고(LPT) ``threads``를 주지 않으면 돌고 있는 자식의 스레드 수를 띄울 때·끝날 때마다 공유 값으로 다시 나눠
@@ -54,19 +56,22 @@ from opentcad.results import (
     write_batch_meta,
     write_comparison_extraction,
 )
-from opentcad.results.batch import LENGTH_RTOL, load_batch_meta, write_width_extraction
+from opentcad.results.batch import LENGTH_RTOL, load_batch_meta, write_nano_extraction, write_width_extraction
 from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
-from opentcad.structure.batch import _RESERVED_LABELS, WidthEntry
+from opentcad.structure.batch import _RESERVED_LABELS, NanoEntry, WidthEntry
+from opentcad.structure.geometry import region_node_counts
 from opentcad.structure.mesh import TOLERANCE
 from opentcad.structure.schema import MeshLine, RunName
 from opentcad.verify import (
     Card,
     run_cards_batch,
     run_cards_compare,
+    run_cards_nano,
     run_cards_width,
     write_verify_batch,
     write_verify_compare,
+    write_verify_nano,
     write_verify_width,
 )
 from opentcad.verify.cards_compare import DG_DIODE_RANGE, II_DIODE_RANGE
@@ -82,13 +87,23 @@ NOT_REGISTERED = "기준 실패로 등록 안 함"
 # 3D: M = MEMORY_BASE_GIB + MEMORY_3D_REF_GIB × (N / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT. 꼴(지수 1.24, 7.4만 노드 기준)은
 #   devsim-parallel "3D와 지표 추출"의 perf-3d이고, 계수는 계획 실측(Si 79,050 노드 7.74–8.39 GB, 약 42,000 노드
 #   4.36 GiB(4.68 GB))에 맞췄다. 표의 모든 실측 행에서 어림 ≥ 실측이다(tests/test_batch_memory.py).
+# 3D 상자 모드(6단계): N = 전체 노드(반도체 + 절연체, ``_semiconductor_nodes``)이고 같은 3D 꼴의 둘째 항에 모델 계수를 곱한다:
+#   density gradient MEMORY_3D_DG_FACTOR, element 전류(continuity.electron_element, 정공 element는 이것을 requires) MEMORY_3D_ELEMENT_FACTOR.
+#   근거는 계획 기록 m6-plan-measurements.md(프로세스 최대 private, extended, 스레드 6): 상자 Kuhn 시제품 gaa20 57,755 노드 5.04 GiB·
+#   DG 7.03, fin20 74,145 5.39, gaa1000 66,689 5.57·DG 7.78, 1/4 gaa20 DG 15,435 2.14 GiB. DG/끔 비가 1.395·1.397이라 1.4로 둔다.
+#   element 계수는 6a devsim_3dmos(element 전자·정공, Klaassen) cubit01 35,244 노드 6.51 GiB와 cubit02 68,845 노드
+#   extended 13.23 GiB(double 8.19)가 어림 이하가 되는 가장 작은 둥근 값(필요 1.89·1.94) 2.0이다.
+#   늘이기 3D(상자 모드가 아닌 3D)는 이 계수를 쓰지 않아 예전 어림 그대로다.
 MEMORY_BASE_GIB = 1.55
 MEMORY_PER_KNODE_GIB = 0.055
 MEMORY_ELEMENT_PER_KNODE_GIB = 0.05
 MEMORY_3D_REF_GIB = 6.57
 MEMORY_3D_REF_NODES = 74_000
 MEMORY_3D_EXPONENT = 1.24
+MEMORY_3D_DG_FACTOR = 1.4
+MEMORY_3D_ELEMENT_FACTOR = 2.0
 ELEMENT_MODEL = "continuity.electron_element"
+DG_MODEL = "density_gradient.electron"
 # 4a 실측: 동시 12에서 private 합계 27.0 GB·가용 4.15 GB, 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다.
 MEMORY_RESERVE_GIB = 4.0
 MESH_CHECK_JOBS_CAP = 6
@@ -118,10 +133,17 @@ def thread_distribution(costs: Sequence[int], budget: int) -> list[int]:
     return shares
 
 
-def task_memory_gib(nodes: int, dimension: int, models: Sequence[str]) -> float:
-    """반도체 영역 노드 수·차원·모델로 작업 하나의 메모리를 GiB로 어림한다(B-16 고침, 식과 근거는 위 상수 주석)."""
+def task_memory_gib(nodes: int, dimension: int, models: Sequence[str], box: bool = False) -> float:
+    """노드 수·차원·모델로 작업 하나의 메모리를 GiB로 어림한다(B-16 고침, 식과 근거는 위 상수 주석).
+
+    ``box``면 3D 상자 모드라 ``nodes``는 전체 노드이고 DG·element 계수를 곱한다. 아니면 반도체 영역 노드다.
+    """
     if dimension == 3:
-        return MEMORY_BASE_GIB + MEMORY_3D_REF_GIB * (nodes / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT
+        scale = 1.0
+        if box:
+            scale *= MEMORY_3D_DG_FACTOR if DG_MODEL in models else 1.0
+            scale *= MEMORY_3D_ELEMENT_FACTOR if ELEMENT_MODEL in models else 1.0
+        return MEMORY_BASE_GIB + scale * MEMORY_3D_REF_GIB * (nodes / MEMORY_3D_REF_NODES) ** MEMORY_3D_EXPONENT
     per_knode = MEMORY_PER_KNODE_GIB + (MEMORY_ELEMENT_PER_KNODE_GIB if ELEMENT_MODEL in models else 0.0)
     return MEMORY_BASE_GIB + per_knode * (nodes / 1000)
 
@@ -188,7 +210,13 @@ def _axis_region_nodes(lines: Sequence[MeshLine], span: tuple[float, float], mes
 
 
 def _semiconductor_nodes(structure: Structure, mesh: str) -> int:
-    """1D·2D·3D 실행의 반도체 영역 노드 수를 축별로 센다. 3D는 x–y 단면 노드 × z 노드 층(``n_layers`` + 1)이다."""
+    """1D·2D·3D 실행의 반도체 영역 노드 수를 축별로 센다. 3D는 x–y 단면 노드 × z 노드 층(``n_layers`` + 1)이다.
+
+    3D 상자 모드는 box_mesh 영역 노드 수의 합(반도체 + 절연체, 계면 노드는 영역마다 센다)이다. 상자 구조는
+    산화막이 채널을 두르고 절연체 노드가 적지 않아 반도체만 세면 모자라므로, 메모리 어림(``task_memory_gib``)은 전체 노드로 잰다.
+    """
+    if structure.box3d:
+        return sum(region_node_counts(structure)[0].values())
     if structure.dimension == 1:
         # 1D 조립은 첫째·마지막 메쉬 선을 영역의 양 끝으로 쓴다.
         return sum(1 for _ in _axis_positions(structure.mesh.x))
@@ -228,7 +256,8 @@ def memory_jobs(tasks: Sequence[_Task], mesh_check: bool) -> dict:
     """시작 전 가용 메모리와 큰 작업부터의 합계로 메모리 한도를 정한다(B-16)."""
     available = available_memory_gib()
     estimates = [
-        task_memory_gib(task.nodes, task.structure.dimension, task.structure.physics.models) for task in tasks
+        task_memory_gib(task.nodes, task.structure.dimension, task.structure.physics.models, bool(task.structure.box3d))
+        for task in tasks
     ]
     used, fits = 0.0, 0
     for estimate in sorted(estimates, reverse=True):
@@ -492,6 +521,7 @@ def run_batch(
     reference: Mapping[str, ReferenceDir] | None = None,
     diagnostic: Sequence[str] = (),
     width_compare: Sequence[WidthEntry] = (),
+    nano: NanoEntry | None = None,
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
@@ -506,6 +536,9 @@ def run_batch(
     ``width_compare``(``BatchSpec``의 같은 이름 필드)가 있으면 폭 비교 배치다: batch.json에 ``width_compare: [{"3d", "2d"}]``를 남기고
     배치 추출·카드는 폭 비교 쪽(``write_width_extraction``, S5-1…S5-4)이다. 종료 코드 규칙은 같다(경고 카드 S5-4는 넣지 않는다).
     모델 비교 키와 함께 주면 ValueError다.
+    ``nano``(``BatchSpec``의 같은 이름 필드)가 있으면 나노 배치다: batch.json에 ``nano: {long: {off, dg} | null, short: [{lin, sat}]}``를 남기고
+    배치 추출·카드는 나노 쪽(``write_nano_extraction``, S6-1…S6-4)이다. 종료 코드 규칙은 같다(경고 카드 S6-4는 넣지 않는다).
+    모델 비교·폭 비교 키와 함께 주면 ValueError다.
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
@@ -513,6 +546,8 @@ def run_batch(
     comparing = bool(compare or reference or diagnostic)
     if comparing and width_compare:
         raise ValueError("width_compare는 compare·reference·diagnostic과 함께 쓸 수 없다")
+    if nano is not None and (comparing or width_compare):
+        raise ValueError("nano는 compare·reference·diagnostic·width_compare와 함께 쓸 수 없다")
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
         raise ValueError("mesh_check는 dimension 2 MOSFET 자식이 있어야 한다")
@@ -575,6 +610,9 @@ def run_batch(
         meta["diagnostic"] = list(diagnostic)
     if width_compare:
         meta["width_compare"] = [{"3d": e.three_d, "2d": e.two_d} for e in width_compare]
+    if nano is not None:
+        meta["nano"] = {"long": None if nano.long is None else dict(zip(("off", "dg"), nano.long, strict=True)),
+                        "short": [{"lin": lin, "sat": sat} for lin, sat in nano.short]}
     write_batch_meta(batch_dir, meta)
     try:
         _run_pool(schedule, jobs, None if dynamic else threads)
@@ -604,6 +642,10 @@ def run_batch(
             write_width_extraction(batch_dir)
             cards = run_cards_width(batch_dir)
             write_verify_width(batch_dir, cards)
+        elif nano is not None:
+            write_nano_extraction(batch_dir)
+            cards = run_cards_nano(batch_dir)
+            write_verify_nano(batch_dir, cards)
         else:
             write_batch_extraction(batch_dir)
             cards = run_cards_batch(batch_dir)

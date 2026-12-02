@@ -44,7 +44,7 @@ def test_data_layers_do_not_import_devsim():
         "opentcad.physics.klaassen, opentcad.physics.current_direction, opentcad.physics.philips_surface, "
         "opentcad.physics.velocity_saturation, opentcad.physics.element_continuity, "
         "opentcad.physics.contacts, opentcad.physics.interfaces, "
-        "opentcad.units\n"
+        "opentcad.structure.box_mesh, opentcad.units, opentcad.verify.cards_nano\n"
         "assert 'devsim' not in sys.modules, '데이터 레이어가 devsim을 불러왔다'\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, stdin=subprocess.DEVNULL)

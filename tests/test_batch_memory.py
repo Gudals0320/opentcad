@@ -77,3 +77,63 @@ def test_element_current_raises_only_two_dimensional_slope():
     gain = batch.task_memory_gib(10_000, 2, vs) - batch.task_memory_gib(10_000, 2, off)
     assert gain == pytest.approx(batch.MEMORY_ELEMENT_PER_KNODE_GIB * 10)
     assert batch.task_memory_gib(10_000, 3, vs) == batch.task_memory_gib(10_000, 3, off)
+
+
+# 3D 상자 모드 어림(계획 m6-nano 할 일 11): (이름, 전체 노드 수, 모델, 실측 GiB). 출처는 계획 기록 m6-plan-measurements.md
+# (프로세스 최대 private, extended·스레드 6, 6a cubit02 double만 double). 6a는 devsim_3dmos Gmsh 메쉬(element 전자·정공, Klaassen)로
+# element 계수의 근거다. 노드 수는 기록의 값이다(상자 구조 파일은 예제 할 일의 몸이다).
+BOX_BASE = ("poisson", "continuity", "srh", "mobility.constant")
+BOX_DG = (*BOX_BASE, batch.DG_MODEL)
+ELEMENT_EH = ("poisson", "continuity", "srh", "mobility.klaassen", batch.ELEMENT_MODEL, "continuity.hole_element")
+BOX_ROWS = [
+    ("gaa20", 57_755, BOX_BASE, 5.04),
+    ("gaa20-dg", 57_755, BOX_DG, 7.03),
+    ("fin20", 74_145, BOX_BASE, 5.39),
+    ("gaa1000", 66_689, BOX_BASE, 5.57),
+    ("gaa1000-dg", 66_689, BOX_DG, 7.78),
+    ("gaa20q-dg", 15_435, BOX_DG, 2.14),
+    ("6a-cubit01-extended", 35_244, ELEMENT_EH, 6.51),
+    ("6a-cubit02-double", 68_845, ELEMENT_EH, 8.19),
+    ("6a-cubit02-extended", 68_845, ELEMENT_EH, 13.23),
+]
+
+
+@pytest.mark.parametrize(("name", "nodes", "models", "measured"), BOX_ROWS, ids=[row[0] for row in BOX_ROWS])
+def test_box_estimate_covers_measured_memory(name, nodes, models, measured):
+    estimate = batch.task_memory_gib(nodes, 3, models, box=True)
+    assert measured <= estimate, (name, nodes, estimate)
+
+
+def test_box_factors_follow_the_formula_and_leave_extrusion_unchanged():
+    """상자 모드는 3D 항에 DG·element 계수를 곱하고, 늘이기 3D(box 거짓)는 모델과 상관없이 예전 어림이다."""
+    nodes = 50_000
+    term = batch.MEMORY_3D_REF_GIB * (nodes / batch.MEMORY_3D_REF_NODES) ** batch.MEMORY_3D_EXPONENT
+    assert batch.task_memory_gib(nodes, 3, BOX_BASE, box=True) == pytest.approx(batch.MEMORY_BASE_GIB + term)
+    assert batch.task_memory_gib(nodes, 3, BOX_DG, box=True) == pytest.approx(
+        batch.MEMORY_BASE_GIB + batch.MEMORY_3D_DG_FACTOR * term)
+    assert batch.task_memory_gib(nodes, 3, ELEMENT_EH, box=True) == pytest.approx(
+        batch.MEMORY_BASE_GIB + batch.MEMORY_3D_ELEMENT_FACTOR * term)
+    for models in (BOX_DG, ELEMENT_EH):
+        assert batch.task_memory_gib(nodes, 3, models) == batch.task_memory_gib(nodes, 3, BOX_BASE)
+
+
+def test_box_mode_nodes_are_region_node_sum():
+    """3D 상자 모드: 배치가 세는 노드 = 영역 노드 합(반도체 + 절연체, 계면 노드는 영역마다).
+
+    tiny-box-gaa에서 따로 센다: Si는 Si 상자 안 격자점(축별 곱), 산화막은 게이트 x 구간 × (산화막 바깥 y–z 사각형 안 격자점
+    − Si y–z 사각형의 열린 안쪽 격자점)(산화막 상자 넷이 Si를 두른 고리라 고리 칸의 꼭짓점이 이 점들이다).
+    """
+    structure = load_structure(ROOT / "tests" / "data" / "stage6" / "tiny-box-gaa.yaml")
+    nodes = {axis: axis_nodes([(line.at, line.spacing) for line in getattr(structure.mesh, axis)]) for axis in "xyz"}
+    si = next(r for r in structure.regions if r.name == "si")
+    ox = next(r for r in structure.regions if r.name == "ox")
+    tol = 1e-12
+
+    def within(axis, span, *, open_=False):
+        return [n for n in nodes[axis] if (span[0] + tol < n < span[1] - tol if open_ else span[0] - tol <= n <= span[1] + tol)]
+
+    si_nodes = len(within("x", si.x)) * len(within("y", si.y)) * len(within("z", si.z))
+    gate_x = (min(b.x[0] for b in ox.boxes), max(b.x[1] for b in ox.boxes))
+    outer = [(min(b.y[0] for b in ox.boxes), max(b.y[1] for b in ox.boxes)), (min(b.z[0] for b in ox.boxes), max(b.z[1] for b in ox.boxes))]
+    ring = len(within("y", outer[0])) * len(within("z", outer[1])) - len(within("y", si.y, open_=True)) * len(within("z", si.z, open_=True))
+    assert batch._semiconductor_nodes(structure, "base") == si_nodes + len(within("x", gate_x)) * ring

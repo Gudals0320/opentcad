@@ -31,8 +31,8 @@ TABLE = [
     ("continuity", ("poisson",), None, {1, 2, 3}, "continuity.md"),
     ("srh", ("continuity",), None, {1, 2, 3}, "srh.md"),
     ("mobility.constant", ("continuity",), "mobility.bulk", {1, 2, 3}, "mobility_constant.md"),
-    ("mobility.klaassen", ("continuity",), "mobility.bulk", {1, 2}, "klaassen.md"),
-    ("continuity.electron_element", ("continuity",), None, {2}, "element_continuity.md"),
+    ("mobility.klaassen", ("continuity",), "mobility.bulk", {1, 2, 3}, "klaassen.md"),
+    ("continuity.electron_element", ("continuity",), None, {2, 3}, "element_continuity.md"),
     (
         "mobility.philips_surface",
         ("mobility.klaassen", "continuity.electron_element"),
@@ -45,7 +45,8 @@ TABLE = [
     ("statistics.fermi_dirac", ("continuity",), None, {1, 2}, "fermi_dirac.md"),
     ("velocity_saturation.philips_fulljac", ("continuity.electron_element",), None, {2}, "velocity_saturation.md"),
     ("impact_ionization.vanoverstraeten", ("continuity",), None, {1, 2}, "impact_ionization.md"),
-    ("density_gradient.electron", ("continuity",), None, {1, 2}, "density_gradient.md"),
+    ("density_gradient.electron", ("continuity",), None, {1, 2, 3}, "density_gradient.md"),
+    ("continuity.hole_element", ("continuity.electron_element",), None, {2, 3}, "element_continuity.md"),
 ]
 
 KLA_2D = [
@@ -181,6 +182,43 @@ REJECTIONS = [
         [("5", "'velocity_saturation.philips_fulljac'는 'velocity_saturation.philips'와 함께 쓸 수 없다(같은 모델의 두 Jacobian)")],
         id="배타-두Jacobian-순서바꿈",
     ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.klaassen", "continuity.hole_element"],
+        3,
+        [("3", "'continuity.hole_element'는 'continuity.electron_element'가 필요하다")],
+        id="R4-정공요소-전자요소없음-3D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "continuity.hole_element"],
+        1,
+        [
+            ("3", "'continuity.electron_element'는 2D·3D에서만 쓴다"),
+            ("4", "'continuity.hole_element'는 2D·3D에서만 쓴다"),
+        ],
+        id="R7-요소연속-1D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.klaassen", "continuity.electron_element", "mobility.philips_surface"],
+        3,
+        [("4", "'mobility.philips_surface'는 2D에서만 쓴다")],
+        id="R7-표면이동도-3D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.constant", "continuity.electron_element", "velocity_saturation.philips"],
+        3,
+        [("4", "'velocity_saturation.philips'는 2D에서만 쓴다")],
+        id="R7-속도포화-3D",
+    ),
+    pytest.param(
+        ["poisson", "continuity", "mobility.klaassen", "continuity.electron_element", "continuity.hole_element",
+         "impact_ionization.vanoverstraeten"],
+        2,
+        [
+            ("5", "'impact_ionization.vanoverstraeten'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다"),
+            ("5", "'impact_ionization.vanoverstraeten'는 'continuity.hole_element'(요소 정공 전류)와 함께 쓸 수 없다"),
+        ],
+        id="R8-정공요소도-edge전용과배타",
+    ),
 ]
 
 
@@ -200,8 +238,10 @@ def test_조합_규칙_거부(names, dimension, expected):
         (["poisson", "continuity", "srh", "mobility.klaassen"], 1),
         (KLA_2D, 2),
         ([*KLA_2D[:-1], "velocity_saturation.philips_fulljac"], 2),
+        (["poisson", "continuity", "srh", "mobility.klaassen", "continuity.electron_element", "continuity.hole_element"], 3),
+        ([*KLA_2D, "continuity.hole_element"], 2),
     ],
-    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D", "kla7모델-fulljac-2D"],
+    ids=["기준4모델-1D", "srh끔-1D", "klaassen-1D", "kla7모델-2D", "kla7모델-fulljac-2D", "6a-bulk-3D", "kla7+정공요소-2D"],
 )
 def test_조합_통과(names, dimension):
     assert check(names, dimension) == []
@@ -252,7 +292,7 @@ def test_R8_요소_전류가_없거나_1D면_통과하고_R7만_말한다(monkey
     assert check([*BASE_2D, "fake.edge_only"], 2) == []
     assert check([*BASE_2D, "fake.edge_only"], 1) == []
     issues = check([*BASE_2D, "continuity.electron_element", "fake.edge_only"], 1)
-    assert [m for _, m in issues] == ["'continuity.electron_element'는 2D에서만 쓴다"]
+    assert [m for _, m in issues] == ["'continuity.electron_element'는 2D·3D에서만 쓴다"]
 
 
 def test_R9_density_gradient는_Boltzmann_전용_상대와_함께_거부된다(monkeypatch):
@@ -314,8 +354,32 @@ def test_R8_R9_실제_이름_DG는_요소_전류_FD_BGN과_함께_거부되고_I
         assert check([*BASE_2D, "srh", partner, dg], 1) == [("5", message)]
         assert check([*BASE_2D, "srh", dg, partner], 1) == [("5", message)]  # 위치는 뒤에 나온 모델의 번호
     for names, dimension in (([*BASE_2D, dg], 1), ([*BASE_2D, "srh", dg], 2), ([*BASE_2D, models.IMPACT_IONIZATION, dg], 1),
-                             ([*BASE_2D, dg, models.IMPACT_IONIZATION], 2)):
+                             ([*BASE_2D, dg, models.IMPACT_IONIZATION], 1)):  # 2D 이상은 R11이 거부한다
         assert check(names, dimension) == [], names
+
+
+DG_II_2D = Path(__file__).resolve().parent / "data" / "stage6" / "dg-ii-2d.yaml"
+DG_II_REJECT = "density_gradient.electron과 impact_ionization.*은 함께 쓸 수 없다(edge 부피 모델 파라미터를 나눠 써 DG 항이 바뀐다)"
+
+
+def test_R11_2D에서_density_gradient와_충돌_이온화는_함께_거부되고_1D와_단독은_통과한다(capsys):
+    """두 조립이 영역 파라미터 edge_node0·1_volume_model 하나를 나눠 써, 나중의 충돌 이온화가 DG edge 부피(0.5·EC·EL)를
+    2D 내장 계수 0.25로 되돌린다(density_gradient.md 식 2·알려진 한계, impact_ionization.md 식 4). 1D는 두 계수가 0.5로 같다."""
+    from opentcad import cli
+    from opentcad.structure import StructureError, load_structure
+
+    dg, ii = models.DENSITY_GRADIENT, models.IMPACT_IONIZATION
+    assert check([*BASE_2D, dg, ii], 2) == [("4", DG_II_REJECT)]
+    assert check([*BASE_2D, ii, "srh", dg], 2) == [("5", DG_II_REJECT)]  # 위치는 뒤에 나온 모델의 번호
+    for names, dimension in (([*BASE_2D, dg, ii], 1), ([*BASE_2D, ii, dg], 1), ([*BASE_2D, dg], 2), ([*BASE_2D, ii], 2)):
+        assert check(names, dimension) == [], (names, dimension)
+    assert check([*BASE_2D, dg, ii], 3) == [("4", f"'{ii}'는 1D·2D에서만 쓴다")]  # 3D에서 못 쓰는 II는 R7만 말한다
+
+    with pytest.raises(StructureError) as exc:
+        load_structure(DG_II_2D)
+    assert [(i.loc, i.message) for i in exc.value.issues] == [("physics.models.5", DG_II_REJECT)]
+    assert cli.main(["check", str(DG_II_2D)]) == 1
+    assert DG_II_REJECT in capsys.readouterr().err
 
 
 def test_R10_실제_이름_BGN은_도핑이_없는_구간을_거부한다():
@@ -363,4 +427,6 @@ def test_R8_R9_거부_순서는_카탈로그_순서이고_해시_시드와_무�
     edge = [name for name in catalog if name in models.EDGE_ONLY]
     assert [m.split("'")[1] for _, m in r8 if "continuity.electron_element" in m] == edge  # R8: 요소 전류와 함께 쓸 수 없는 모델이 카탈로그 순서로
     partners = [name for name in catalog if name in models.BOLTZMANN_ONLY]
-    assert [m.split("'")[3] for _, m in r9] == partners  # R9: density_gradient와 함께 쓸 수 없는 상대가 카탈로그 순서로
+    r11 = [m for _, m in r9 if m == models.DG_EDGE_VOLUME_REJECT]  # 2D의 DG·II는 R11도 한 번 말한다
+    assert r11 == [models.DG_EDGE_VOLUME_REJECT]
+    assert [m.split("'")[3] for _, m in r9 if m not in r11] == partners  # R9: density_gradient와 함께 쓸 수 없는 상대가 카탈로그 순서로

@@ -682,3 +682,125 @@ def test_width_compare_rejected_by_sim_batch(tmp_path, capsys):
     assert cli.main(["batch", str(path), "--out", str(tmp_path / "out")]) == 1
     assert "mesh.mesher가 gmsh여야 한다" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+# 3D 상자 구조 자식 거부(계획 m6-nano 할 일 8) ------------------------------------------------
+
+STAGE6 = ROOT / "tests" / "data" / "stage6"
+BOX_REJECT = "3D 상자 구조는 폭 비교·L 스윕에 쓰지 않는다"
+
+
+def test_width_compare_rejects_box_child_in_sim_batch(tmp_path, capsys):
+    path = STAGE6 / "box-width-compare.yaml"
+    assert _reject(path) == [("width_compare.0", BOX_REJECT)]
+    assert cli.main(["batch", str(path), "--out", str(tmp_path / "out")]) == 1
+    assert BOX_REJECT in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("model", [models.DENSITY_GRADIENT, "impact_ionization.vanoverstraeten"])
+def test_compare_mosfet_conditions_reject_box_child(model):
+    from opentcad.structure.batch import CompareEntry, _mosfet_conditions
+
+    box = load_structure(STAGE6 / "tiny-box-gaa.yaml")
+    assert box.box3d
+    assert _mosfet_conditions(box, CompareEntry(model, "off", "on")) == BOX_REJECT
+
+
+# nano 블록(계획 m6-nano 할 일 11) ------------------------------------------------------------
+
+NANO_CONFLICT = "nano는 compare·reference·diagnostic·width_compare와 함께 쓸 수 없다"
+NANO_LONG, NANO_LONG_DG, NANO_SHORT = "gaa-long.idvg", "gaa-long-dg.idvg", "gaa-short"
+
+
+def _box_raw(name: str, *, dg: bool = False, solve: list | None = None, temperature: str | None = None) -> dict:
+    """tiny-box-gaa를 이름·모델(dg면 density_gradient.electron을 더한다)·solve·온도만 바꾼 표."""
+    raw = yaml.safe_load((STAGE6 / "tiny-box-gaa.yaml").read_text(encoding="utf-8"))
+    raw["name"] = name
+    if dg:
+        raw["physics"]["models"] = [*raw["physics"]["models"], models.DENSITY_GRADIENT]
+    if solve is not None:
+        raw["solve"] = solve
+    if temperature is not None:
+        raw["temperature"] = temperature
+    return raw
+
+
+def _solve(name: str, drain: str, start: str = "0 V", stop: str = "0.4 V") -> dict:
+    return {"name": name, "bias": {"drain": drain}, "sweep": {"contact": "gate", "from": start, "to": stop, "step": "0.2 V"}}
+
+
+def _nano_list(tmp_path: Path, nano: dict, *, files: dict | None = None, extra: dict | None = None) -> Path:
+    """tmp_path에 장채널 끔·켬(gaa-long, gaa-long-dg)과 단채널 lin·sat(gaa-short) 상자 구조와 nano 목록을 둔다."""
+    files = {
+        "long.yaml": _box_raw("gaa-long"),
+        "long-dg.yaml": _box_raw("gaa-long-dg", dg=True),
+        "short.yaml": _box_raw(NANO_SHORT, solve=[_solve("lin", "0.05 V"), _solve("sat", "0.4 V")]),
+        **(files or {}),
+    }
+    for name, raw in files.items():
+        _put_yaml(tmp_path / name, raw)
+    batch = {"batch_version": 1, "name": "nano", "children": list(files), "nano": nano, **(extra or {})}
+    return _put_yaml(tmp_path / "batch.yaml", batch)
+
+
+GOOD_NANO = {"long": {"off": NANO_LONG, "dg": NANO_LONG_DG}, "short": [{"lin": f"{NANO_SHORT}.lin", "sat": f"{NANO_SHORT}.sat"}]}
+
+
+def test_nano_loads_long_and_short(tmp_path):
+    from opentcad.structure.batch import NanoEntry
+
+    spec = load_batch(_nano_list(tmp_path, GOOD_NANO))
+    assert spec.nano == NanoEntry((NANO_LONG, NANO_LONG_DG), ((f"{NANO_SHORT}.lin", f"{NANO_SHORT}.sat"),))
+    assert (spec.compare, spec.width_compare) == ((), ())
+
+
+def test_nano_absent_is_none(spec):
+    assert spec.nano is None
+
+
+@pytest.mark.parametrize(("nano", "files", "extra", "issues"), [
+    ({"long": {"off": NANO_LONG, "dg": "nothere.idvg"}}, None, None, [("nano.long.dg", "없는 자식 레이블이다: 'nothere.idvg'")]),
+    ({"short": [{"lin": f"{NANO_SHORT}.lin", "sat": "nothere.sat"}]}, None, None,
+     [("nano.short.0.sat", "없는 자식 레이블이다: 'nothere.sat'")]),
+    ({"long": {"off": NANO_LONG_DG, "dg": NANO_LONG}}, None, None,
+     [("nano.long.off", f"long.off에 {models.DENSITY_GRADIENT}가 켜져 있다"),
+      ("nano.long.dg", f"long.dg에 {models.DENSITY_GRADIENT}가 없다")]),
+    ({"long": {"off": NANO_LONG, "dg": NANO_LONG}}, None, None, [("nano.long.dg", f"long.dg에 {models.DENSITY_GRADIENT}가 없다")]),
+    ({"long": {"off": NANO_LONG, "dg": NANO_LONG_DG}}, {"long-dg.yaml": _box_raw("gaa-long-dg", dg=True, temperature="310 K")}, None,
+     [("nano.long", "density gradient 모델과 name 외에 두 자식 구조가 다르다: temperature")]),
+    ({"short": [{"lin": f"{NANO_SHORT}.lin", "sat": f"{NANO_SHORT}.sat"}]},
+     {"short.yaml": _box_raw(NANO_SHORT, solve=[_solve("lin", "0.1 V"), _solve("sat", "0.4 V")])}, None,
+     [("nano.short.0.lin", "lin의 고정 drain 바이어스가 0.05 V가 아니다: 0.1 V")]),
+    ({"short": [{"lin": f"{NANO_SHORT}.lin", "sat": f"{NANO_SHORT}.sat"}]},
+     {"short.yaml": _box_raw(NANO_SHORT, solve=[_solve("lin", "0.05 V"), _solve("sat", "0.5 V")])}, None,
+     [("nano.short.0.sat", "sat의 V_g 스윕 격자에 0 V와 V_DD(= 고정 drain 0.5 V)가 있어야 한다: 없는 점 0.5 V")]),
+    (GOOD_NANO, None, {"diagnostic": [NANO_LONG]}, [("nano", NANO_CONFLICT)]),
+    ({}, None, None, [("nano", "long과 short 중 하나 이상이 있어야 한다")]),
+])
+def test_nano_rejects(tmp_path, nano, files, extra, issues):
+    assert _reject(_nano_list(tmp_path, nano, files=files, extra=extra)) == issues
+
+
+def test_nano_rejects_child_that_is_not_box_mode(tmp_path):
+    tiny3d = yaml.safe_load((STAGE5 / "tiny3d.yaml").read_text(encoding="utf-8"))
+    path = _nano_list(tmp_path, {"short": [{"lin": f"{W3D}.lin", "sat": f"{W3D}.sat"}]}, files={"tiny3d.yaml": tiny3d})
+    assert _reject(path) == [("nano.short.0.lin", "lin 자식은 3D 상자 구조여야 한다"),
+                             ("nano.short.0.sat", "sat 자식은 3D 상자 구조여야 한다")]
+
+
+@pytest.mark.parametrize(("nano", "loc", "word"), [
+    ({"long": {"off": NANO_LONG, "dg": NANO_LONG_DG, "x": 1}}, "nano.long", "x"),
+    ({"short": [{"lin": f"{NANO_SHORT}.lin"}]}, "nano.short.0.sat", "필수"),
+    ({"long": {"off": NANO_LONG, "dg": NANO_LONG_DG}, "mid": []}, "nano", "mid"),
+])
+def test_nano_rejects_malformed_block(tmp_path, nano, loc, word):
+    _assert_issue(_reject(_nano_list(tmp_path, nano)), loc, word)
+
+
+def test_nano_bad_label_rejected_by_sim_batch(tmp_path, capsys):
+    path = STAGE6 / "nano-bad-label.yaml"
+    assert _reject(path) == [("nano.long.dg", "없는 자식 레이블이다: 'tiny-box-gaa-dg.idvg'")]
+    assert cli.main(["batch", str(path), "--out", str(tmp_path / "out")]) == 1
+    assert "nano.long.dg: 없는 자식 레이블이다" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()

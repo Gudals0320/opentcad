@@ -1,0 +1,757 @@
+{
+ "source": {
+  "repo": "devsim_3dmos",
+  "commit": "405b05806c7f8843e21589eccb59024334367cab",
+  "mesh": "ieee/cubit01_interface.gmsh"
+ },
+ "path": "short",
+ "precision": "extended",
+ "relative_error": 1e-12,
+ "parallel": {
+  "threads": 6,
+  "mkl_num_threads": 6,
+  "mkl_cbwr": "AUTO,STRICT"
+ },
+ "groups": [
+  [
+   "drain",
+   "source",
+   "body"
+  ],
+  [
+   "gate"
+  ]
+ ],
+ "attempts": [
+  {
+   "label": "po",
+   "phase": "po",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": 0.0,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 20
+  },
+  {
+   "label": "eq",
+   "phase": "eq",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": 0.0,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 1
+  },
+  {
+   "label": "eq2",
+   "phase": "eq2",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": 0.0,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 1
+  },
+  {
+   "label": "vg_start/gate=-0.025",
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.025,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "vg_start/gate=-0.05",
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.05,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "vg_start/gate=-0.07500000000000001",
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.07500000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "vg_start/gate=-0.1",
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "drain/drain=0.025",
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.025,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "drain/drain=0.05",
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.05,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "drain/drain=0.07500000000000001",
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.07500000000000001,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "drain/drain=0.1",
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=-0.07500000000000001",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.07500000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=-0.05000000000000001",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.05000000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=-0.02500000000000001",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.02500000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=-6.938893903907228e-18",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -6.938893903907228e-18,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=0.024999999999999994",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.024999999999999994,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=0.049999999999999996",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.049999999999999996,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=0.075",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.075,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  },
+  {
+   "label": "gate@vd=0.1/gate=0.1",
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "converged": true,
+   "iterations": 5
+  }
+ ],
+ "points": {
+  "po": {
+   "phase": "po",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": 0.0,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": null
+  },
+  "eq": {
+   "phase": "eq",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": 0.0,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -1.1094182608107773e-50,
+     2.67203543680042e-41
+    ],
+    "drain": [
+     -7.096300423902835e-38,
+     5.683538975405723e-54
+    ],
+    "source": [
+     5.200904090269495e-37,
+     9.30415968158644e-55
+    ]
+   }
+  },
+  "eq2": {
+   "phase": "eq2",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": 0.0,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     3.788700217179859e-51,
+     2.591743261214691e-41
+    ],
+    "drain": [
+     -4.766377999494926e-37,
+     -8.254069878970706e-54
+    ],
+    "source": [
+     3.755972233661248e-37,
+     2.5727906734483375e-55
+    ]
+   }
+  },
+  "vg_start/gate=-0.025": {
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.025,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     4.380159433973307e-51,
+     -1.0887640336488996e-40
+    ],
+    "drain": [
+     8.313713548161444e-38,
+     -6.96301158527526e-54
+    ],
+    "source": [
+     -7.4490550325335696e-37,
+     4.655725463536347e-55
+    ]
+   }
+  },
+  "vg_start/gate=-0.05": {
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.05,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -8.036433476905648e-51,
+     -8.785653845155978e-42
+    ],
+    "drain": [
+     -4.4926636296438473e-38,
+     1.8776875548964422e-54
+    ],
+    "source": [
+     -9.54231233378474e-38,
+     -6.185721170828566e-55
+    ]
+   }
+  },
+  "vg_start/gate=-0.07500000000000001": {
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.07500000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -9.71447205238823e-51,
+     -5.941360106385139e-41
+    ],
+    "drain": [
+     5.309674277331843e-37,
+     1.699855087298525e-54
+    ],
+    "source": [
+     -2.0067726574683433e-37,
+     1.1709205621310663e-54
+    ]
+   }
+  },
+  "vg_start/gate=-0.1": {
+   "phase": "vg_start",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.0,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     2.8688672023165446e-50,
+     2.994964023421155e-42
+    ],
+    "drain": [
+     7.823005434303819e-38,
+     -1.907699490269344e-54
+    ],
+    "source": [
+     -8.051660497953969e-38,
+     1.8391871146281645e-55
+    ]
+   }
+  },
+  "drain/drain=0.025": {
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.025,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -3.1140222187264947e-21,
+     -6.545112797740545e-22
+    ],
+    "drain": [
+     6.863618435241996e-12,
+     9.415126983111678e-25
+    ],
+    "source": [
+     -6.863618431474404e-12,
+     -1.2272524422238762e-36
+    ]
+   }
+  },
+  "drain/drain=0.05": {
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.05,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -4.380388356572297e-21,
+     -1.1390792894139659e-21
+    ],
+    "drain": [
+     1.0496774581134578e-11,
+     1.3000146160164335e-24
+    ],
+    "source": [
+     -1.0496774575616409e-11,
+     -1.9051228014708062e-36
+    ]
+   }
+  },
+  "drain/drain=0.07500000000000001": {
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.07500000000000001,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -4.9301241392970025e-21,
+     -1.52654014556139e-21
+    ],
+    "drain": [
+     1.2779729357804601e-11,
+     1.4365493648858229e-24
+    ],
+    "source": [
+     -1.2779729351349374e-11,
+     -2.3376757621893417e-36
+    ]
+   }
+  },
+  "drain/drain=0.1": {
+   "phase": "drain",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.202200096020681e-21,
+     -1.859852789651777e-21
+    ],
+    "drain": [
+     1.4520017576718216e-11,
+     1.4885752285940693e-24
+    ],
+    "source": [
+     -1.4520017569657652e-11,
+     -2.6677985125141994e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=-0.07500000000000001": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.07500000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.202342823580775e-21,
+     -1.848411633008497e-21
+    ],
+    "drain": [
+     2.8614528085848883e-11,
+     1.4885671311472235e-24
+    ],
+    "source": [
+     -2.8614528078799618e-11,
+     -2.9915868540924253e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=-0.05000000000000001": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.05000000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.20249599636663e-21,
+     -1.839532754322888e-21
+    ],
+    "drain": [
+     5.631754740196885e-11,
+     1.4885590949046515e-24
+    ],
+    "source": [
+     -5.631754739492831e-11,
+     -3.376084333435408e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=-0.02500000000000001": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -0.02500000000000001,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.2026624400128976e-21,
+     -1.832947483807583e-21
+    ],
+    "drain": [
+     1.1066185059543914e-10,
+     1.4885511587909272e-24
+    ],
+    "source": [
+     -1.1066185058840502e-10,
+     -3.838123646822715e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=-6.938893903907228e-18": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": -6.938893903907228e-18,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.2028461765315216e-21,
+     -1.827875019826189e-21
+    ],
+    "drain": [
+     2.170064813569126e-10,
+     1.4885433982192893e-24
+    ],
+    "source": [
+     -2.1700648134988338e-10,
+     -4.4085682968664774e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=0.024999999999999994": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.024999999999999994,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.2030531610617394e-21,
+     -1.823258806108871e-21
+    ],
+    "drain": [
+     4.2445641820787084e-10,
+     1.4885359589426008e-24
+    ],
+    "source": [
+     -4.24456418200846e-10,
+     -5.149419980296254e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=0.049999999999999996": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.049999999999999996,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.203292516110376e-21,
+     -1.818178172723043e-21
+    ],
+    "drain": [
+     8.274590474230708e-10,
+     1.488529121135639e-24
+    ],
+    "source": [
+     -8.274590474160508e-10,
+     -6.185013313147079e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=0.075": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.075,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.2035786069397595e-21,
+     -1.812132351196361e-21
+    ],
+    "drain": [
+     1.6058856512158992e-09,
+     1.4885234183554704e-24
+    ],
+    "source": [
+     -1.605885651208885e-09,
+     -7.755234609570571e-36
+    ]
+   }
+  },
+  "gate@vd=0.1/gate=0.1": {
+   "phase": "gate@vd=0.1",
+   "biases": {
+    "body": 0.0,
+    "drain": 0.1,
+    "drain_ox": 0.0,
+    "gate": 0.1,
+    "source": 0.0,
+    "source_ox": 0.0
+   },
+   "currents": {
+    "body": [
+     -5.2039344488868016e-21,
+     -1.8051405127153473e-21
+    ],
+    "drain": [
+     3.0971195727507375e-09,
+     1.4885198514768576e-24
+    ],
+    "source": [
+     -3.09711957274373e-09,
+     -1.0305262967322696e-35
+    ]
+   }
+  }
+ }
+}

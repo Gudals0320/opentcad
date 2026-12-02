@@ -139,6 +139,7 @@ def test_모델_카탈로그_이름():
         "velocity_saturation.philips_fulljac",
         "impact_ionization.vanoverstraeten",
         "density_gradient.electron",
+        "continuity.hole_element",
     ]
 
 

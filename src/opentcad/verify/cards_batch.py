@@ -247,12 +247,15 @@ def _signature(meta: dict) -> tuple[dict[str, tuple[str, object]], float]:
     drain_start = min((b["x"][0] for b in boxes if 0.5 * sum(b["x"]) >= 0.5 * (left + right)), default=None)
     sig["게이트 겹침"] = ("geom", None if source_end is None or drain_start is None
                       else (source_end - gate[0], gate[1] - drain_start))
-    source, drain, body = (contacts[roles[name]] for name in ("source", "drain", "body"))
-    sig["전극"] = ("geom", {
+    source, drain = (contacts[roles[name]] for name in ("source", "drain"))
+    electrodes = {
         "source": (source["type"], *source["x"]),
         "drain": (drain["type"], right - drain["x"][0], right - drain["x"][1]),
-        "body": (body["type"], body["x"][0] - left, right - body["x"][1], body["y"]),
-    })
+    }
+    if roles["body"] is not None:  # 3D 상자 구조는 body 전극이 없다(roles.body null)
+        body = contacts[roles["body"]]
+        electrodes["body"] = (body["type"], body["x"][0] - left, right - body["x"][1], body["y"])
+    sig["전극"] = ("geom", electrodes)
     return sig, right - left
 
 

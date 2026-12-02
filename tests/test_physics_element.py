@@ -1,4 +1,4 @@
-"""요소 계열 모듈 등가 시험: 전류 방향 전계, Philips 표면 이동도, 속도 포화, 요소 기반 전자 연속.
+"""요소 계열 모듈 등가 시험: 전류 방향 전계, Philips 표면 이동도, 속도 포화, 요소 기반 전자·정공 연속.
 
 2D 소자 o에는 원본(devsim.python_packages)을, 소자 n에는 옮긴 함수를 같은 인자·순서로 불러 `_equiv.snapshot`을
 비트 단위로 비교한다. 선행 상태(Klaassen bulk 이동도, 전위, 드리프트-확산, 접촉 방정식)는 두 소자에 원본으로 같게 깐다.
@@ -6,11 +6,17 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 from _equiv import assert_same_devices, devices_1d, devices_2d, seed, snapshot
 
-from opentcad.physics import current_direction, element_continuity, philips_surface, velocity_saturation
+from opentcad.physics import continuity, current_direction, element_continuity, philips_surface, velocity_saturation
+from opentcad.physics.model_create import create_element_model_derivative
 
 DEVICES = ("o", "n")
 CONTACTS = ("a", "b")
@@ -128,6 +134,131 @@ def test_equiv_element_current_with_constant_mobility(ds, old):
 
     assert "region/r/element/ElementElectronCurrent" in snapshot(ds, "n")
     assert_same_devices(ds)
+
+
+def test_equiv_hole_element_current_2d(ds, old):
+    """정공 요소 전류(식 4)는 원본 CreateElementHoleCurrent2d와 비트 단위로 같고, 정공 방정식·접촉(식 5·6)은 요소 전류를 쓴다."""
+    _setup_2d_prerequisites(ds, old)
+
+    old.mos.CreateElementHoleCurrent2d("o", REGION, element_continuity.HOLE_CURRENT, "mu_bulk_h")
+    element_continuity.create_hole_current(ds, "n", REGION, element_continuity.HOLE_CURRENT, "mu_bulk_h")
+    assert_same_devices(ds)
+
+    element_continuity.create_hole_equation(ds, "n", REGION, element_continuity.HOLE_CURRENT)
+    for contact in CONTACTS:
+        element_continuity.create_hole_contact(ds, "n", contact, element_continuity.HOLE_CURRENT)
+    region_eq = ds.get_equation_command(device="n", region=REGION, name="HoleContinuityEquation")
+    assert (region_eq["element_model"], region_eq["edge_model"], region_eq["variable_name"]) == ("ElementHoleCurrent", "", "Holes")
+    assert (region_eq["node_model"], region_eq["time_node_model"]) == ("HoleGeneration", "PCharge")
+    for contact in CONTACTS:
+        command = ds.get_contact_equation_command(device="n", contact=contact, name="HoleContinuityEquation")
+        assert (command["element_current_model"], command["node_model"]) == ("ElementHoleCurrent", f"{contact}nodeholes")
+
+
+FD_STEP = {"Holes": 1e-6, "Electrons": 1e-6, "Potential": 1e-6}  # 상대 걸음(농도)·절대 걸음(V) 배율
+
+
+def _element_values(ds, device: str, name: str) -> np.ndarray:
+    return np.asarray(ds.get_element_model_values(device=device, region=REGION, name=name))
+
+
+@pytest.mark.parametrize("variable", ["Holes", "Potential", "Electrons"])
+def test_hole_element_current_jacobian_matches_finite_difference(ds, variable):
+    """정공 요소 전류(식 4)의 도함수 모델을 방향 중앙 차분과 비교한다(작은 2D 메쉬).
+
+    소자 셋(n: 기준 x, p: x + h, m: x − h)에 같은 메쉬·seed를 깔고 변수만 바꾼 뒤 모델을 만든다. 차분
+    (J_p − J_m) / 2를 Σ_K J:변수@enK · h@enK와 비교한다. h@enK는 DEVSIM element_from_node_model이 요소 edge마다
+    만드는 값이다. Electrons는 식에 없으므로 도함수와 차분이 모두 0이다.
+    """
+    devices_2d(ds, names=("n", "p", "m"))
+    for device in ("n", "p", "m"):
+        seed(ds, device, REGION)
+    base = np.asarray(ds.get_node_model_values(device="n", region=REGION, name=variable))
+    direction = np.random.default_rng(7).uniform(-1.0, 1.0, base.size)
+    step = direction * (FD_STEP[variable] * base if variable != "Potential" else FD_STEP[variable])
+    for device, sign in (("p", 1.0), ("m", -1.0)):
+        ds.set_node_values(device=device, region=REGION, name=variable, values=(base + sign * step).tolist())
+    for device in ("n", "p", "m"):
+        continuity.create_bernoulli(ds, device, REGION)
+        element_continuity.create_hole_current(ds, device, REGION, element_continuity.HOLE_CURRENT, "mu_p")
+    ds.node_solution(device="n", region=REGION, name="fd_h")
+    ds.set_node_values(device="n", region=REGION, name="fd_h", values=step.tolist())
+    ds.element_from_node_model(device="n", region=REGION, node_model="fd_h")
+    analytic = sum(
+        _element_values(ds, "n", f"{element_continuity.HOLE_CURRENT}:{variable}@en{k}") * _element_values(ds, "n", f"fd_h@en{k}")
+        for k in range(3)
+    )
+    numeric = (_element_values(ds, "p", element_continuity.HOLE_CURRENT) - _element_values(ds, "m", element_continuity.HOLE_CURRENT)) / 2.0
+
+    if variable == "Electrons":
+        assert np.all(analytic == 0.0) and np.all(numeric == 0.0)
+    else:
+        assert np.max(np.abs(analytic)) > 0.0  # 방향 도함수가 0이 아니어야 비교가 뜻이 있다
+        np.testing.assert_allclose(analytic, numeric, rtol=0, atol=1e-5 * np.max(np.abs(analytic)))
+
+
+def test_element_derivative_rejects_1d(ds):
+    """1D 소자에는 원본 3dmos CreateElementModelDerivative처럼 RuntimeError."""
+    devices_1d(ds, names=("n",))
+    seed(ds, "n", REGION)
+    with pytest.raises(RuntimeError, match="DIMENSION 1 not supported"):
+        create_element_model_derivative(ds, "n", REGION, "x_el", "Potential@en0", "Potential")
+
+
+# 사면체 두 개(국소 꼭짓점 번호)를 gmsh 요소로 넣은 작은 3D 영역. 3D 시험은 새 프로세스에서 돈다(CBWR은 프로세스 전역).
+_SCRIPT_3D = r'''
+import json
+from opentcad.engine import configure_threads, load_devsim
+from opentcad.physics import continuity, element_continuity
+from opentcad.physics.model_create import create_element_model, create_element_model_derivative
+
+ds = load_devsim()
+configure_threads(ds, 1, dimension=3)
+L = 1e-5
+coordinates = [0, 0, 0, L, 0, 0, 0, L, 0, 0, 0, L, L, L, L]
+ds.create_gmsh_mesh(mesh="m", coordinates=coordinates, physical_names=["r"], elements=[3, 0, 0, 1, 2, 3, 3, 0, 1, 2, 3, 4])
+ds.add_gmsh_region(mesh="m", gmsh_name="r", region="r", material="Si")
+ds.finalize_mesh(mesh="m")
+ds.create_device(mesh="m", device="d")
+for name, value in (("V_t", 0.0258), ("ElectronCharge", 1.6e-19), ("mu_p", 400.0)):
+    ds.set_parameter(device="d", region="r", name=name, value=value)
+for name, values in (("Potential", [0.0, 0.1, 0.2, 0.3, 0.4]), ("Electrons", [1e10] * 5), ("Holes", [1e15, 2e15, 3e15, 4e15, 5e15])):
+    ds.node_solution(device="d", region="r", name=name)
+    ds.edge_from_node_model(device="d", region="r", node_model=name)
+    ds.set_node_values(device="d", region="r", name=name, values=values)
+create_element_model(ds, "d", "r", "x_el", "Potential@en0 + Potential@en3")
+create_element_model_derivative(ds, "d", "r", "x_el", "Potential@en0 + Potential@en3", "Potential")
+continuity.create_bernoulli(ds, "d", "r")
+element_continuity.create_hole_current(ds, "d", "r", element_continuity.HOLE_CURRENT, "mu_p")
+names = sorted(ds.get_element_model_list(device="d", region="r"))
+derivative = ds.get_element_model_values(device="d", region="r", name="x_el:Potential@en3")
+current = ds.get_element_model_values(device="d", region="r", name=element_continuity.HOLE_CURRENT)
+print("RESULT " + json.dumps({"dimension": ds.get_dimension(device="d"), "names": names, "derivative": list(derivative), "current": list(current)}))
+'''
+
+
+def test_element_derivative_names_3d_use_en3():
+    """3D 소자에서 요소 도함수는 꼭짓점 넷(`@en0..@en3`)이고 정공 요소 전류도 만들어진다(element_continuity.md 식 4)."""
+    done = subprocess.run(
+        [sys.executable, "-c", _SCRIPT_3D],
+        env={**os.environ, "MKL_NUM_THREADS": "1"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(next(s for s in done.stdout.splitlines() if s.startswith("RESULT "))[len("RESULT "):])
+    assert out["dimension"] == 3
+    names = set(out["names"])
+    assert {f"x_el:Potential@en{k}" for k in range(4)} <= names
+    for variable in ("Electrons", "Holes", "Potential"):
+        assert {f"ElementHoleCurrent:{variable}@en{k}" for k in range(4)} <= names, variable
+        assert f"ElementHoleCurrent:{variable}@en4" not in names
+    # d(Potential@en0 + Potential@en3)/dPotential@en3 = 1: 사면체 2개 × edge 6개
+    assert out["derivative"] == [1.0] * 12
+    assert len(out["current"]) == 12 and all(np.isfinite(out["current"]))
 
 
 def test_create_from_current_flow_rejects_1d(ds):

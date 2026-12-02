@@ -7,13 +7,26 @@ src/opentcad/physics/density_gradient.md 식 5·7·9다. MOSCAP 스모크(tox 3 
 from __future__ import annotations
 
 import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 import yaml
 
-from opentcad.physics.density_gradient import CONTINUATION, coefficients, estimate_diode_low_bias, estimate_vth_shift
+from opentcad.physics.density_gradient import (
+    CONTINUATION,
+    SUBBANDS,
+    coefficients,
+    estimate_diode_low_bias,
+    estimate_subband_shift,
+    estimate_vth_shift,
+)
+from opentcad.physics.params import CONSTANTS
 from opentcad.results import load_run
 from opentcad.run import run_structure
 from opentcad.structure import load_structure, validate_structure
@@ -59,6 +72,203 @@ def test_다이오드_어림은_Gamma_n에_비례한다():
     data["physics"]["models"].append(DG)
     data["physics"]["params"]["Si"]["dg_gamma_n"] = 1.8
     assert estimate_diode_low_bias(validate_structure(data, "d.yaml")) == pytest.approx(0.04112 / 2, rel=1e-3)
+
+
+def test_나노시트_부띠_어림은_노트_식_10을_상수와_입력에서_다시_계산한_값이다():
+    hbar, m_0, q = CONSTANTS["hbar"].value, CONSTANTS["m_0"].value, CONSTANTS["q"].value
+    m_l, m_t = 0.916, 0.19  # (100) Si Δ2: 종·횡 질량(식 10)
+    assert (SUBBANDS[0][0], SUBBANDS[0][2]) == (m_l, m_t)
+    thickness, width = 5e-7, 20e-7  # T 5 nm, W 20 nm(cm)
+    term_t = hbar**2 * math.pi**2 / (2 * m_l * m_0 * (thickness * 1e-2) ** 2) / q
+    term_w = hbar**2 * math.pi**2 / (2 * m_t * m_0 * (width * 1e-2) ** 2) / q
+    assert estimate_subband_shift(thickness, width) == pytest.approx(term_t + term_w, rel=1e-12, abs=0.0)
+    assert estimate_subband_shift(thickness, math.inf) == pytest.approx(term_t, rel=1e-12, abs=0.0)  # 두께 항만
+    assert estimate_subband_shift(thickness / 2, math.inf) == pytest.approx(4 * term_t, rel=1e-12, abs=0.0)  # 1/T²
+
+
+# (a2) edge 부피 계수: 이산 Dirichlet 항등식(노트 식 2) ------------------------------------------------------
+
+# 하위 프로세스에서 작은 소자 셋(1D·2D 균일 격자, 3D Kuhn 사면체 상자 메쉬 tiny-box-gaa)에 create_density_gradient를 부르고
+# DEVSIM이 만든 edge 모델 EdgeNodeVolume·EdgeCouple·EdgeLength와 edge 끝 좌표를 읽는다(3D DEVSIM은 새 프로세스에서 돈다).
+# 카탈로그 차원 검사(assemble.check)를 거치지 않고 조립 함수만 본다.
+_IDENTITY_DRIVER = r'''
+import json
+from dataclasses import replace
+from pathlib import Path
+import sys
+import numpy as np
+import yaml
+from opentcad.engine import load_devsim
+from opentcad.physics import assemble, density_gradient, poisson
+from opentcad.physics.assemble import DeviceSpec, RegionSpec, set_doping, set_parameters
+from opentcad.physics.model_create import create_solution
+from opentcad.run import device as run_device, extract
+from opentcad.structure import load_structure, validate_structure
+
+DG = "density_gradient.electron"
+ds = load_devsim()
+
+
+def grid(dimension):
+    mesh = f"m{dimension}"
+    if dimension == 1:
+        ds.create_1d_mesh(mesh=mesh)
+        ds.add_1d_mesh_line(mesh=mesh, pos=0.0, ps=1e-7, tag="l")
+        ds.add_1d_mesh_line(mesh=mesh, pos=1e-6, ps=1e-7, tag="r")
+        ds.add_1d_region(mesh=mesh, material="Si", region="si", tag1="l", tag2="r")
+        for tag in ("l", "r"):  # 1D 메쉬는 양 끝 접촉이 있어야 한다(Λ 접촉 방정식은 만들지 않는다)
+            ds.add_1d_contact(mesh=mesh, name=tag, tag=tag, material="metal")
+    else:
+        ds.create_2d_mesh(mesh=mesh)
+        for axis, end, step in (("x", 1e-6, 1e-7), ("y", 5e-7, 5e-8)):
+            ds.add_2d_mesh_line(mesh=mesh, dir=axis, pos=0.0, ps=step)
+            ds.add_2d_mesh_line(mesh=mesh, dir=axis, pos=end, ps=step)
+        ds.add_2d_region(mesh=mesh, material="Si", region="si")
+    ds.finalize_mesh(mesh=mesh)
+    ds.create_device(mesh=mesh, device="d")
+    spec = DeviceSpec(device="d", dimension=dimension, models=("poisson", "continuity", "mobility.constant", DG),
+                      regions=(RegionSpec("si", "Si"),), contacts=())
+    n = len(ds.get_node_model_values(device="d", region="si", name="x"))
+    set_doping(ds, "d", "si", [0.0] * n, [1e15] * n)
+    set_parameters(ds, spec)
+    volume = 1e-6 if dimension == 1 else 1e-6 * 5e-7
+    return "d", (), volume
+
+
+def box(path):
+    structure = load_structure(Path(path))
+    spec = run_device.structure_spec(structure)
+    spec = replace(spec, models=(*spec.models, DG))
+    info = run_device.build_device(ds, structure, spec, msh_path=Path(sys.argv[2]) / "box.msh")
+    oxide = tuple(i.name for i in spec.interfaces if i.type == "semiconductor_insulator")
+    si = next(r for r in structure.regions if r.name == "si")
+    return info.device, oxide, float(np.prod([b - a for a, b in (si.x, si.y, si.z)]))
+
+
+out = {}
+for dimension in (1, 2, 3):
+    ds.reset_devsim()
+    try:
+        device, oxide, volume = grid(dimension) if dimension < 3 else box(sys.argv[1])
+        create_solution(ds, device, "si", "Potential")
+        poisson.create_potential_only(ds, device, "si")
+        before = float(np.sum(ds.get_node_model_values(device=device, region="si", name="NodeVolume")))
+        density_gradient.create_density_gradient(ds, device, "si", oxide)
+        # 해를 다시 넣어 모델을 다시 평가하게 한다(내장 NodeVolume이 edge 부피 모델 이름에 기대면 여기서 바뀐다)
+        psi = ds.get_node_model_values(device=device, region="si", name="Potential")
+        ds.set_node_values(device=device, region="si", name="Potential", values=list(psi))
+        edge = lambda name: np.asarray(ds.get_edge_model_values(device=device, region="si", name=name)).tolist()
+        steps = []
+        for axis in "xyz"[:dimension]:
+            ds.edge_from_node_model(device=device, region="si", node_model=axis)
+            steps.append((np.asarray(edge(f"{axis}@n1")) - np.asarray(edge(f"{axis}@n0"))).tolist())
+        nodes = np.asarray(ds.get_node_model_values(device=device, region="si", name="NodeVolume"))
+        out[dimension] = {"dimension": ds.get_dimension(device=device), "volume": volume, "node_volume": float(nodes.sum()),
+                          "node_volume_before": before,
+                          "EdgeNodeVolume": edge(density_gradient.EDGE_VOLUME), "EdgeCouple": edge("EdgeCouple"),
+                          "EdgeLength": edge("EdgeLength"), "steps": steps}
+    except Exception as error:
+        out[dimension] = {"error": f"{type(error).__name__}: {error}"}
+
+# 런너 흐름(전위 전용 solve → DG 조립 → 연속 단계 첫 solve) 뒤 내장 NodeVolume. solve가 내장 모델을 다시 평가한다.
+for path in json.loads(sys.argv[3]):
+    ds.reset_devsim()
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        data["physics"]["models"] = [*data["physics"]["models"], DG]
+        structure = validate_structure(data, Path(path).name)
+        spec = run_device.structure_spec(structure)
+        info = run_device.build_device(ds, structure, spec, msh_path=Path(sys.argv[2]) / f"flow-{Path(path).stem}.msh")
+        volume = lambda: float(np.sum(ds.get_node_model_values(device=info.device, region="si", name="NodeVolume")))
+        before = volume()
+        s = structure.solver
+        assemble.potential_only(ds, spec)
+        ok = extract.dc_solve(ds, absolute_error=s.potential_absolute_error, relative_error=s.relative_error, maximum_iterations=50).converged
+        assemble.quantum_potential_only(ds, spec)
+        for region, values in assemble.continuation(spec)[0]["parameters"].items():
+            for name, value in values.items():
+                ds.set_parameter(device=info.device, region=region, name=name, value=value)
+        ok = ok and extract.dc_solve(ds, absolute_error=s.potential_absolute_error, relative_error=s.relative_error, maximum_iterations=50).converged
+        out[f"flow:{Path(path).name}"] = {"converged": ok, "before": before, "after": volume()}
+    except Exception as error:
+        out[f"flow:{Path(path).name}"] = {"error": f"{type(error).__name__}: {error}"}
+print("RESULT " + json.dumps(out))
+'''
+FLOW_CASES = tuple(ROOT / "tests" / "data" / "stage5" / name for name in ("tiny2d-gmsh.yaml", "tiny3d.yaml"))  # DG를 더해 런너 흐름으로 푼다
+BOX_GAA = ROOT / "tests" / "data" / "stage6" / "tiny-box-gaa.yaml"
+GRADIENT = (1.0e5, -2.0e5, 3.0e5)  # 선형 f의 기울기(모든 방향 성분이 0이 아니다)
+
+
+@pytest.fixture(scope="module")
+def edge_volumes(tmp_path_factory) -> dict[int, dict]:
+    folder = tmp_path_factory.mktemp("dg-identity")
+    result = subprocess.run(
+        [sys.executable, "-c", _IDENTITY_DRIVER, str(BOX_GAA), str(folder), json.dumps([str(p) for p in FLOW_CASES])],
+        cwd=ROOT, capture_output=True, encoding="utf-8",
+        env={**os.environ, "MKL_NUM_THREADS": "1", "PYTHONIOENCODING": "utf-8"}, stdin=subprocess.DEVNULL, timeout=300,
+    )
+    lines = [line for line in result.stdout.splitlines() if line.startswith("RESULT ")]
+    assert result.returncode == 0 and lines, result.stdout + result.stderr
+    return {(int(k) if k.isdigit() else k): v for k, v in json.loads(lines[0][len("RESULT "):]).items()}
+
+
+def _case(edge_volumes, dimension: int) -> dict:
+    case = edge_volumes[dimension]
+    assert "error" not in case, case
+    assert case["dimension"] == dimension
+    return {k: np.asarray(v) for k, v in case.items()}
+
+
+def _dirichlet_sum(case: dict, node_share: np.ndarray, dimension: int) -> float:
+    """Σ_edge (두 끝 노드의 edge 부피 합)·(Δf/EdgeLength)², f = GRADIENT·r(식 2)."""
+    delta = sum(g * step for g, step in zip(GRADIENT[:dimension], case["steps"], strict=True))
+    return float(np.sum(2.0 * node_share * (delta / case["EdgeLength"]) ** 2))
+
+
+@pytest.mark.parametrize("dimension", [1, 2, 3])
+def test_edge_부피_모델은_선형_f의_Dirichlet_적분을_정확히_만들고_1_over_2d는_1_over_d배로_틀린다(edge_volumes, dimension):
+    case = _case(edge_volumes, dimension)
+    exact = float(np.dot(GRADIENT[:dimension], GRADIENT[:dimension])) * case["volume"]  # ∫|∇f|² dV
+    assert np.all(case["EdgeCouple"] >= 0.0)
+    assert _dirichlet_sum(case, case["EdgeNodeVolume"], dimension) == pytest.approx(exact, rel=1e-12, abs=0.0)
+    box_share = case["EdgeCouple"] * case["EdgeLength"] / (2 * dimension)  # 등방 노드량의 box 부피 몫(대조)
+    assert _dirichlet_sum(case, box_share, dimension) == pytest.approx(exact / dimension, rel=1e-12, abs=0.0)
+
+
+@pytest.mark.parametrize("dimension", [1, 2, 3])
+def test_box_부피_항등식은_기하_검사다(edge_volumes, dimension):
+    """두 끝 노드의 Σ EC·EL/(2·dim) = Σ NodeVolume = 영역 부피. 메쉬 기하만 본다(edge 부피 계수의 근거가 아니다, 노트 식 2)."""
+    case = _case(edge_volumes, dimension)
+    box_shares = 2.0 * case["EdgeCouple"] * case["EdgeLength"] / (2 * dimension)  # edge마다 n0·n1 몫
+    assert float(np.sum(box_shares)) == pytest.approx(float(case["node_volume"]), rel=1e-12, abs=0.0)
+    assert float(case["node_volume"]) == pytest.approx(float(case["volume"]), rel=1e-12, abs=0.0)
+
+
+@pytest.mark.parametrize("dimension", [1, 2, 3])
+def test_DG_조립은_내장_NodeVolume을_바꾸지_않는다(edge_volumes, dimension):
+    """DEVSIM 내장 NodeVolume은 내장 edge 모델 EdgeNodeVolume(EC·EL/(2·dim))에 기단다. DG edge 부피는 다른 이름이어야 한다(노트 식 2)."""
+    from opentcad.physics import density_gradient
+
+    case = _case(edge_volumes, dimension)
+    assert float(case["node_volume"]) == pytest.approx(float(case["node_volume_before"]), rel=1e-12, abs=0.0)
+    assert density_gradient.EDGE_VOLUME != "EdgeNodeVolume"  # 1D는 값이 같아 NodeVolume 대조로 드러나지 않는다
+
+
+@pytest.mark.parametrize("path", FLOW_CASES, ids=lambda p: p.name)
+def test_DG_연속_단계_solve뒤에도_내장_NodeVolume이_그대로다(edge_volumes, path):
+    """solve가 내장 NodeVolume을 다시 평가한다. 내장 EdgeNodeVolume을 다시 정의하면 여기서 dim배(2D ×2, 3D ×3)가 된다."""
+    case = edge_volumes[f"flow:{path.name}"]
+    assert "error" not in case and case["converged"] is True, case
+    assert case["after"] == pytest.approx(case["before"], rel=1e-12, abs=0.0)
+
+
+@pytest.mark.parametrize("dimension", [1, 2, 3])
+def test_edge_부피_계수는_모든_차원_0p5다(edge_volumes, dimension):
+    from opentcad.physics import density_gradient
+
+    assert density_gradient.EDGE_VOLUME_COEFFICIENT == "0.5"  # 1D 문자열 바이트 그대로
+    case = _case(edge_volumes, dimension)
+    assert np.allclose(case["EdgeNodeVolume"], 0.5 * case["EdgeCouple"] * case["EdgeLength"], rtol=1e-15, atol=0.0)
 
 
 # (b) 1D 다이오드 조립 스모크 ------------------------------------------------------------------------------

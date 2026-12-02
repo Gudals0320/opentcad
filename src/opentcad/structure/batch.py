@@ -1,7 +1,8 @@
 """배치 목록 파일 읽기와 solve마다 자식 나누기.
 
 목록 파일은 구조 파일 경로의 목록이다(``batch_version: 1``, ``name``, ``children``). 모델 비교 목록에는
-``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 폭 비교 목록에는 ``width_compare``(3D·2D 자식 레이블 쌍)를 쓴다. 목록 파일 읽기(``load_batch``)가
+``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 폭 비교 목록에는 ``width_compare``(3D·2D 자식 레이블 쌍)를, 6단계 나노 판정
+목록에는 ``nano``(장채널 DG 끔·켬 쌍 ``long``과 단채널 lin·sat 쌍 목록 ``short``)를 쓴다. 목록 파일 읽기(``load_batch``)가
 각 구조 파일을 검사하고, solve 항목 하나마다 자식 하나로 나눈다. 자식 원문은 그 solve 하나만 가진 완전한 구조 파일이라
 목록 파일 없이 다시 돌릴 수 있다. 거부는 구조 파일과 같은 ``StructureError``이고 줄마다 ``<파일>: <위치>: <까닭>``이다.
 
@@ -34,6 +35,8 @@ from opentcad.structure.validate import (
 BATCH_VERSION = 1
 # 배치 출력 폴더의 파일 이름(E-7). 자식 폴더 이름(레이블)이 이것이거나 `.error.txt`로 끝나면 부딪친다.
 _RESERVED_LABELS = frozenset({"input.yaml", "batch.json", "batch-extract.json", "verify.json", "report.html"})
+# 3D 상자 구조(``Structure.box3d``)는 2D 단면이 없어 폭 비교(width_compare)와 L 스윕(모델 비교 L 조건)에 쓰지 않는다.
+BOX_REJECT = "3D 상자 구조는 폭 비교·L 스윕에 쓰지 않는다"
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,14 @@ class WidthEntry:
 
 
 @dataclass(frozen=True)
+class NanoEntry:
+    """nano 블록(6단계 S6 카드): 장채널 (끔, density gradient 켬) 자식 레이블 쌍(없으면 None)과 단채널 (lin, sat) 레이블 쌍 목록."""
+
+    long: tuple[str, str] | None = None
+    short: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class ReferenceDir:
     """목록에 쓴 기준 폴더 경로와 목록 파일 폴더에서 푼 절대 경로."""
 
@@ -82,6 +93,7 @@ class BatchSpec:
     reference: dict[str, ReferenceDir] = field(default_factory=dict)
     diagnostic: tuple[str, ...] = ()
     width_compare: tuple[WidthEntry, ...] = ()
+    nano: NanoEntry | None = None
 
 
 class _CompareFileEntry(_Strict):
@@ -96,6 +108,21 @@ class _WidthFileEntry(_Strict):
     two_d: str = Field(alias="2d")
 
 
+class _NanoLongFile(_Strict):
+    off: str
+    dg: str
+
+
+class _NanoShortFile(_Strict):
+    lin: str
+    sat: str
+
+
+class _NanoFile(_Strict):
+    long: _NanoLongFile | None = None
+    short: list[_NanoShortFile] = Field(default_factory=list)
+
+
 class _BatchFile(_Strict):
     batch_version: Literal[1]
     name: RunName
@@ -104,6 +131,7 @@ class _BatchFile(_Strict):
     reference: dict[str, str] = Field(default_factory=dict)
     diagnostic: list[str] = Field(default_factory=list)
     width_compare: list[_WidthFileEntry] = Field(default_factory=list)
+    nano: _NanoFile | None = None
 
     @field_validator("batch_version", mode="before")
     @classmethod
@@ -143,6 +171,8 @@ def _list_issue(err: dict) -> Issue:
         base = _schema_issue(err)
         key = f"{loc[2]}: " if len(loc) > 2 else ""
         return Issue(f"{loc[0]}.{loc[1]}", key + base.message)
+    if loc[:1] == ("nano",) and err["type"] == "extra_forbidden":
+        return Issue(".".join(str(p) for p in loc[:-1]), f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
     if err["type"] == "extra_forbidden":
         return Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
     return _schema_issue(err)
@@ -245,6 +275,8 @@ def _diode_conditions(structure: Structure, entry: CompareEntry) -> str | None:
 
 def _mosfet_conditions(structure: Structure, entry: CompareEntry) -> str | None:
     model, invariant = entry.model, entry.invariant
+    if structure.box3d:
+        return BOX_REJECT
     length = 2 if model == _DG else 0.5
     if structure.dimension != 2 or not isclose(mosfet_geometry(structure).L, length * 1e-4, rel_tol=LENGTH_REL_TOL):
         return f"MOSFET 채널 길이 L = {length:g} µm가 필요하다"
@@ -400,6 +432,9 @@ def _width_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[t
         if unknown:
             continue
         three, two = children[entry.three_d], children[entry.two_d]
+        if three.box3d or two.box3d:
+            issues.append(Issue(loc, BOX_REJECT))
+            continue
         shape_ok = True
         if three.dimension != 3:
             issues.append(Issue(loc, "3d 자식은 dimension 3이어야 한다"))
@@ -410,6 +445,82 @@ def _width_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[t
         if shape_ok and (diff := _first_difference(_width_view(three), _width_view(two))) is not None:
             issues.append(Issue(loc, f"3d와 2d 자식의 단면·물리·스윙이 다르다: {diff}"))
     return entries, issues
+
+
+# nano 블록(6단계 S6 카드, docs/testing.md 6단계 표·§0.8)
+NANO_CONFLICT = "nano는 compare·reference·diagnostic·width_compare와 함께 쓸 수 없다"
+_NANO_LIN_DRAIN = 0.05  # 단채널 lin과 DIBL의 V_d(§0.8)
+
+
+def _gate_sweep_problem(structure: Structure, role: str) -> str | None:
+    if not structure.box3d:
+        return f"{role} 자식은 3D 상자 구조여야 한다"
+    if structure.solve[0].sweep.contact != structure.device.gate:
+        return f"{role} 자식은 gate 스윕이어야 한다"
+    return None
+
+
+def _drain_bias(structure: Structure) -> float:
+    return (structure.solve[0].bias or {}).get(structure.device.drain, 0.0)
+
+
+def _nano_long_issues(off: Structure, dg: Structure) -> list[Issue]:
+    issues = []
+    for role, structure in (("off", off), ("dg", dg)):
+        if problem := _gate_sweep_problem(structure, f"long.{role}"):
+            issues.append(Issue(f"nano.long.{role}", problem))
+    if _DG in off.physics.models:
+        issues.append(Issue("nano.long.off", f"long.off에 {_DG}가 켜져 있다"))
+    if _DG not in dg.physics.models:
+        issues.append(Issue("nano.long.dg", f"long.dg에 {_DG}가 없다"))
+    if issues:
+        return issues
+    if set(dg.physics.models) != set(off.physics.models) | _model_closure(_DG):
+        return [Issue("nano.long", f"dg 모델 집합은 off 모델 집합에 {_DG}와 requires 닫힘을 더한 것과 같아야 한다")]
+    if (diff := _first_difference(_without_models_and_name(off), _without_models_and_name(dg))) is not None:
+        return [Issue("nano.long", f"density gradient 모델과 name 외에 두 자식 구조가 다르다: {diff}")]
+    return []
+
+
+def _nano_short_issues(loc: str, lin: Structure, sat: Structure) -> list[Issue]:
+    issues = [Issue(f"{loc}.{role}", problem) for role, structure in (("lin", lin), ("sat", sat))
+              if (problem := _gate_sweep_problem(structure, role)) is not None]
+    if issues:
+        return issues
+    if abs(_drain_bias(lin) - _NANO_LIN_DRAIN) > _VOLT_TOL:
+        issues.append(Issue(f"{loc}.lin", f"lin의 고정 drain 바이어스가 {_NANO_LIN_DRAIN:g} V가 아니다: {_drain_bias(lin):g} V"))
+    v_dd = _drain_bias(sat)
+    if abs(v_dd - _NANO_LIN_DRAIN) <= _VOLT_TOL:
+        issues.append(Issue(f"{loc}.sat", f"sat의 고정 drain 바이어스(V_DD)가 lin과 같은 {_NANO_LIN_DRAIN:g} V다"))
+    missing = [f"{v:g} V" for v in dict.fromkeys((0.0, v_dd)) if not _requested(sat.solve[0].sweep, v)]
+    if missing:
+        issues.append(Issue(f"{loc}.sat", f"sat의 V_g 스윕 격자에 0 V와 V_DD(= 고정 drain {v_dd:g} V)가 있어야 한다: 없는 점 {', '.join(missing)}"))
+    return issues
+
+
+def _nano_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[NanoEntry | None, list[Issue]]:
+    """nano 블록을 검사한다. 위치는 ``nano``(블록 전체), ``nano.long[.off|.dg]``, ``nano.short.<i>[.lin|.sat]``다."""
+    if batch.nano is None:
+        return None, []
+    long = None if batch.nano.long is None else (batch.nano.long.off, batch.nano.long.dg)
+    entry = NanoEntry(long, tuple((s.lin, s.sat) for s in batch.nano.short))
+    issues: list[Issue] = []
+    if batch.compare or batch.reference or batch.diagnostic or batch.width_compare:
+        issues.append(Issue("nano", NANO_CONFLICT))
+    if long is None and not entry.short:
+        issues.append(Issue("nano", "long과 short 중 하나 이상이 있어야 한다"))
+    groups = [("nano.long", ("off", "dg"), long)] if long is not None else []
+    groups += [(f"nano.short.{i}", ("lin", "sat"), pair) for i, pair in enumerate(entry.short)]
+    for loc, roles, labels in groups:
+        unknown = [Issue(f"{loc}.{role}", f"없는 자식 레이블이다: {label!r}")
+                   for role, label in zip(roles, labels, strict=True) if label not in children]
+        if unknown:
+            issues.extend(unknown)
+        elif loc == "nano.long":
+            issues.extend(_nano_long_issues(*(children[label] for label in labels)))
+        else:
+            issues.extend(_nano_short_issues(loc, *(children[label] for label in labels)))
+    return entry, issues
 
 
 def load_batch(path: str | Path) -> BatchSpec:
@@ -462,7 +573,10 @@ def load_batch(path: str | Path) -> BatchSpec:
     width_compare, issues = _width_options(batch, structures)
     if issues:
         raise StructureError(source, issues)
+    nano, issues = _nano_options(batch, structures)
+    if issues:
+        raise StructureError(source, issues)
     compare, reference, diagnostic, issues = _compare_options(batch, structures, Path(path).parent)
     if issues:
         raise StructureError(source, issues)
-    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare)
+    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare, nano)

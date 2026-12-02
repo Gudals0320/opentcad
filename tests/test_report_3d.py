@@ -91,13 +91,15 @@ def _fields(regions: dict[str, dict[str, np.ndarray]], vg: float) -> dict[str, d
     return out
 
 
-def _make_run(path: Path, *, z_layers: int = 2) -> Path:
+def _make_run(path: Path, *, z_layers: int = 2, device_update: dict | None = None) -> Path:
+    """``device_update``는 run.json device에 덮어쓸 키(3D 상자 모드의 ``x_j: None``·``geometry``·``center`` 등)다."""
     zs = _zs(z_layers)
     regions = {"si": _kuhn_region(XS, YS, zs, -1e17), "ox": _kuhn_region(OX_XS, OX_YS, zs, 0.0)}
     device = {
         "kind": "mosfet", "channel": "n", "roles": {c: c for c in CONTACTS}, "L": float(OX_XS[-1] - OX_XS[0]),
         "t_ox": float(-OX_YS[0]), "W": WIDTH, "C_ox": 3.4515e-7, "x_j": X_J, "n_a": 1e17, "n_d": 1e20,
         "gate_region": "ox", "semiconductor_region": "si",
+        **(device_update or {}),
     }
     sweep = {"name": "lin", "contact": "gate", "from": 0.0, "to": 0.4, "step": 0.1, "n_requested": len(POINTS),
              "bias": {"source": 0.0, "drain": 0.05, "body": 0.0}}
@@ -339,3 +341,33 @@ def test_dimension_3_run_with_triangle_mesh_gives_reason_instead_of_exception(ru
     assert set(data.notes) == ALL_MAPS and set(data.notes.values()) == {NOT_TETRAHEDRAL}
     html = build_report(out).read_text(encoding="utf-8")
     assert html.count("그림 없음:") == 6 and "z 노드 층" not in html and f"W = {WIDTH / UM:.4g} µm" in html
+
+
+def test_box_mode_sections_follow_center_and_maps_use_region_range(tmp_path, monkeypatch):
+    """3D 상자 모드(device.geometry "box", x_j null): x–y 단면은 center의 z, y–z 단면은 center의 x 층에서 자르고,
+    맵의 y 범위는 [−t_ox, 2 x_j] 대신 그린 영역의 y 범위다. center는 W/2·산화막 가운데와 다른 노드 층으로 둔다."""
+    zs = _zs(4)
+    center = [float(XS[1]), float(0.5 * (YS[0] + YS[-1])), float(zs[1])]
+    run = load_run(_make_run(tmp_path / "run", z_layers=4,
+                             device_update={"x_j": None, "geometry": "box", "center": center,
+                                            "roles": {**{c: c for c in CONTACTS}, "body": None}}))
+    mid, cross = z_section(run), cross_section(run)
+    assert (mid.axis, mid.value) == (2, zs[1]) and (cross.axis, cross.value) == (0, XS[1])
+    assert len(cross.triangles["si"]) == 2 * (len(YS) - 1) * (len(zs) - 1) and len(cross.triangles["ox"]) == 0
+    ylims = []
+    original = Axes.set_ylim
+    monkeypatch.setattr(Axes, "set_ylim", lambda self, *a, **kw: (ylims.append(a), original(self, *a, **kw))[1])
+    data = MosfetFigureData.from_run(run)
+    assert not set(data.notes) & ALL_MAPS
+    figures, _ = mosfet_figures(3)
+    for fig in figures[3:9]:
+        fig(data)
+    own = [a for a in ylims if len(a) == 2 and all(type(v) is float for v in a)]
+    # y는 아래로 증가. x–y 전위 맵 둘은 Si와 산화막(위 끝이 산화막 바깥), 전자 맵 둘(Si에만 Electrons)과
+    # y–z 맵 둘(단면에 놓인 영역은 Si뿐)은 Si의 y 범위다.
+    with_ox, si_only = (pytest.approx(YS[-1] / UM), pytest.approx(OX_YS[0] / UM)), (pytest.approx(YS[-1] / UM), 0.0)
+    assert own == [with_ox] * 2 + [si_only] * 4
+    html = build_report(run.path).read_text(encoding="utf-8")
+    assert "그림 없음:" not in html
+    svgs = _svgs(html)
+    assert [("<image" in svg) for svg in svgs] == [k in MAPS for k in range(len(svgs))]

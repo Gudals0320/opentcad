@@ -28,6 +28,9 @@ EXAMPLE_2D_GMSH = ROOT / "examples" / "mosfet3d" / "mosfet2d-gmsh.yaml"
 STAGE5 = Path(__file__).resolve().parent / "data" / "stage5"
 TINY_3D = STAGE5 / "tiny3d.yaml"
 TINY_2D_GMSH = STAGE5 / "tiny2d-gmsh.yaml"
+STAGE6 = Path(__file__).resolve().parent / "data" / "stage6"
+TINY_3D_DG = STAGE6 / "tiny3d-dg.yaml"
+TINY_2D_DG = STAGE6 / "tiny2d-dg.yaml"
 UM = 1e-4
 
 
@@ -95,7 +98,7 @@ def test_z_층_상한_경계():
     assert [(i.loc, i.message) for i in issues] == [("z.layers", "메쉬 노드가 너무 많다(100001)")]
 
 
-@pytest.mark.parametrize("path", [EXAMPLE_3D, EXAMPLE_2D_GMSH, TINY_3D, TINY_2D_GMSH], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [EXAMPLE_3D, EXAMPLE_2D_GMSH, TINY_3D, TINY_2D_GMSH, TINY_3D_DG, TINY_2D_DG], ids=lambda p: p.name)
 def test_예제와_tiny_구조는_통과(path):
     structure = load_structure(path)
     assert structure.dimension in (2, 3)
@@ -124,9 +127,9 @@ def test_z_층_수(z, layers):
 @pytest.mark.parametrize(
     "model, message",
     [
-        ("continuity.electron_element", "'continuity.electron_element'는 2D에서만 쓴다"),
         ("bandgap_narrowing.slotboom", "'bandgap_narrowing.slotboom'는 1D·2D에서만 쓴다"),
-        ("density_gradient.electron", "'density_gradient.electron'는 1D·2D에서만 쓴다"),
+        ("statistics.fermi_dirac", "'statistics.fermi_dirac'는 1D·2D에서만 쓴다"),
+        ("mobility.philips_surface", "'mobility.philips_surface'는 2D에서만 쓴다"),
     ],
 )
 def test_3D에서_2D전용_확장_모델은_R7로_거부(model, message):
@@ -134,9 +137,28 @@ def test_3D에서_2D전용_확장_모델은_R7로_거부(model, message):
     assert [(i.loc, i.message) for i in issues] == [("physics.models.4", message)]
 
 
-def test_3D에서_klaassen은_R7_한_줄로_거부():
-    issues = issues_of(apply_edits(B3, {"physics.models": ["poisson", "continuity", "srh", "mobility.klaassen"]}))
-    assert [(i.loc, i.message) for i in issues] == [("physics.models.3", "'mobility.klaassen'는 1D·2D에서만 쓴다")]
+def test_3D에서_klaassen과_요소_전자·정공_연속은_통과():
+    models = ["poisson", "continuity", "srh", "mobility.klaassen", "continuity.electron_element", "continuity.hole_element"]
+    for chosen in (models, models[:4]):  # 6a 묶음, klaassen만
+        structure = validate_structure(apply_edits(B3, {"physics.models": chosen}), "t.yaml")
+        assert list(structure.physics.models) == chosen
+
+
+def test_3D에서_density_gradient는_통과하고_요소_전자_연속과_함께면_R8로_거부():
+    dg = "density_gradient.electron"
+    chosen = [*B3["physics"]["models"], dg]
+    assert list(validate_structure(apply_edits(B3, {"physics.models": chosen}), "t.yaml").physics.models) == chosen
+    issues = issues_of(apply_edits(B3, {"physics.models": [*B3["physics"]["models"], "continuity.electron_element", dg]}))
+    assert [(i.loc, i.message) for i in issues] == [
+        ("physics.models.5", f"'{dg}'는 'continuity.electron_element'(요소 전자 전류)와 함께 쓸 수 없다(4b는 edge 전류만 고친다)")
+    ]
+
+
+def test_3D에서_정공_요소_연속만_켜면_requires로_거부():
+    issues = issues_of(apply_edits(B3, {"physics.models": ["poisson", "continuity", "srh", "mobility.klaassen", "continuity.hole_element"]}))
+    assert [(i.loc, i.message) for i in issues] == [
+        ("physics.models.4", "'continuity.hole_element'는 'continuity.electron_element'가 필요하다")
+    ]
 
 
 def test_3D_단면은_2D_규칙으로_검사한다():

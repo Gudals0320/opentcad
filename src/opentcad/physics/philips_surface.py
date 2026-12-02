@@ -13,8 +13,8 @@ from types import ModuleType
 
 from opentcad.physics.model_create import (
     create_edge_model,
-    create_element_model_2d,
-    create_element_model_derivative_2d,
+    create_element_model,
+    create_element_model_derivative,
     create_geometric_mean,
     create_geometric_mean_derivative,
     create_node_model,
@@ -43,10 +43,10 @@ def create_philips_surface(ds: ModuleType, device: str, region: str, enormal_e: 
     # 음향 포논 산란 mu_ac(식 3). E_perp가 작을 때 이동도가 터무니없이 커지지 않게 1e2 V/cm 하한을 둔다.
     mu_ac_e = "B_e /max({0},1e2) + (C_e * NI^tau_e * max({0},1e2)^(-1/3)) / T_prime_e".format(enormal_e)
     mu_ac_h = "B_h /max({0},1e2) + (C_h * NI^tau_h * max({0},1e2)^(-1/3)) / T_prime_h".format(enormal_h)
-    create_element_model_2d(ds, device, region, "mu_ac_e", mu_ac_e)
-    create_element_model_derivative_2d(ds, device, region, "mu_ac_e", mu_ac_e, "Potential")
-    create_element_model_2d(ds, device, region, "mu_ac_h", mu_ac_h)
-    create_element_model_derivative_2d(ds, device, region, "mu_ac_h", mu_ac_h, "Potential")
+    create_element_model(ds, device, region, "mu_ac_e", mu_ac_e)
+    create_element_model_derivative(ds, device, region, "mu_ac_e", mu_ac_e, "Potential")
+    create_element_model(ds, device, region, "mu_ac_h", mu_ac_h)
+    create_element_model_derivative(ds, device, region, "mu_ac_h", mu_ac_h, "Potential")
 
     # 지수 gamma(식 4): 노드에서 만든 뒤 edge 기하 평균으로 옮긴다.
     gamma_e = "A_e + alpha_e * (Electrons + Holes) * NI_node^(-eta_e)"
@@ -63,16 +63,16 @@ def create_philips_surface(ds: ModuleType, device: str, region: str, enormal_e: 
     # 표면 거칠기 산란 mu_sr(식 5)
     mu_sr_e = "delta_e *(max({0},1e2))^(-gamma_e)".format(enormal_e)
     mu_sr_h = "delta_h *(max({0},1e2))^(-gamma_h)".format(enormal_h)
-    create_element_model_2d(ds, device, region, "mu_sr_e", mu_sr_e)
-    create_element_model_derivative_2d(ds, device, region, "mu_sr_e", mu_sr_e, "Potential", "Electrons", "Holes")
-    create_element_model_2d(ds, device, region, "mu_sr_h", mu_sr_h)
-    create_element_model_derivative_2d(ds, device, region, "mu_sr_h", mu_sr_h, "Potential", "Electrons", "Holes")
+    create_element_model(ds, device, region, "mu_sr_e", mu_sr_e)
+    create_element_model_derivative(ds, device, region, "mu_sr_e", mu_sr_e, "Potential", "Electrons", "Holes")
+    create_element_model(ds, device, region, "mu_sr_h", mu_sr_h)
+    create_element_model_derivative(ds, device, region, "mu_sr_h", mu_sr_h, "Potential", "Electrons", "Holes")
 
     # Matthiessen 합(식 6)과 도함수(식 7, 원본이 손으로 쓴 식)
     mu_e_0 = "mu_bulk_e * mu_ac_e * mu_sr_e / (mu_bulk_e*mu_ac_e + mu_bulk_e*mu_sr_e + mu_ac_e*mu_sr_e)"
     mu_h_0 = "mu_bulk_h * mu_ac_h * mu_sr_h / (mu_bulk_h*mu_ac_h + mu_bulk_h*mu_sr_h + mu_ac_h*mu_sr_h)"
-    create_element_model_2d(ds, device, region, "mu_e_0", mu_e_0)
-    create_element_model_2d(ds, device, region, "mu_h_0", mu_h_0)
+    create_element_model(ds, device, region, "mu_e_0", mu_e_0)
+    create_element_model(ds, device, region, "mu_h_0", mu_h_0)
 
     for k in ("e", "h"):
         for i in ("Potential", "Electrons", "Holes"):
@@ -80,4 +80,4 @@ def create_philips_surface(ds: ModuleType, device: str, region: str, enormal_e: 
                 ex = "mu_{k}_0^2 * (mu_bulk_{k}^(-2)*mu_bulk_{k}:{i}{j} + mu_ac_{k}^(-2)*mu_ac_{k}:{i}{j} + mu_sr_{k}^(-2) * mu_sr_{k}:{i}{j})".format(
                     i=i, j=j, k=k
                 )
-                create_element_model_2d(ds, device, region, "mu_{k}_0:{i}{j}".format(i=i, j=j, k=k), ex)
+                create_element_model(ds, device, region, "mu_{k}_0:{i}{j}".format(i=i, j=j, k=k), ex)

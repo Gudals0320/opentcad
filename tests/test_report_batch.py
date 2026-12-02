@@ -553,3 +553,42 @@ def test_width_contact_table_shows_excluded_electrode_as_excluded_not_failed():
     assert "판정 제외" in rows["gate"] and excluded_text in rows["gate"]
     assert report_batch._num(3.0e-14) in rows["gate"] and report_batch._num(1.5e-12) in rows["gate"]
     assert 'class="fail"' in rows["drain"]
+
+
+def _nano_report(batch: Path) -> str:
+    from opentcad.results.batch import write_nano_extraction
+    from opentcad.verify import run_cards_nano, write_verify_nano
+
+    write_nano_extraction(batch)
+    write_verify_nano(batch, run_cards_nano(batch))
+    return build_batch_report(batch).read_text(encoding="utf-8")
+
+
+def test_nano_report_has_table_figures_comparison_and_child_links(tmp_path):
+    """나노 배치 리포트(계획 m6-nano 할 일 11 (d)): 추출 표, 단채널 소자마다 lin·sat 그림, 켬·끔 비교 그림 둘, 자식 링크."""
+    from _nano_synth import LONG, SHORTS, make_nano_batch
+
+    batch = make_nano_batch(tmp_path)
+    for child in [*LONG.values(), *(label for _, lin, sat in SHORTS for label in (lin, sat))]:
+        (batch / child / "report.html").write_text("", encoding="utf-8")
+    html = _nano_report(batch)
+    for section in ('id="nano-table"', 'id="nano-short"', 'id="nano-long"', 'id="children"'):
+        assert section in html
+    images = re.findall(r'<img [^>]*src="data:image/svg\+xml;base64,([^"]+)"', html)
+    assert len(images) == len(SHORTS) + 2
+    assert all(base64.b64decode(image).isascii() for image in images)  # 그림 글자는 ASCII
+    for card_id in ("S6-1", *(f"S6-2/{structure}" for structure, _, _ in SHORTS), "S6-3", "S6-4"):
+        assert card_id in html
+    assert "E_1/q (mV)" in html and "봉우리 깊이 (nm)" in html
+    for label in LONG.values():
+        assert f'href="{label}/report.html"' in html
+    assert html == _nano_report(batch)  # 같은 입력이면 바이트가 같다
+
+
+def test_nano_report_marks_ioff_below_floor_and_failed_long_child(tmp_path):
+    from _nano_synth import make_nano_batch
+
+    html = _nano_report(make_nano_batch(tmp_path, floor=1e-16, failed=("gaa-L1000-dg.lin",)))
+    assert "&lt; 1000 I_floor" in html and "≥ " in html
+    assert "자식 실행 실패(status failed)" in html
+    assert len(re.findall(r"<img ", html)) == 4  # 실패한 쪽은 그리지 않고 그림 자리는 남는다

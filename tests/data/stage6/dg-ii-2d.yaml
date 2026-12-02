@@ -1,0 +1,58 @@
+# 6단계 할 일 19: 2D에서 density_gradient.electron과 impact_ionization.vanoverstraeten을 함께 켠 작은 소자.
+# tests/data/stage3/mosfet2d_tiny.yaml 그대로에 두 모델을 켰다. 두 모델이 영역 파라미터 edge_node0·1_volume_model을
+# 나눠 써 DG 항이 바뀌므로 sim check가 거부해야 한다(models.py 규칙 R11, density_gradient.md 알려진 한계).
+
+name: mosfet-2d-tiny-dg-ii
+dimension: 2
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 100 nm}
+    - {at: 0.4 um, spacing: 50 nm}
+    - {at: 0.5 um, spacing: 50 nm}
+    - {at: 1.5 um, spacing: 250 nm}
+    - {at: 2.5 um, spacing: 50 nm}
+    - {at: 2.6 um, spacing: 50 nm}
+    - {at: 3 um,   spacing: 100 nm}
+  y:
+    - {at: -10 nm, spacing: 5 nm}
+    - {at: -5 nm,  spacing: 5 nm}
+    - {at: 0 nm,   spacing: 2 nm}
+    - {at: 0.1 um, spacing: 50 nm}
+    - {at: 1 um,   spacing: 250 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 3 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [2.5 um, 3 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 2.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [2.6 um, 3 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 3 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant, impact_ionization.vanoverstraeten, density_gradient.electron]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      to: 0.1 V
+      step: 0.1 V

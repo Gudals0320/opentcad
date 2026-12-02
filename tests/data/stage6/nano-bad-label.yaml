@@ -1,0 +1,8 @@
+# 6단계 할 일 11: nano.long.dg에 없는 자식 레이블을 쓴 목록(거부 예). sim batch가 종료 1(EXIT_INPUT)과
+# "nano.long.dg: 없는 자식 레이블이다"로 거부한다(tests/test_batch_spec.py). YAML 1.1에서 off는 불리언이라 키를 "off"로 감싼다.
+batch_version: 1
+name: nano-bad-label
+children:
+  - tiny-box-gaa.yaml
+nano:
+  long: {"off": tiny-box-gaa.idvg, dg: tiny-box-gaa-dg.idvg}

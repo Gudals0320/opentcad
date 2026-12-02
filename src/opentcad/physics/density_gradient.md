@@ -19,6 +19,7 @@ A.J. Garcia-Loureiro et al., IEEE TCAD 30(6), 841–851 (2011)이다(저장소 R
 | DG-7 | 식 7(S4-5 어림: 문턱 전압 이동) |
 | DG-8 | 식 8(DG 평형 SRH) |
 | DG-9 | 식 9(바뀌지 않을 곳: 다이오드 낮은 바이어스 차 어림) |
+| S6-3 | 식 10(나노시트 부띠 어림) |
 
 할 일 19 본문은 다이오드 낮은 바이어스 어림을 "DG-8"이라 부르지만 계획 B-9는 SRH를 DG-8로 정했다. 이 노트는 B-9를 따라 SRH를 식 8, 다이오드
 어림을 식 9로 둔다.
@@ -43,11 +44,42 @@ q = 기본 전하(`ElectronCharge`), V_t = kT/q, n = 전자 농도, ħ = 환산 
 b_ne는 노드 모델 b_n의 edge 산술 평균이다. 노드 i의 잔차는 Σ_e ±del_log_n1·EdgeCouple + Σ_e del_log_n2·EdgeNodeVolume + Le_eqn·NodeVolume이다.
 DEVSIM은 flux를 edge의 n0에 더하고 n1에서 빼며(원본 `setup_dg_edge` 주석) edge 부피 항은 두 노드에 모두 더한다. d_l_n = (ln n@n1 − ln n@n0)/L
 이므로 flux 합은 ½ b_n Σ_j (ln n_j − ln n_i)/L_ij · EdgeCouple_ij ≈ ½ b_n ∇² ln n · V_i, edge 부피 합은 ¼ b_n |∇ ln n|² · V_i가 되어 잔차 0은 식 1과 같다
-(Poisson 방정식이 Σ ε(ψ_i − ψ_j)/L·EdgeCouple + (−ρ)V = 0인 것과 같은 부호 규칙). EdgeNodeVolume은 (1D) 0.5·EdgeCouple·EdgeLength,
-(2D) 0.25·EdgeCouple·EdgeLength이고 파라미터 `edge_node0_volume_model`·`edge_node1_volume_model`이 이 모델을 가리킨다(`setup_edge_volume`,
-충돌 이온화와 같은 모델·같은 값이라 함께 켜도 겹쳐 정의될 뿐이다). 도함수(변수 v의 @n0, @n1):
+(Poisson 방정식이 Σ ε(ψ_i − ψ_j)/L·EdgeCouple + (−ρ)V = 0인 것과 같은 부호 규칙). edge 부피 모델 `DG_EdgeNodeVolume`은
+**모든 차원에서** 0.5·EdgeCouple·EdgeLength(상수 `EDGE_VOLUME_COEFFICIENT` = "0.5")이고 파라미터
+`edge_node0_volume_model`·`edge_node1_volume_model`이 이 모델을 가리킨다(원본 `setup_edge_volume`은 DEVSIM 내장 이름
+`EdgeNodeVolume`을 다시 정의한다). 이 저장소는 내장 이름을 건드리지 않는다: DEVSIM 2.12.0의 내장 `NodeVolume`은 내장 `EdgeNodeVolume`
+(EdgeCouple·EdgeLength/(2·dim))에서 다시 평가되어(solve가 다시 평가한다), 그 이름을 0.5·EC·EL로 바꾸면 모든 노드 부피
+적분(Poisson 전하, SRH, 식 4의 계면 항)이 2D에서 2배, 3D에서 3배가 된다(실측: tiny2d-gmsh NodeVolume 합 3.0e-8 → 6.0e-8 cm²). 1D는 0.5가
+내장 값과 같고 옛 2D 0.25도 내장 값과 같아 드러나지 않았다. 도함수(변수 v의 @n0, @n1):
 
 del_log_n1:v = ½ b_ne d_l_n:v,  del_log_n2:v = ½ b_ne d_l_n d_l_n:v
+
+*edge 부피 계수의 유도(사람 결정 #923).* edge 부피 항은 기울기 제곱 |∇f|²(f = ln n)을 노드 상자에 적분한다. edge 하나는 기울기의 한
+방향 성분(Δf/EdgeLength)만 담고, 상자 방법의 Dirichlet 꼴 적분은
+
+∫|∇f|² dV ≈ Σ_edge EdgeCouple·EdgeLength·(Δf/EdgeLength)²
+
+이다(선형 f와 텐서 격자·Kuhn 사면체에서 정확히 같다: 각 축 edge가 제 방향 성분의 ∫(∂f/∂x_k)² dV를 담고 대각선 edge의
+EdgeCouple은 0이다). 그러므로 edge가 두 끝 노드에 주는 몫은 차원과 무관하게 EdgeCouple·EdgeLength/2다. 1/(2·dim)은 등방 노드량
+(생성항처럼 방향이 없는 양)의 box 부피 몫이다: Σ_edge EdgeCouple·EdgeLength = dim·V이므로 Σ_edge 2·EdgeCouple·EdgeLength/(2·dim) = Σ NodeVolume = V가
+되지만, 이 항에 쓰면 ∫|∇f|²를 1/dim배로 센다. 원본 devsim_density_gradient 58bc1bb `setup_edge_volume`의 2D 0.25는 이 항을 절반으로
+센다(1D 0.5만 맞다. upstream 결함으로 인계). 시험(`tests/test_physics_dg.py`)은 1D·2D 균일 격자와 3D Kuhn 사면체 상자 메쉬에서
+모든 방향 성분이 0이 아닌 선형 f에 대해 Σ_edge 2·EdgeNodeVolume·(Δf/EdgeLength)² = ∫|∇f|² dV(상대 1e-12)를, 1/(2·dim)이면 1/dim배가 됨을
+함께 본다. box 부피 항등식은 메쉬 기하 검사로만 남기고 이 계수의 근거로 쓰지 않는다.
+
+계획 실측(1/4 GAA L20 3D, V_d 0.05 V, DG 끔 대비 1e-9 A에서의 ΔV, 계획 기록 `dg-coef-compare.json`): 계수 0.5에서 7.8 mV,
+0.25에서 22.8 mV, 1/6에서 43.2 mV. 식 10의 S6-3 어림(E_1/q ≈ 21 mV)은 이 실측에 맞춰 고치지 않는다. 산화막 계면 노드 항
+−AtOx·b_nox·SurfaceArea/(NodeVolume·x_np)(식 4)는 V_i를 곱하면 −(b_nox/x_np)·SurfaceArea라 차원과 무관하다(1D·2D·3D가 같은 식).
+
+충돌 이온화와의 공존: 두 모델은 영역 파라미터 하나(`edge_node0·1_volume_model`)를 쓴다. 충돌 이온화의 생성항은
+등방 노드량이라 1/(2·dim)이 맞고(impact_ionization.md 식 4, 내장 `EdgeNodeVolume`과 같은 값), 1D는 둘 다 0.5라 같다.
+2D에서 둘을 함께 켜면 드리프트-확산 조립에서 나중에 부르는 충돌 이온화가 파라미터를 제 모델(0.25)로 돌려 이 항이
+절반이 된다(할 일 19 실측: tests/data/stage6/dg-ii-2d.yaml에서 DG 조립 뒤 파라미터 `DG_EdgeNodeVolume`·계수 0.5, 충돌 이온화 조립 뒤
+`EdgeNodeVolume`·계수 0.25). DEVSIM 2.12.0에는 방정식별 edge 부피 모델을 고르는 길이 없다: `equation`의 인자는 적분할
+`edge_volume_model` 이름뿐이고 그 부피는 영역(또는 소자·전역) 파라미터 `edge_node0·1_volume_model` 하나가 정하며, `volume_node0·1_model`은
+`element_model`용이다. 그래서 2D 이상에서 두 모델을 함께 켜는 조합은 구조 검사가 거부한다(models.py 규칙 R11, 문구
+"density_gradient.electron과 impact_ionization.*은 함께 쓸 수 없다(edge 부피 모델 파라미터를 나눠 써 DG 항이 바뀐다)"). 1D 조합은
+두 계수가 같아 허용한다. 후속: 두 항을 따로 적분하기. 충돌 이온화는 3D에서 열리지 않는다.
 
 **식 3 (ln n 기울기의 두 꼴)** d_l_n은 (ln n@n1 − ln n@n0)·EdgeInverseLength이고, 단계마다 다른 변수로 쓴다.
 
@@ -141,6 +173,19 @@ E_m² ∝ V_bi − V라 (V_bi − V)/V_bi배로 줄고, 0.3 V 위에서는 확�
 알려진 한계: 1단계 다이오드 역방향은 −0.3 V까지 수렴하고 −0.4 V에서 NaN 해로 발산했다(계획 단계, B-11 가드가 미수렴으로 바꾼다). DG 판정은 역방향을
 쓰지 않고(비교 배치의 `diagnostic` 자식) 다이오드 DG 역방향 수렴은 후속이다.
 
+**식 10 (나노시트 부띠 어림, S6-3)** 6단계 GAA 나노시트(두께 T, 폭 W)의 양자 구속 문턱 이동을 두 방향 무한 우물의 바닥 에너지로
+어림한다(3D 시뮬레이션을 돌리기 전에 적은 식이다).
+
+E_1 = ħ²π²/(2 m_l T²) + ħ²π²/(2 m_t W²),  ΔV ≈ E_1/q
+
+(100) Si Δ2 골짜기: 두께 방향 종 질량 m_l = 0.916 m_0, 폭 방향 횡 질량 m_t = 0.19 m_0(식 7의 Δ2 부띠 m_z와 m_d, Ando–Fowler–Stern
+1982 값과 같다. `SUBBANDS[0]`을 그대로 쓴다). ħ·m_0는 상수 표(`CONSTANTS`)의 값, q는 `CONSTANTS["q"]`다. 기준 소자 T = 5 nm,
+W = 20 nm(testing-basis 6b 기준 소자 표)에서 손 계산: ħ²π²/(2 m_l T²) = 16.4 meV, ħ²π²/(2 m_t W²) = 5.0 meV, **E_1 ≈ 21 meV**
+(E_1/q ≈ 21 mV). 함수 `estimate_subband_shift(thickness, width)`(cm 입력, V 출력)가 이 식이다.
+
+DG는 유효 질량 파라미터(`dg_m_n` 1.0903 등)에 따라 달라 자릿수만 본다(docs/research/testing-basis.md "허용 폭의 까닭":
+0.3–3배, 7–63 mV). 이 어림을 시뮬레이션 값에 맞춰 고치지 않는다.
+
 ## 2. 파라미터 표
 
 | 이름(`params.py`) | 값 | 단위 | 출처 |
@@ -158,10 +203,12 @@ SetUniversalParameters q와 같다)다.
 
 ## 3. 켜기 조건
 
-- `continuity`가 필요하다. 1D·2D.
+- `continuity`가 필요하다. 1D·2D·3D(3D는 같은 조립: edge 부피 계수 0.5(식 2), AtOx·SurfaceArea/NodeVolume 경계(식 4). 늘이기 3D가 같은
+  단면 2D × W와 점별 1e-6 안이고 Λ가 z로 균일함을 `tests/stage6/test_dg_3d.py`가 본다).
 - `continuity.electron_element`와 함께 쓸 수 없다(R8): 전자 전류는 edge 전류만 고친다.
 - `statistics.fermi_dirac`·`bandgap_narrowing.slotboom`과 함께 쓸 수 없다(R9): 식 1·6의 n = n_i exp((ψ − Λ)/V_t)가 Boltzmann·n_i 기준이다.
-- 충돌 이온화와는 함께 쓸 수 있다(생성항이 이 모델이 다시 정의한 `ElectronCurrent`를 이름으로 읽는다).
+- 충돌 이온화와는 1D에서만 함께 쓸 수 있다(생성항이 이 모델이 다시 정의한 `ElectronCurrent`를 이름으로 읽는다). 2D 이상은 거부한다(R11):
+  두 모델이 edge 부피 모델 파라미터를 나눠 써 식 2의 edge 부피 항이 바뀐다(식 2 뒤 "충돌 이온화와의 공존").
 - 정공 density gradient와 산화막 영역의 Λ 방정식은 없다(후속).
 
 ## 4. 원본 대비 고친 점

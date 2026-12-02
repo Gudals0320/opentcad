@@ -58,6 +58,10 @@ CONSTANT_MOBILITY_MODELS = (
     {"poisson", "continuity", "mobility.constant"},
 )
 PREMISE_IDS = ("P1", "P2", "P3", "P4", "P5")
+# P6: 평면 벌크 소자(3D 상자 구조가 아님). run.json device.geometry == "box"일 때만 premises에 나타난다
+# (상자가 아닌 소자의 premises 출력은 P1…P5 그대로다).
+BOX_PREMISE = "P6"
+BOX_VIOLATION = "평면 벌크 소자가 아니다(3D 상자 구조)"
 MESH_HALF = "mesh-half"
 
 
@@ -154,7 +158,10 @@ def premises(run: Run, extraction: dict) -> dict[str, str | None]:
     run.json의 structure·device·sweeps만 읽는다(D-26, P5는 run.json 스윕 선언으로 판정). extraction은 호출 계약일 뿐 쓰지 않는다.
 
     P2를 P1보다 먼저 평가한다. P1(Brews L_min)은 균일 기판의 n_a에서 계산하므로 P2를 어기면 정의되지 않아 평가하지 않는다.
+    3D 상자 구조(device.geometry == "box")는 P6 위반 하나만 돌려주고 P1…P5는 계산하지 않는다(x_j가 없어 L_min이 정의되지 않는다).
     """
+    if run.device.get("geometry") == "box":
+        return {BOX_PREMISE: BOX_VIOLATION}
     p2 = _p2(run)
     p1 = _p1(run) if p2 is None else "P2 위반으로 평가하지 않았다(균일 기판이 아니면 L_min이 정의되지 않는다)"
     checks: tuple[Callable[[Run], str | None], ...] = (_p3, _p4, _p5)
@@ -387,14 +394,15 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
     """primary_dir(과 children의 mesh-half)을 읽어 카드 7장을 만든다. 전제와 적용은 D-26이다.
 
     S3-1·2·6은 P1…P5가 모두 참이어야 판정하고, S3-7은 P1…P4, S3-3은 항상, S3-4는 추출에 쓴 점이 있으면,
-    S3-5는 mesh-half가 있으면 판정한다.
+    S3-5는 mesh-half가 있으면 판정한다. 3D 상자 구조는 S3-1·2·6·7이 P6 위반으로, S3-5가 `--mesh-check`
+    없음으로 해당 없음이고 S3-3(I_min = 1e-10/L × W_eff)·S3-4는 그대로 판정한다.
     """
     d = load_run(primary_dir)
     extraction = load_extraction(primary_dir)
     held = premises(d, extraction)
 
     def gated(card_id: str, needed: tuple[str, ...], judge: Callable[[], Card]) -> Card:
-        broken = [f"{p}: {held[p]}" for p in needed if held[p] is not None]
+        broken = [f"{p}: {held[p]}" for p in (*needed, BOX_PREMISE) if held.get(p) is not None]
         if broken:
             return not_applicable(CARDS_S3, card_id, "해석식 전제를 어겼다: " + "; ".join(broken))
         return judge()
@@ -403,6 +411,9 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
         # 반분(mesh-half) 등록·오류 여부와 상관없이, 선형 게이트 스윕이 없거나(P5) 단채널이면(P1) 메쉬 수렴은 S3-5가 아니라 S4-3이 판정한다(E-12).
         # premises()의 모음은 P2 위반 때 P1에 P2 까닭을 넣으므로 쓰지 않고, L_min을 실제로 계산해 확인한 P1만 본다.
         # 그 밖(장채널 선형 자식)만 card_s3_5가 반분 유무로 가린다. 종료 코드 4는 pipeline.exit_code가 따로 낸다.
+        # 3D 상자 구조는 `--mesh-check`(dimension 2 MOSFET에만)가 없고 x_j가 없어 P1을 계산하지 않는다.
+        if BOX_PREMISE in held:
+            return not_applicable(CARDS_S3, "S3-5", "해당 없음(`--mesh-check`로 돌리지 않음: 3D 상자 구조)")
         p5 = _p5(d)
         if p5 is not None:
             return not_applicable(CARDS_S3, "S3-5", f"해당 없음({p5})")

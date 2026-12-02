@@ -1,0 +1,68 @@
+# 6단계 할 일 2: tests/data/stage5/tiny3d.yaml(z 압출 3D tiny MOSFET)에 6a 물리(mobility.klaassen, 요소 전자·정공 연속)를 켠 구조.
+# `sim check`로 3D 카탈로그 차원 규칙(klaassen 1D·2D·3D, continuity.electron_element·hole_element 2D·3D)을 확인한다.
+
+name: mosfet-3d-tiny-kla
+dimension: 3
+temperature: 300 K
+
+z: {width: 0.2 um, layers: 2}
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+  body: body
+
+mesh:
+  x:
+    - {at: 0 um,   spacing: 100 nm}
+    - {at: 0.4 um, spacing: 50 nm}
+    - {at: 0.5 um, spacing: 50 nm}
+    - {at: 1.5 um, spacing: 250 nm}
+    - {at: 2.5 um, spacing: 50 nm}
+    - {at: 2.6 um, spacing: 50 nm}
+    - {at: 3 um,   spacing: 100 nm}
+  y:
+    - {at: -10 nm, spacing: 5 nm}
+    - {at: -5 nm,  spacing: 5 nm}
+    - {at: 0 nm,   spacing: 2 nm}
+    - {at: 0.1 um, spacing: 50 nm}
+    - {at: 1 um,   spacing: 250 nm}
+
+regions:
+  - {name: si, material: Si,   x: [0 um, 3 um],     y: [0 um, 1 um]}
+  - {name: ox, material: SiO2, x: [0.4 um, 2.6 um], y: [-10 nm, 0 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e17, x: [0 um, 3 um],   y: [0 um, 1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 um, 0.5 um], y: [0 um, 0.1 um]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [2.5 um, 3 um], y: [0 um, 0.1 um]}
+
+contacts:
+  - {name: gate,   type: oxide, x: [0.4 um, 2.6 um], y: -10 nm}
+  - {name: source, type: ohmic, x: [0 um, 0.4 um],   y: 0 um}
+  - {name: drain,  type: ohmic, x: [2.6 um, 3 um],   y: 0 um}
+  - {name: body,   type: ohmic, x: [0 um, 3 um],     y: 1 um}
+
+physics:
+  models: [poisson, continuity, srh, mobility.klaassen, continuity.electron_element, continuity.hole_element]
+
+solve:
+  - name: lin
+    bias: {drain: 0.05 V}
+    sweep:
+      contact: gate
+      from: 0 V
+      segments:
+        - {to: 0.5 V, step: 0.1 V}
+        - {to: 1.2 V, step: 10 mV}
+  - name: sat
+    bias: {drain: 1.5 V}
+    extract_vth_ss: false
+    sweep:
+      contact: gate
+      from: 0 V
+      to: 1.5 V
+      step: 0.5 V

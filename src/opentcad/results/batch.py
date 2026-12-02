@@ -1,4 +1,4 @@
-"""배치 결과 형식: `batch.json`과 L별·모델 비교·폭 비교 `batch-extract.json`(format.md "배치"·"모델 비교"·"폭 비교").
+"""배치 결과 형식: `batch.json`과 L별·모델 비교·폭 비교·나노 `batch-extract.json`(format.md "배치"·"모델 비교"·"폭 비교"·"나노").
 
 L별 추출은 자식 `extract.json`과 I–V를 읽는다. 모델 비교는 `load_run`으로 읽은 자식 결과와 호출자가 넘긴
 다이오드 범위를 쓴다. devsim·verify·report는 가져오지 않는다.
@@ -37,6 +37,7 @@ BATCH_KIND = "opentcad.batch"
 BATCH_EXTRACT_KIND = "opentcad.batch-extraction"
 MODEL_COMPARE_KIND = "model_compare"
 WIDTH_COMPARE_KIND = "width_compare"
+NANO_KIND = "nano"
 
 # 기준 길이 2 µm(testing 4단계 ΔV_th(L) = V_th(L) − V_th(2 µm))와 L을 같은 값으로 묶는 상대 허용치
 REFERENCE_LENGTH = 2.0e-4
@@ -597,11 +598,13 @@ def write_comparison_extraction(
 
 
 def _width_side(batch_dir: Path, children: dict, label: str) -> dict:
-    """자식 하나의 유일한 게이트 스윕 값 {sweep, v_d, vth, ss, points}(`_child_row`와 같은 방식).
+    """자식 하나의 유일한 게이트 스윕 값 {sweep, v_d, vth, ss, points, L, W, i_crit, i_floor}(`_child_row`와 같은 방식).
 
-    못 읽은 값은 None이고 까닭은 "errors" 목록에 든다. 까닭에는 절대 경로를 넣지 않는다(E-4).
+    폭 비교와 나노 추출이 같이 쓴다(L·W·i_crit·i_floor는 나노만 옮긴다). 못 읽은 값은 None이고 까닭은 "errors" 목록에 든다.
+    까닭에는 절대 경로를 넣지 않는다(E-4).
     """
-    side: dict = {"sweep": None, "v_d": None, "vth": None, "ss": None, "points": None, "errors": []}
+    side: dict = {"sweep": None, "v_d": None, "vth": None, "ss": None, "points": None,
+                  "L": None, "W": None, "i_crit": None, "i_floor": None, "errors": []}
     child = children.get(label)
     if child is None:
         side["errors"].append("batch.json에 자식이 없다")
@@ -619,6 +622,9 @@ def _width_side(batch_dir: Path, children: dict, label: str) -> dict:
     except ExtractionError as exc:
         side["errors"].append(str(exc).removeprefix(f"{extract_path}: "))
         return side
+    device = doc.get("device") if isinstance(doc.get("device"), dict) else {}
+    side.update(L=_number(device.get("L")), W=_number(device.get("W")), i_crit=_number(doc.get("i_crit")),
+                i_floor=_number(doc.get("i_floor")))
     try:
         sweeps = doc["sweeps"]
         if len(sweeps) != 1:
@@ -638,6 +644,13 @@ def _width_side(batch_dir: Path, children: dict, label: str) -> dict:
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         side["errors"].append(f"extract.json 형식 오류: {type(exc).__name__}: {exc}")
     return side
+
+
+def _number(value: object) -> float | None:
+    """유한한 실수(bool 제외)면 float, 아니면 None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def _declared_width(batch_dir: Path, children: dict, label: str) -> float | None:
@@ -703,3 +716,139 @@ def extract_width(batch_dir: str | Path) -> dict:
 def write_width_extraction(batch_dir: str | Path) -> Path:
     """폭 비교 batch-extract.json을 원자적으로 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
     return _write_json(Path(batch_dir) / "batch-extract.json", extract_width(batch_dir))
+
+
+# 나노(6단계 S6) -------------------------------------------------------------------------
+
+_SIDE_KEYS = ("sweep", "v_d", "vth", "ss", "points", "L", "W", "i_crit", "i_floor")
+# S6-4 n(y) 선에서 같은 x·z 층을 가르는 좌표 허용치(cm). 층은 채널 가운데에 가장 가까운 노드 층이다.
+_LINE_TOLERANCE = 1e-12
+
+
+def _nano_side(batch_dir: Path, children: dict, label: str) -> dict:
+    side = _width_side(batch_dir, children, label)
+    return {"label": label, **{key: side[key] for key in _SIDE_KEYS}, "errors": side["errors"]}
+
+
+def _channel_line(run: Run, fields: Fields) -> tuple[np.ndarray, np.ndarray]:
+    """채널 가운데 x·z(run.json device.center에 가장 가까운 노드 층)를 지나는 y 방향 반도체 노드의 (y, n), y 오름차순.
+
+    `_interface_electrons`(2D 계면 노드)의 3D 상자 모드 꼴이다. 선의 첫 노드(가장 작은 y)가 Si·산화막 계면이다.
+    """
+    device = run.device
+    center = device.get("center")
+    if device.get("geometry") != "box" or not isinstance(center, list) or len(center) != 3:
+        raise ExtractionError("run.json device가 3D 상자 모드(geometry box, center)가 아니다")
+    region = device["semiconductor_region"]
+    coords = run.mesh.regions[region].coords
+    x0 = coords[np.argmin(np.abs(coords[:, 0] - center[0])), 0]
+    z0 = coords[np.argmin(np.abs(coords[:, 2] - center[2])), 2]
+    nodes = np.flatnonzero((np.abs(coords[:, 0] - x0) <= _LINE_TOLERANCE) & (np.abs(coords[:, 2] - z0) <= _LINE_TOLERANCE))
+    if nodes.size < 2:
+        raise ExtractionError("채널 가운데 x·z 선에 반도체 노드가 둘 미만이다")
+    nodes = nodes[np.argsort(coords[nodes, 1], kind="stable")]
+    electrons = fields.node[region]["Electrons"][nodes]
+    if not np.all(np.isfinite(electrons)):
+        raise ExtractionError("채널 가운데 선의 전자 농도가 유한하지 않다")
+    return coords[nodes, 1], electrons
+
+
+def _line_profile(run: Run, sweep: Sweep, decl: dict) -> dict:
+    """S6-4 진단 한쪽: 스윕 끝(마지막 요청 점) 필드의 n(y)와 계면 n, 봉우리 깊이(계면에서의 거리, nm).
+
+    봉우리는 계면에서 채널 가운데 y(device.center)까지의 반쪽에서 찾는다(마주 보는 계면의 대칭 봉우리를 빼려는 것).
+    """
+    point = decl["n_requested"] - 1
+    rows = np.flatnonzero(sweep.columns["point"] == point)
+    if rows.size == 0:
+        raise ExtractionError(f"{sweep.name}: 스윕 끝 점 {point}이 iv.csv에 없다")
+    fields = _field_at(run, sweep, int(rows[0]))
+    y, n = _channel_line(run, fields)
+    depth = (y - y[0]) * 1e7  # cm -> nm
+    half = np.flatnonzero(y <= run.device["center"][1] + _LINE_TOLERANCE)
+    peak = int(half[np.argmax(n[half])])
+    gate = run.device["roles"]["gate"]
+    return {"point": point, "bias": {c: float(v) for c, v in fields.meta["bias"].items()},
+            "vg": float(fields.meta["bias"][gate]), "n_interface": _finite_value(n[0]),
+            "peak_depth_nm": float(depth[peak]), "profile": {"depth_nm": [float(v) for v in depth], "n": [float(v) for v in n]}}
+
+
+def _nano_long(batch_dir: Path, children: dict, off_label: str, dg_label: str) -> dict:
+    off, dg = _nano_side(batch_dir, children, off_label), _nano_side(batch_dir, children, dg_label)
+    errors = [f"{role} {side['label']}: {why}" for role, side in (("off", off), ("dg", dg)) for why in side.pop("errors")]
+    dvth = None if off["vth"] is None or dg["vth"] is None else dg["vth"] - off["vth"]
+    interface: dict = {"off": None, "dg": None, "n_ratio": None, "reason": None}
+    try:
+        pair = [_comparison_child(batch_dir, children, label) for label in (off_label, dg_label)]
+        interface["off"], interface["dg"] = (_line_profile(run, sweep, decl) for run, sweep, decl in pair)
+        a, b = interface["off"]["bias"], interface["dg"]["bias"]
+        if a.keys() != b.keys() or any(abs(a[c] - b[c]) > BIAS_TOLERANCE for c in a):
+            raise ExtractionError("두 자식의 스윕 끝 필드 바이어스가 다르다")
+        interface["n_ratio"] = _divide(interface["dg"]["n_interface"], interface["off"]["n_interface"])
+    except (ResultsError, ExtractionError, KeyError, TypeError, ValueError, IndexError, OSError) as exc:
+        reason = exc.reason if isinstance(exc, ResultsError) else str(exc)
+        for root in {str(batch_dir.absolute()), batch_dir.absolute().as_posix()}:
+            reason = reason.replace(root, ".")
+        interface.update(off=None, dg=None, n_ratio=None,
+                         reason=f"결과에 필요한 키가 없다: {reason}" if isinstance(exc, KeyError) else reason)
+    return {"off": off, "dg": dg, "dvth": dvth, "interface": interface, "reason": "; ".join(errors) if errors else None}
+
+
+def _nano_short(batch_dir: Path, children: dict, lin_label: str, sat_label: str) -> dict:
+    lin, sat = _nano_side(batch_dir, children, lin_label), _nano_side(batch_dir, children, sat_label)
+    errors = [f"{role} {side['label']}: {why}" for role, side in (("lin", lin), ("sat", sat)) for why in side.pop("errors")]
+    v_dd = sat["v_d"]
+    dibl_value = None
+    if lin["vth"] is not None and sat["vth"] is not None and v_dd is not None:
+        if abs(v_dd - LINEAR_DRAIN_VOLTAGE) <= BIAS_TOLERANCE:
+            errors.append(f"V_DD가 lin V_d와 같은 {v_dd:g} V라 DIBL을 낼 수 없다")
+        else:
+            dibl_value = dibl(lin["vth"], sat["vth"], v_dd, LINEAR_DRAIN_VOLTAGE)
+    on: dict = {}
+    child = children.get(sat_label)
+    if v_dd is not None and sat["sweep"] is not None and sat["i_floor"] is not None and child is not None:
+        on = _on_off_row(batch_dir / child["path"], sat["sweep"], v_dd, sat["i_floor"])
+        if "error" in on:
+            errors.append(f"sat {sat_label}: on_off: {on['error']}")
+    structure = (children.get(lin_label) or {}).get("structure")
+    return {"lin": lin, "sat": sat, "structure": structure if isinstance(structure, str) else lin_label, "v_dd": v_dd,
+            "dibl": dibl_value, **{key: on.get(key) for key in ("ion", "ioff", "ioff_below_floor", "ratio", "ratio_is_lower_bound")},
+            "reason": "; ".join(errors) if errors else None}
+
+
+def _nano_block(meta: dict) -> dict:
+    block = meta.get("nano")
+    long = block.get("long") if isinstance(block, dict) else None
+    short = block.get("short", []) if isinstance(block, dict) else None
+    if (not isinstance(block, dict) or not isinstance(short, list)
+            or not (long is None or (isinstance(long, dict) and all(isinstance(long.get(k), str) for k in ("off", "dg"))))
+            or not all(isinstance(s, dict) and all(isinstance(s.get(k), str) for k in ("lin", "sat")) for s in short)
+            or (long is None and not short)):
+        raise ResultsError("batch.json", 'nano가 {"long": {"off", "dg"} | null, "short": [{"lin", "sat"}]} 형식(하나 이상)이 아니다')
+    return {"long": long, "short": short}
+
+
+def extract_nano(batch_dir: str | Path) -> dict:
+    """batch.json `nano` 블록의 S6 추출값(format.md "나노"). 자식을 못 읽어도 예외 없이 null과 까닭이다.
+
+    V_th·SS는 자식 extract.json(§0.8, I_crit = 1e-7 A × W_eff/L)에서, V_DD는 sat의 고정 drain 바이어스, DIBL = (V_th,lin − V_th,sat)/(V_DD − 0.05 V),
+    Ion·Ioff는 sat 스윕의 V_g = V_DD·0 점(`extraction.on_off`, Ioff < 1000 I_floor면 상한과 비 하한), ΔV_th = V_th(dg) − V_th(off)다.
+    S6-4 진단은 두 long 자식의 스윕 끝 필드에서 채널 가운데 x·z 선의 n(y)다. batch.json이 없거나 `nano`가 형식에 맞지 않으면 `ResultsError`다.
+    """
+    batch_dir = Path(batch_dir)
+    meta = load_batch_meta(batch_dir)
+    try:
+        block = _nano_block(meta)
+    except ResultsError as exc:
+        raise ResultsError(batch_dir / "batch.json", exc.reason) from None
+    children = {c["label"]: c for c in meta["children"] if isinstance(c, dict) and isinstance(c.get("label"), str)}
+    long = block["long"]
+    return {"schema_version": BATCH_SCHEMA_VERSION, "kind": NANO_KIND, "nano": {
+        "long": None if long is None else _nano_long(batch_dir, children, long["off"], long["dg"]),
+        "short": [_nano_short(batch_dir, children, s["lin"], s["sat"]) for s in block["short"]],
+    }}
+
+
+def write_nano_extraction(batch_dir: str | Path) -> Path:
+    """나노 batch-extract.json을 원자적으로 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
+    return _write_json(Path(batch_dir) / "batch-extract.json", extract_nano(batch_dir))

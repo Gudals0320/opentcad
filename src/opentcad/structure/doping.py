@@ -6,7 +6,13 @@
 노드 좌표는 구조 파일과 같은 단위(cm)다.
 
 2D 상자의 끝점은 그 축의 복제 노드 좌표로 맞춘 값(``mesh.snap``, D-5)을 쓴다. 노드 float와 YAML 값이 한
-ulp만 달라도 반열린 비교가 노드 한 줄을 상자 안팎으로 옮기기 때문이다.
+ulp만 달라도 반열린 비교가 노드 한 줄을 상자 안팎으로 옮기기 때문이다. 3D 늘이기 모드는 2D 규칙 그대로다(z 무관).
+
+3D 상자 모드(``Structure.box3d``)는 x·y·z 세 축을 보고, 닫힌 끝은 소자 끝이 아니라 "그 영역 상자의 끝"이다
+(그 축에서 도핑 끝이 그 영역 상자 가운데 하나의 끝과 같으면 닫는다). 상자 모드의 반도체는 절연체에 둘러싸여
+소자 끝에 닿지 않는 면이 많기 때문이다(GAA Si y ∈ [1, 6] nm의 y = 6 nm 표면 노드가 소자 끝 규칙에서는 빠진다).
+노드 좌표는 msh에서 읽은 값(µm × ScalingFactor)이라 축 노드와 ulp만큼 다를 수 있어 비교는 길이 허용치
+(``LENGTH_REL_TOL`` × 소자 크기)를 둔다: 시작 coord ≥ start − tol, 닫힌 끝 coord ≤ end + tol, 열린 끝 coord < end − tol.
 """
 
 from __future__ import annotations
@@ -15,7 +21,7 @@ import math
 
 import numpy as np
 
-from opentcad.structure.geometry import LENGTH_REL_TOL, axis_nodes
+from opentcad.structure.geometry import LENGTH_REL_TOL, axis_nodes, region_boxes
 from opentcad.structure.mesh import snap
 from opentcad.structure.schema import Structure
 
@@ -26,14 +32,17 @@ def _inside(coord: np.ndarray, start: float, end: float, device_end: float) -> n
 
 
 def net_doping(
-    structure: Structure, region: str, x: np.ndarray, y: np.ndarray | None = None
+    structure: Structure, region: str, x: np.ndarray, y: np.ndarray | None = None, z: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
     """노드 좌표(cm)에서 영역 ``region``의 (Donors, Acceptors)를 cm^-3로 돌려준다.
 
-    ``y``가 없으면 1D(``x``만), 있으면 2D(``x``와 ``y``는 같은 모양의 노드 좌표 쌍)다.
+    ``y``가 없으면 1D(``x``만), 있으면 2D(``x``와 ``y``는 같은 모양의 노드 좌표 쌍)다. ``z``는 3D 상자 모드에서만
+    쓰고(필수), 늘이기 모드는 받아도 보지 않는다(z 방향으로 균일).
     """
     donors = np.zeros(x.shape)
     acceptors = np.zeros(x.shape)
+    if structure.box3d:
+        return _net_doping_box(structure, region, (x, y, z), donors, acceptors)
     if y is None:
         device_end = max(r.x[1] for r in structure.regions)
         for d in structure.doping:
@@ -55,5 +64,27 @@ def net_doping(
         for axis, coord in (("x", x), ("y", y)):
             start, end = (snap(v, nodes[axis], tol) for v in getattr(d, axis))
             member &= _inside(coord, start, end, device_end[axis])
+        (donors if d.species == "donor" else acceptors)[member] += d.conc
+    return donors, acceptors
+
+
+def _net_doping_box(
+    structure: Structure, region: str, coords: tuple[np.ndarray, ...], donors: np.ndarray, acceptors: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """3D 상자 모드: 축마다 [시작, 끝), 끝이 그 영역 상자의 끝이면 [시작, 끝](모듈 설명)."""
+    nodes = axis_nodes(structure)
+    owned = region_boxes(structure)
+    tol = LENGTH_REL_TOL * max(
+        max(box[a][1] for _, box in owned) - min(box[a][0] for _, box in owned) for a in range(3)
+    )
+    mine = [box for k, box in owned if structure.regions[k].name == region]
+    for d in structure.doping:
+        if d.region != region:
+            continue
+        member = np.ones(donors.shape, dtype=bool)
+        for a, (axis, coord) in enumerate(zip(("x", "y", "z"), coords)):
+            start, end = (snap(v, nodes[axis], tol) for v in getattr(d, axis))
+            closed = any(abs(end - snap(box[a][1], nodes[axis], tol)) <= tol for box in mine)
+            member &= (coord >= start - tol) & ((coord <= end + tol) if closed else (coord < end - tol))
         (donors if d.species == "donor" else acceptors)[member] += d.conc
     return donors, acceptors

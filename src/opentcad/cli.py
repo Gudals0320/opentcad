@@ -40,7 +40,7 @@ from opentcad.structure import (
     load_structure,
     mosfet_geometry,
 )
-from opentcad.structure.geometry import LENGTH_REL_TOL
+from opentcad.structure.geometry import LENGTH_REL_TOL, contact_faces, region_boxes, region_node_counts
 from opentcad.structure.mesh import AxisStats, axis_stats, snap
 from opentcad.structure.mesh import axis_nodes as line_nodes
 from opentcad.units import format_length
@@ -82,25 +82,86 @@ def _sweep_line(entry) -> str:
 
 
 def _semiconductor_stats(structure: Structure) -> dict[str, AxisStats]:
-    """MOSFET 반도체 영역 안 노드의 축별 통계(x, y)."""
+    """MOSFET 반도체 영역 안 노드의 축별 통계(x, y). 3D 상자 모드는 z도 있고 반도체 상자(검증 R4로 하나)를 본다."""
     geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)
-    semiconductor = next(r for r in structure.regions if r.name == geometry.semiconductor_region)
+    if structure.box3d:
+        owned = region_boxes(structure)
+    else:
+        owned = [(k, (r.x, r.y)) for k, r in enumerate(structure.regions)]
+    k = next(k for k, r in enumerate(structure.regions) if r.name == geometry.semiconductor_region)
+    semiconductor = next(box for owner, box in owned if owner == k)
     # 반도체 범위 경계는 검증(D-5)과 같은 허용치로 복제 노드에 맞춘 뒤 닫힌 범위로 센다.
     # 허용치는 검증과 같이 영역 범위 기준 소자 크기에 비례한다(마지막 메쉬 노드 기준이 아니다).
     tol = LENGTH_REL_TOL * max(
-        max(getattr(r, axis)[1] for r in structure.regions) - min(getattr(r, axis)[0] for r in structure.regions)
-        for axis in ("x", "y")
+        max(box[a][1] for _, box in owned) - min(box[a][0] for _, box in owned) for a in range(len(nodes))
     )
     found = {}
-    for axis in ("x", "y"):
-        lo, hi = (snap(v, nodes[axis], tol) for v in getattr(semiconductor, axis))
+    for a, axis in enumerate(nodes):
+        lo, hi = (snap(v, nodes[axis], tol) for v in semiconductor[a])
         found[axis] = axis_stats(nodes[axis], lo, hi)
     return found
 
 
+def _summary_box(structure: Structure) -> list[str]:
+    """3D 상자 모드 요약: 영역 상자·도핑·전극 면, 축별 노드·최소 간격, 영역별 노드 수(box_mesh 칸 분류), 총 3D 노드.
+
+    소자 줄 아래에 상자 모드 소자 기하(``mosfet_geometry``)의 L·t_ox·W_eff를 쓴다.
+    """
+    device = structure.device
+    geometry = mosfet_geometry(structure)
+    nodes = axis_nodes(structure)
+    counts, total = region_node_counts(structure)
+    owned = region_boxes(structure)
+
+    def box_text(box) -> str:
+        return ", ".join(f"{axis} {_span(span)}" for axis, span in zip("xyz", box))
+
+    def face_text(face) -> str:
+        axis, value, rect = face
+        return ", ".join([f"{'xyz'[axis]} = {format_length(value)}", *(f"{'xyz'[o]} {_span(rect[o])}" for o in range(3) if o != axis)])
+
+    regions = []
+    for k, r in enumerate(structure.regions):
+        mine = [box for owner, box in owned if owner == k]
+        regions.append(f"  {r.name}: 재료 {r.material}, 상자 {len(mine)}개: " + "; ".join(box_text(b) for b in mine))
+    mesh = []
+    for axis in ("x", "y", "z"):
+        found = axis_stats(nodes[axis])
+        mesh.append(
+            f"메쉬 {axis}: 선 {len(getattr(structure.mesh, axis))}개, 노드 {found.n_nodes}개, "
+            f"최소 간격 {found.min_spacing * 1e7:.4g} nm, 최대 이웃비 {found.max_ratio:.4g}"
+        )
+    return [
+        "3D 모드: 상자",
+        "영역:",
+        *regions,
+        "도핑:",
+        *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, {box_text((d.x, d.y, d.z))}" for d in structure.doping),
+        f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, "
+        f"body {device.body or '없음'}",
+        f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, W_eff = {format_length(geometry.W)}",
+        *mesh,
+        "메셔: gmsh",
+        "영역 노드: " + ", ".join(f"{name} {n}개" for name, n in counts.items()),
+        f"3D 노드: {total}개",
+        "계면: " + ", ".join(f"{name}({semi}\u2013{insulator})" for name, semi, insulator in interfaces(structure)),
+        "전극:",
+        *(
+            f"  {c.name}: {c.type}, 면 {len(faces)}개: " + "; ".join(face_text(f) for f in faces)
+            for c in structure.contacts
+            for faces in [contact_faces(c)]
+        ),
+    ]
+
+
 def _summary_2d(structure: Structure) -> list[str]:
-    """2D·3D MOSFET 요약. 3D는 x·y 단면 줄에 z 메쉬·메셔·3D 노드 수를 더하고 W는 z 폭이다."""
+    """2D·3D MOSFET 요약. 3D는 x·y 단면 줄에 z 메쉬·메셔·3D 노드 수를 더하고 W는 z 폭이다.
+
+    3D 상자 모드는 ``_summary_box``다.
+    """
+    if structure.box3d:
+        return _summary_box(structure)
     device = structure.device
     geometry = mosfet_geometry(structure)
     nodes = axis_nodes(structure)
@@ -177,7 +238,7 @@ def _load(path: str) -> Structure | None:
 
 
 def _child_line(child: BatchChild) -> str:
-    """목록 검사의 자식 한 줄(E-14). MOSFET: 레이블, L, drain 바이어스, Si 노드 x×y, 요청 점 수.
+    """목록 검사의 자식 한 줄(E-14). MOSFET: 레이블, L, drain 바이어스, Si 노드 x×y(3D 상자 모드는 x×y×z), 요청 점 수.
     다이오드(1D): 레이블, 스윕 전극, 1D 노드 수, 요청 점 수."""
     structure = child.structure
     entry = structure.solve[0]
@@ -190,7 +251,7 @@ def _child_line(child: BatchChild) -> str:
             bias = f"drain {(entry.bias or {}).get(drain, 0.0):g} V"
         stats = _semiconductor_stats(structure)
         return (f"  {child.label}: L = {format_length(mosfet_geometry(structure).L)}, {bias}, "
-                f"Si 노드 {stats['x'].n_nodes} × {stats['y'].n_nodes}, {points}점")
+                f"Si 노드 {' × '.join(str(s.n_nodes) for s in stats.values())}, {points}점")
     nodes = line_nodes([(line.at, line.spacing) for line in structure.mesh.x])
     return f"  {child.label}: 스윕 전극 {entry.sweep.contact}, 1D 노드 {len(nodes)}, {points}점"
 
@@ -217,6 +278,11 @@ def _check(args: argparse.Namespace) -> int:
             print(f"  compare: {entry.model} off {entry.off} on {entry.on}")
         for pair in spec.width_compare:
             print(f"  width_compare: 3d {pair.three_d} 2d {pair.two_d}")
+        if spec.nano is not None:
+            if spec.nano.long is not None:
+                print(f"  nano.long: off {spec.nano.long[0]} dg {spec.nano.long[1]}")
+            for lin, sat in spec.nano.short:
+                print(f"  nano.short: lin {lin} sat {sat}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -296,7 +362,7 @@ def _batch(args: argparse.Namespace) -> int:
                 spec.children, Path(args.out), name=spec.name, jobs=args.jobs, threads=args.threads,
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
-                width_compare=spec.width_compare,
+                width_compare=spec.width_compare, nano=spec.nano,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)

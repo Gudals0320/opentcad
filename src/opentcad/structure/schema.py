@@ -3,8 +3,10 @@
 형식 규칙은 examples/diode1d.yaml 머리 주석에 있다. 요약:
 
 - 길이·전압·시간·온도에는 단위를 붙이고, 농도는 단위를 빼면 cm^-3로 읽는다.
-- 영역·도핑·전극은 좌표 축별 구간으로 쓴다(1D x, 2D·3D x·y). 3D는 x·y 단면을 최상위 ``z``(폭과 층)만큼
+- 영역·도핑·전극은 좌표 축별 구간으로 쓴다(1D x, 2D·3D x·y). 3D 늘이기 모드는 x·y 단면을 최상위 ``z``(폭과 층)만큼
   z 방향으로 늘인 소자이고, 영역·도핑·전극은 z 방향으로 균일하다.
+- 3D 상자 모드(최상위 ``z`` 없음, ``mesh.z``·항목의 z·``boxes``·``faces`` 중 하나)는 영역을 x·y·z 상자(여럿이면
+  ``boxes``)로, 전극을 축에 수직인 면(여럿이면 ``faces``)으로 쓴다. 어느 상자에도 없는 곳은 빈 곳이다.
 - 값은 읽을 때 내부 단위(cm, s, V, K, cm^-3)의 float로 바뀐다.
 
 필드 하나만 보고 알 수 있는 오류는 여기서, 여러 필드를 함께 봐야 하는 오류(영역 밖 도핑, 없는
@@ -180,12 +182,42 @@ class ZBlock(_Strict):
         return data
 
 
+def _omit_none(data: dict, model: BaseModel, keys: tuple[str, ...]) -> dict:
+    """생략한(None) 키를 dump에서 뺀다: 기존 run.json의 structure dump가 바뀌지 않게 한다."""
+    for key in keys:
+        if getattr(model, key) is None:
+            data.pop(key, None)
+    return data
+
+
+class Box3(_Strict):
+    """3D 상자 모드의 상자 하나: x·y·z 구간(모두 필수)."""
+
+    x: Interval
+    y: Interval
+    z: Interval
+
+
+class Face(_Strict):
+    """3D 상자 모드의 전극 면 하나: 한 축은 값, 나머지 두 축은 구간(축에 수직인 직사각형, validate.py가 본다)."""
+
+    x: Extent
+    y: Extent
+    z: Extent
+
+
 class Region(_Strict):
     name: Name
     material: str
     x: Interval | None = None
     y: Interval | None = None
     z: Interval | None = None
+    # 3D 상자 모드에서 상자 여럿으로 된 영역(x·y·z와 배타, validate.py가 본다).
+    boxes: list[Box3] | None = Field(None, min_length=1)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        return _omit_none(handler(self), self, ("boxes",))
 
 
 class Doping(_Strict):
@@ -211,6 +243,12 @@ class Contact(_Strict):
     x: Extent | None = None
     y: Extent | None = None
     z: Extent | None = None
+    # 3D 상자 모드에서 면 여럿으로 된 전극(x·y·z와 배타, validate.py가 본다).
+    faces: list[Face] | None = Field(None, min_length=1)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        return _omit_none(handler(self), self, ("faces",))
 
 
 class Device(_Strict):
@@ -324,10 +362,23 @@ class Structure(_Strict):
             raise ValueError("온도는 양수여야 한다")
         return v
 
+    @property
+    def box3d(self) -> bool:
+        """3D 상자 모드: dimension 3, 최상위 z 없음, mesh.z·항목의 z·boxes·faces 중 하나라도 있음.
+
+        validate.py ``_is_box3d``가 읽은 그대로의 dict에 같은 규칙을 쓴다.
+        """
+        if self.dimension != 3 or self.z is not None:
+            return False
+        items = [*self.regions, *self.doping, *self.contacts]
+        return (
+            self.mesh.z is not None
+            or any(item.z is not None for item in items)
+            or any(r.boxes is not None for r in self.regions)
+            or any(c.faces is not None for c in self.contacts)
+        )
+
     @model_serializer(mode="wrap")
     def _omit_default_z(self, handler):
         # 생략한 z는 dump에서 빼서 기존 run.json의 structure dump가 바뀌지 않게 한다.
-        data = handler(self)
-        if self.z is None:
-            data.pop("z", None)
-        return data
+        return _omit_none(handler(self), self, ("z",))

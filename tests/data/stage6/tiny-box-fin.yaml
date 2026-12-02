@@ -1,0 +1,64 @@
+# 6단계 할 일 6: 3D 상자 모드 실행 시험용 작은 FinFET(tests/test_run_box3d.py).
+#
+# 기하(nm): Si fin x [0, 30], y [0, 6], z [0, 4]. SiO2 영역 ox 하나가 BOX(y [-3, 0] × z [-1, 5], 전 x)와 게이트 산화막
+# (윗면 y [6, 7] × z [-1, 5], 옆면 y [0, 6] × z [-1, 0]·[4, 5], 모두 x [10, 20])을 boxes로 합친다(D-4). ox는 y–z 단면이
+# 볼록하지 않은(ㄱ자가 이어진) 영역이고, source 면 x = 0의 y = 0 모서리 노드는 Si/BOX 계면 노드이기도 하다.
+
+name: tiny-box-fin
+dimension: 3
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,  spacing: 2 nm}
+    - {at: 30 nm, spacing: 2 nm}
+  y:
+    - {at: -3 nm, spacing: 0.5 nm}
+    - {at: 0 nm,  spacing: 0.5 nm}
+    - {at: 6 nm,  spacing: 0.5 nm}
+    - {at: 7 nm,  spacing: 0.5 nm}
+  z:
+    - {at: -1 nm, spacing: 0.5 nm}
+    - {at: 0 nm,  spacing: 0.5 nm}
+    - {at: 4 nm,  spacing: 0.5 nm}
+    - {at: 5 nm,  spacing: 0.5 nm}
+
+regions:
+  - {name: si, material: Si, x: [0 nm, 30 nm], y: [0 nm, 6 nm], z: [0 nm, 4 nm]}
+  - name: ox
+    material: SiO2
+    boxes:
+      - {x: [0 nm, 30 nm],  y: [-3 nm, 0 nm], z: [-1 nm, 5 nm]}
+      - {x: [10 nm, 20 nm], y: [6 nm, 7 nm],  z: [-1 nm, 5 nm]}
+      - {x: [10 nm, 20 nm], y: [0 nm, 6 nm],  z: [-1 nm, 0 nm]}
+      - {x: [10 nm, 20 nm], y: [0 nm, 6 nm],  z: [4 nm, 5 nm]}
+
+doping:
+  - {region: si, species: acceptor, profile: uniform, conc: 1e15, x: [0 nm, 30 nm],  y: [0 nm, 6 nm], z: [0 nm, 4 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [0 nm, 10 nm],  y: [0 nm, 6 nm], z: [0 nm, 4 nm]}
+  - {region: si, species: donor,    profile: uniform, conc: 1e20, x: [20 nm, 30 nm], y: [0 nm, 6 nm], z: [0 nm, 4 nm]}
+
+contacts:
+  - name: gate
+    type: oxide
+    faces:
+      - {x: [10 nm, 20 nm], y: 7 nm, z: [-1 nm, 5 nm]}
+      - {x: [10 nm, 20 nm], y: [0 nm, 7 nm], z: -1 nm}
+      - {x: [10 nm, 20 nm], y: [0 nm, 7 nm], z: 5 nm}
+  - {name: source, type: ohmic, x: 0 nm,  y: [0 nm, 6 nm], z: [0 nm, 4 nm]}
+  - {name: drain,  type: ohmic, x: 30 nm, y: [0 nm, 6 nm], z: [0 nm, 4 nm]}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0 V, to: 0.4 V, step: 0.2 V}

@@ -13,7 +13,12 @@
 Gmsh 경로(3D, 또는 2D의 ``mesh.mesher: gmsh``): 같은 축 노드로 ``structure.gmsh_mesh.write_msh``가 msh 2.2를 쓰고(3D는 z 폭
 ``z.width``를 ``z.n_layers``층으로 쌓은 Kuhn 사면체) DEVSIM ``create_gmsh_mesh``로 읽는다. 공기 영역은 없다(전극은 msh의
 경계 요소다). 소자를 만든 뒤 노드 수와 box 방법 항등식(gmsh_mesh.md 식 (3))·전극 측도·음수 EdgeCouple을 검사한다.
-도핑은 노드의 x·y로 정한다(3D도 z 방향으로 균일하다).
+도핑은 노드의 x·y로 정한다(3D 늘이기도 z 방향으로 균일하다).
+
+3D 상자 모드(``Structure.box3d``, ``_build_box``): x·y·z 축 노드로 ``box_mesh``가 칸을 분류하고 Kuhn 6분할한 사면체를
+``gmsh_mesh.write_box_msh``가 쓰며(gmsh_mesh.md 식 (4)), 읽기는 같은 DEVSIM 읽기 블록이다. DEVSIM은 사면체 면과 맞지 않는 전극·계면
+삼각형을 조용히 버리므로(GmshLoader.cc 472-483) ``_check_box``가 영역 부피·노드 수, 전극 넓이, 계면 삼각형 수를 box_mesh와
+구조 파일의 면 넓이에 대조한다. 도핑은 노드의 x·y·z로 정한다.
 """
 
 from __future__ import annotations
@@ -29,7 +34,8 @@ from opentcad.physics import assemble
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, InterfaceSpec, RegionSpec
 from opentcad.physics.params import MATERIAL_CLASS, parse_overrides
 from opentcad.structure import Structure, axis_nodes, gmsh_mesh, interfaces, net_doping
-from opentcad.structure.geometry import LENGTH_REL_TOL, contact_region
+from opentcad.structure.box_mesh import BoxMesh
+from opentcad.structure.geometry import LENGTH_REL_TOL, contact_faces, contact_region, region_boxes
 from opentcad.structure.mesh import bisect, explicit_lines, snap
 
 MESH = "mesh"
@@ -133,16 +139,22 @@ def build_device(
 
 
 class _Grid:
-    """2D 축 노드와 소자 상자. 구조의 끝점을 노드 float로 맞추고(``snap``, D-5) 구간 안 노드 수를 센다."""
+    """축 노드와 소자 상자(2D·3D 늘이기는 x·y, 3D 상자 모드는 x·y·z). 구조의 끝점을 노드 float로 맞추고(``snap``,
+    D-5) 구간 안 노드 수를 센다."""
 
     def __init__(self, structure: Structure, mesh: str) -> None:
         nodes = axis_nodes(structure)
         self.nodes = {axis: bisect(n) for axis, n in nodes.items()} if mesh == "bisect" else nodes
-        lo = {axis: min(getattr(r, axis)[0] for r in structure.regions) for axis in _AXES}
-        hi = {axis: max(getattr(r, axis)[1] for r in structure.regions) for axis in _AXES}
-        self.tol = LENGTH_REL_TOL * max(hi[axis] - lo[axis] for axis in _AXES)
-        self.lo = {axis: self.snap(axis, lo[axis]) for axis in _AXES}
-        self.hi = {axis: self.snap(axis, hi[axis]) for axis in _AXES}
+        self.axes = tuple(nodes)
+        if structure.box3d:
+            boxes = [box for _, box in region_boxes(structure)]
+        else:
+            boxes = [(r.x, r.y) for r in structure.regions]
+        lo = {axis: min(box[a][0] for box in boxes) for a, axis in enumerate(self.axes)}
+        hi = {axis: max(box[a][1] for box in boxes) for a, axis in enumerate(self.axes)}
+        self.tol = LENGTH_REL_TOL * max(hi[axis] - lo[axis] for axis in self.axes)
+        self.lo = {axis: self.snap(axis, lo[axis]) for axis in self.axes}
+        self.hi = {axis: self.snap(axis, hi[axis]) for axis in self.axes}
 
     def snap(self, axis: str, value: float) -> float:
         return snap(value, self.nodes[axis], self.tol)
@@ -199,11 +211,15 @@ def _build_2d(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh
 
 
 def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contact_regions: dict[str, str]) -> DeviceInfo:
-    """2D·3D 공통: 반도체 영역의 노드 x·y로 도핑을 넣고(z 무관) 재료 파라미터를 넣는다."""
+    """2D·3D 공통: 반도체 영역의 노드 좌표로 도핑을 넣고 재료 파라미터를 넣는다.
+
+    3D는 z도 넘긴다(상자 모드만 쓴다, 늘이기는 z 무관).
+    """
     semiconductors = [r.name for r in structure.regions if MATERIAL_CLASS.get(r.material) == assemble.SEMICONDUCTOR]
+    axes = (*_AXES, "z") if structure.dimension == 3 else _AXES
     for region in semiconductors:
-        x, y = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in _AXES)
-        donors, acceptors = net_doping(structure, region, x, y)
+        coords = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in axes)
+        donors, acceptors = net_doping(structure, region, *coords)
         assemble.set_doping(ds, DEVICE, region, donors, acceptors)
     assemble.set_parameters(ds, spec)
     return DeviceInfo(
@@ -217,13 +233,32 @@ def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contac
 
 
 def _build_gmsh(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh: str, msh_path: Path) -> DeviceInfo:
+    if structure.box3d:
+        return _build_box(ds, structure, spec, mesh, msh_path)
     grid = _Grid(structure, mesh)
     three_d = structure.dimension == 3
     width = structure.z.width if three_d else None
     layers = structure.z.n_layers if three_d else None
     gmsh_mesh.write_msh(structure, grid.nodes, msh_path, width=width, layers=layers)
     contact_regions = {c.name: c.region for c in spec.contacts}
+    _read_gmsh(ds, structure, msh_path, contact_regions)
+    _check_gmsh(ds, structure, grid, contact_regions, width, layers)
+    return _finish(ds, structure, spec, contact_regions)
 
+
+def _build_box(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh: str, msh_path: Path) -> DeviceInfo:
+    """3D 상자 모드: box_mesh 사면체를 msh로 쓰고 읽어 ``_check_box``로 검사한다."""
+    grid = _Grid(structure, mesh)
+    box = gmsh_mesh.box_mesh_of(structure, grid.nodes)
+    gmsh_mesh.write_box_msh(structure, grid.nodes, msh_path, mesh=box)
+    contact_regions = {c.name: c.region for c in spec.contacts}
+    _read_gmsh(ds, structure, msh_path, contact_regions)
+    _check_box(ds, structure, grid, box, contact_regions)
+    return _finish(ds, structure, spec, contact_regions)
+
+
+def _read_gmsh(ds: types.ModuleType, structure: Structure, msh_path: Path, contact_regions: dict[str, str]) -> None:
+    """msh 파일을 DEVSIM 소자로 읽는다: 물리 이름 = 영역·전극·계면 이름(늘이기·상자 공용)."""
     ds.create_gmsh_mesh(mesh=MESH, file=str(msh_path))
     for r in structure.regions:
         ds.add_gmsh_region(mesh=MESH, gmsh_name=r.name, region=r.name, material=r.material)
@@ -233,9 +268,6 @@ def _build_gmsh(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, me
         ds.add_gmsh_interface(mesh=MESH, gmsh_name=name, region0=semiconductor, region1=insulator, name=name)
     ds.finalize_mesh(mesh=MESH)
     ds.create_device(mesh=MESH, device=DEVICE)
-
-    _check_gmsh(ds, structure, grid, contact_regions, width, layers)
-    return _finish(ds, structure, spec, contact_regions)
 
 
 def check_region_geometry(region: str, node_volume: np.ndarray, edge_couple: np.ndarray, box_volume: float) -> None:
@@ -305,6 +337,52 @@ def _check_gmsh(
         area = np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name="ContactSurfaceArea"))
         lo, hi = grid.span(axis, getattr(c, axis))
         check_contact_measure(c.name, float(area[found].sum()), (hi - lo) * depth)
+
+
+def _check_box(
+    ds: types.ModuleType, structure: Structure, grid: _Grid, box: BoxMesh, contact_regions: dict[str, str]
+) -> None:
+    """3D 상자 모드 소자 검사. 어기면 RuntimeError(위치·값).
+
+    - 영역마다 노드 수 = box_mesh 영역 노드 수, box 방법 항등식(기대 부피 = box_mesh 영역 부피, gmsh_mesh.md 식 (3)·(5)).
+    - 전극마다 측도 = 구조 파일 면 사각형 넓이의 합(축 노드에 맞춘 끝점). box_mesh는 그 영역이 없는 면을, DEVSIM은
+      사면체 면과 맞지 않는 삼각형을 조용히 버리므로 box_mesh 넓이가 아니라 면 넓이와 대조한다.
+    - 계면마다 양쪽 영역에서 읽힌 삼각형 수 = box_mesh 계면 삼각형 수.
+    전극과 계면이 노드를 공유하는 것(FinFET source 면과 Si/BOX 계면의 모서리)은 막지 않는다.
+    """
+    for k, r in enumerate(structure.regions):
+        n = len(ds.get_node_model_values(device=DEVICE, region=r.name, name="x"))
+        if n != box.region_nodes[k]:
+            raise RuntimeError(f"영역 '{r.name}'의 메쉬 노드 수 {n}이 예측 {box.region_nodes[k]}와 다르다")
+        node_volume = np.asarray(ds.get_node_model_values(device=DEVICE, region=r.name, name="NodeVolume"))
+        edge_couple = np.asarray(ds.get_edge_model_values(device=DEVICE, region=r.name, name="EdgeCouple"))
+        check_region_geometry(r.name, node_volume, edge_couple, box.region_volume[k])
+    made = set(ds.get_contact_list(device=DEVICE))
+    for c in structure.contacts:
+        if c.name not in made:
+            raise RuntimeError(f"전극 '{c.name}'가 메쉬에 없다")
+        region = contact_regions[c.name]
+        elements = ds.get_element_node_list(device=DEVICE, region=region, contact=c.name)
+        found = sorted({n for element in elements for n in element})
+        area = np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name="ContactSurfaceArea"))
+        expected = 0.0
+        for axis, _, rect in contact_faces(c):
+            sides = [grid.span(name, rect[a]) for a, name in enumerate(grid.axes) if a != axis]
+            expected += (sides[0][1] - sides[0][0]) * (sides[1][1] - sides[1][0])
+        check_contact_measure(c.name, float(area[found].sum()), expected)
+    index = {r.name: k for k, r in enumerate(structure.regions)}
+    made = set(ds.get_interface_list(device=DEVICE))
+    for name, semiconductor, insulator in interfaces(structure):
+        expected = len(box.interface(index[semiconductor], index[insulator])[0])
+        if name not in made:
+            raise RuntimeError(f"계면 '{name}'이 메쉬에 없다(예측 삼각형 {expected}개)")
+        for region in (semiconductor, insulator):
+            n = len(ds.get_element_node_list(device=DEVICE, region=region, interface=name))
+            if n != expected:
+                raise RuntimeError(
+                    f"계면 '{name}'의 영역 '{region}' 쪽 삼각형 {n}개가 예측 {expected}개와 다르다: "
+                    "사면체 면과 맞지 않는 삼각형을 DEVSIM이 버렸다(gmsh_mesh.md 식 4)"
+                )
 
 
 def _check_nodes(ds: types.ModuleType, structure: Structure, grid: _Grid, contact_regions: dict[str, str]) -> None:

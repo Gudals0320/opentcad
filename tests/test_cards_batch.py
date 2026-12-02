@@ -495,3 +495,17 @@ def test_module_imports_no_devsim():
         if isinstance(node, ast.ImportFrom) and node.module
     }
     assert not {name for name in imported if name.split(".")[0] == "devsim" or name == "opentcad.engine"}
+
+
+def test_signature_skips_missing_body_role(batch):
+    """3D 상자 구조처럼 roles.body가 null이고 body 전극이 없으면 계열 서명은 그 전극을 건너뛴다(카드 판정은 그대로)."""
+    before = {card.id: (card.passed, card.value) for card in run_cards_batch(batch)}
+
+    def drop_body(doc):
+        body = doc["device"]["roles"]["body"]
+        doc["device"]["roles"]["body"] = None
+        doc["structure"]["contacts"] = [c for c in doc["structure"]["contacts"] if c["name"] != body]
+
+    for child in load_batch_meta(batch)["children"]:
+        edit_run_json(batch / child["label"], drop_body)
+    assert {card.id: (card.passed, card.value) for card in run_cards_batch(batch)} == before
