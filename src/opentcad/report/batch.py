@@ -1161,7 +1161,7 @@ def _nano_long_section(batch_dir: Path, children: dict[str, dict], long: dict, c
         figures_compare.overlay(*profiles, xlabel="depth from interface (nm)", ylabel="$n$ (cm$^{-3}$)",
                                 title="n(y) at channel center", log_y=True, labels=("DG off", "DG on")),
         ("채널 가운데 n(y) 켬·끔 겹친 로그 그래프",
-         "스윙 끝 필드에서 채널 가운데 x·z 선을 따라 계면에서의 깊이(nm)에 대한 전자 농도(로그 축)"
+         "스윕 끝 필드에서 채널 가운데 x·z 선을 따라 계면에서의 깊이(nm)에 대한 전자 농도(로그 축)"
          + (f", V_g = {vg:g} V." if vg is not None else ".") + " 끔 점·실선, 켬 x·파선."),
         interface.get("reason") or "")
     s6_3 = (cards.get("S6-3") or {}).get("details") or {}

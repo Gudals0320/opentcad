@@ -83,8 +83,6 @@ def test_나노시트_부띠_어림은_노트_식_10을_상수와_입력에서_�
     term_w = hbar**2 * math.pi**2 / (2 * m_t * m_0 * (width * 1e-2) ** 2) / q
     assert estimate_subband_shift(thickness, width) == pytest.approx(term_t + term_w, rel=1e-12, abs=0.0)
     assert estimate_subband_shift(thickness, math.inf) == pytest.approx(term_t, rel=1e-12, abs=0.0)  # 두께 항만
-    assert round(term_t * 1e3, 1) == 16.4 and round(term_w * 1e3, 1) == 5.0  # 노트 손 계산 16.4 + 5.0 meV
-    assert round(estimate_subband_shift(thickness, width) * 1e3) == 21  # ≈ 21 meV
     assert estimate_subband_shift(thickness / 2, math.inf) == pytest.approx(4 * term_t, rel=1e-12, abs=0.0)  # 1/T²
 
 

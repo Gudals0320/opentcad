@@ -427,13 +427,13 @@ batch.json에 `width_compare`가 없거나 비어 있으면 `ResultsError`다. �
              "ratio", "ratio_is_lower_bound", "reason"}]}}
 ```
 
-자식 행은 `{label, sweep, v_d, vth, ss, points, L, W, i_crit, i_floor}`로 그 자식 `extract.json`의 유일한 게이트 스윙에서 읽는다
+자식 행은 `{label, sweep, v_d, vth, ss, points, L, W, i_crit, i_floor}`로 그 자식 `extract.json`의 유일한 게이트 스윕에서 읽는다
 (§0.8, I_crit = 1e-7 A × W_eff/L, `W`는 run.json device.W = W_eff). `dvth` = V_th(dg) − V_th(off)(V), `v_dd`는 sat의 고정 drain 바이어스,
-`dibl` = (V_th,lin − V_th,sat)/(V_DD − 0.05 V)(mV/V), `ion`·`ioff`·`ratio`는 sat 스윙의 V_g = V_DD·0 V 점에서 `extraction.on_off`와 같다
+`dibl` = (V_th,lin − V_th,sat)/(V_DD − 0.05 V)(mV/V), `ion`·`ioff`·`ratio`는 sat 스윕의 V_g = V_DD·0 V 점에서 `extraction.on_off`와 같다
 (Ioff < 1000 I_floor면 `ioff`는 상한 1000 I_floor이고 `ratio_is_lower_bound` true, 리포트는 "< 1000 I_floor"로 적는다). 전류는 A다.
 `structure`는 batch.json lin 자식의 `structure`(원래 구조 name)다.
 
-단면(S6-4 진단): 두 long 자식의 스윙 끝(마지막 요청 점, 3D 필드 저장 점에 든다) 필드에서 채널 가운데(run.json device.center에
+단면(S6-4 진단): 두 long 자식의 스윕 끝(마지막 요청 점, 3D 필드 저장 점에 든다) 필드에서 채널 가운데(run.json device.center에
 가장 가까운 x·z 노드 층) 선을 따라 y 오름차순으로 읽은 n(y)다. `{point, bias, vg, n_interface, peak_depth_nm, profile: {depth_nm, n}}`이고
 계면은 선의 첫 노드(가장 작은 y), 봉우리는 계면에서 center y까지의 반쪽에서 n이 가장 큰 노드, 깊이는 계면에서의 거리(nm)다.
 `n_ratio` = n_interface(dg)/n_interface(off)이고 두 필드의 바이어스가 다르면 null과 까닭이다.
