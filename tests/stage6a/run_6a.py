@@ -7,6 +7,9 @@
 3D 규칙: extended, `configure_threads(ds, 6, dimension=3)`(MKL CBWR AUTO,STRICT + 스레드 6). 2단계(MKL 1)와 다르다.
 `--src`가 없으면 `tests/_devsim_src.dmos_src()`를 쓴다. 예외가 나면 exit 1, 수렴 실패는 기록만 하고 exit 0이다.
 끝낼 때 O는 opentcad.physics를, N은 newmodels·devsim.python_packages를 부르지 않았음을 단언한다(어기면 exit 1).
+
+출처: devsim_3dmos 405b05806c7f8843e21589eccb59024334367cab ieee/mos90.py(23-208, 357-383)·ieee/sweeps.py(54-133)의 흐름을
+`s6a_drivers`가 그대로 부른다(진입점 자체는 원본 코드를 옮기지 않는다), Copyright 2021 Devsim LLC, Apache-2.0.
 """
 
 from __future__ import annotations
