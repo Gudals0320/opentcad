@@ -24,6 +24,7 @@ from opentcad.structure import load_batch, validate_structure
 TESTS = Path(__file__).resolve().parent
 TINY_BATCH = TESTS / "data" / "stage4" / "tiny-batch.yaml"
 DIODE = TESTS.parent / "examples" / "diode1d.yaml"
+GIB = 2**30
 
 # B = 12에서 균등 비용 n개가 돌 때의 배분(B-20 (b)): t = min(6, 12 // n), 남는 12 - n t를 앞 자식부터 +1(6 한도).
 BUDGET_12 = {
@@ -31,6 +32,28 @@ BUDGET_12 = {
     8: [2] * 4 + [1] * 4, 9: [2] * 3 + [1] * 6, 10: [2] * 2 + [1] * 8, 11: [2] + [1] * 10, 12: [1] * 12,
     13: [1] * 13, 14: [1] * 14,
 }
+
+
+# 가용 메모리(물리 가용과 커밋 여유의 작은 값) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_gib"),
+    [((10 * GIB, int(0.03 * GIB)), 0.03), ((2 * GIB, 9 * GIB), 2), ((3 * GIB, None), 3)],
+)
+def test_available_memory_is_smaller_of_physical_and_commit_headroom(monkeypatch, status, expected_gib):
+    monkeypatch.setattr(batch, "_memory_status", lambda: status)
+    assert batch.available_memory_gib() == pytest.approx(expected_gib)
+
+
+def test_memory_jobs_stays_at_one_when_commit_headroom_is_nearly_gone(monkeypatch):
+    monkeypatch.setattr(batch, "_memory_status", lambda: (10 * GIB, int(0.03 * GIB)))
+    children = tiny_children(2)
+    tasks = [
+        batch._Task(c.label, "", c.structure, Path(c.label), "base", "primary", Path(f"{c.label}.error.txt"), nodes=1000)
+        for c in children
+    ]
+    assert batch.memory_jobs(tasks, False)["jobs_mem"] == 1
 
 
 # 배분 함수 -----------------------------------------------------------------------------------

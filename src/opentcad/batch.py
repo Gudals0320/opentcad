@@ -148,8 +148,8 @@ def task_memory_gib(nodes: int, dimension: int, models: Sequence[str], box: bool
     return MEMORY_BASE_GIB + per_knode * (nodes / 1000)
 
 
-def available_memory_gib() -> float:
-    """현재 가용 물리 메모리를 GiB로 읽는다."""
+def _memory_status() -> tuple[int, int | None]:
+    """(물리 가용 바이트, 커밋 여유 바이트 또는 None). 커밋 여유는 Windows에서만 읽는다(ullAvailPageFile)."""
     if os.name == "nt":
         class MemoryStatusEx(ctypes.Structure):
             _fields_ = [
@@ -167,10 +167,16 @@ def available_memory_gib() -> float:
         get_status.restype = wintypes.BOOL
         if not get_status(ctypes.byref(status)):
             raise ctypes.WinError(ctypes.get_last_error())
-        available = status.ullAvailPhys
-    else:
-        available = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    return available / 2**30
+        return status.ullAvailPhys, status.ullAvailPageFile
+    return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"), None
+
+
+def available_memory_gib() -> float:
+    """가용 메모리를 GiB로 읽는다: 물리 가용과 커밋 여유 가운데 작은 값(커밋 여유를 못 읽으면 물리 가용).
+
+    커밋 여유 = 커밋 한도 − 커밋 사용(ullAvailPageFile). 물리 가용만 보면 커밋 한도가 먼저 닿는 Windows에서 bad_alloc을 못 막는다.
+    """
+    return min(b for b in _memory_status() if b is not None) / 2**30
 
 
 def _axis_positions(lines: Sequence[MeshLine]) -> Iterator[float]:
