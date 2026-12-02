@@ -265,7 +265,7 @@ L = 1 µm의 |ΔV_th| ≤ 10 mV와 L = 2 µm의 DIBL ≤ 10 mV/V는 §0.8 정의
 - Fermi–Dirac: ΔV_bi +31.297 mV, 어림(F_1/2 수치 적분, n쪽 31.211 + p쪽 0.088 mV) 대비 0.99995배, 1e17 중성 영역 ψ 차 0.088 mV.
 - 속도 포화(`philips_fulljac`, relative_error 1e-12): Ion 상대 변화 −0.1618, 어림 −0.1900 대비 0.852배. V_d 0.05 V I_d 차는 −0.92%다. 네 자식이 V_g 1.5 V까지 17/17점 수렴했고 걸음당 Newton은 7–18회다.
 - 충돌 이온화: body 전류 비 I_b/I_d 4.0989e-3, 섭동 어림 대비 1.00001배, I_d +0.46%, 1단계 다이오드 차 1.7e-15. Hu 해석식 I_b/I_d = 3.94e-4이고 시뮬레이션은 그 10.41배다(진단).
-- density gradient: V_th 이동 38.0 mV, 어림 44.5 mV 대비 0.854배, 계면 n 비 3.67e-4, 1단계 다이오드 순방향 0.3–0.6 V 차 0.75%. 역방향 진단 자식은 21/21점 수렴했다. MOSCAP 재현(원본 `test_1d.py` 전자 경로와 이 저장소 함수)의 최대 차는 ψ 1.33e-15 V, Λ 2.44e-15 V, n 상대 7.48e-14다.
+- density gradient(edge 부피 계수 0.5, 아래 "density gradient edge 부피 계수"): V_th 이동 28.65 mV, 어림 44.49 mV 대비 0.644배, 계면 n 비 3.92e-3, 1단계 다이오드 순방향 0.3–0.6 V 차 0.752%. 역방향 진단 자식은 21/21점 수렴했다. MOSCAP 재현(원본 `test_1d.py` 전자 경로와 이 저장소 함수)의 최대 차는 ψ 1.33e-15 V, Λ 2.44e-15 V, n 상대 7.48e-14다.
 - DEVSIM 2.12 내장 Fermi·InvFermi는 쓰지 않는다. src/MathEval/Fermi.cc의 Joyce 1차 계수가 0.28209(맞는 값 1/√8 = 0.35355)이고 큰 u 전개도 3π/4(맞는 값 3√π/4)를 써서 Fermi(0) 0.8004(정확 0.7651), InvFermi(3.571) 2.2233(정확 2.4786)이 나온다.
 - 어림 순서: 두 모델의 어림 식은 계획 단계에서 1D 시제품 출력을 본 뒤에 처음 적혔다(충돌 이온화·density gradient는 결과보다 앞섰다). 식은 표준 주입식과 수치 적분이고 맞춘 파라미터가 없다. 결과를 모르는 별도 에이전트의 재어림(BGN +0.143, 범위 0.135–0.155, FD +31.3 mV)도 같은 자리다. 그 에이전트는 주변 글에서 앞선 숫자 일부를 봤다고 밝혔다.
 
@@ -335,7 +335,15 @@ c20 판정 배치(jobs 2, threads 6, MKL CBWR `AUTO,STRICT`): S5-1 source·drain
 
 ### 6a 재현 대상
 
-후보는 별도 저장소 devsim/devsim_3dmos(커밋 405b058, 태그 없음)의 `ieee/mos90.py`와 `ieee/mos_create.py`다. Cubit으로 만든 메쉬(Gmsh msh 2.2 형식)를 읽고 pandas가 필요하다(지금 의존성에 없음, 추가는 head와 상의). 아직 돌려 보지 않았다. DEVSIM 본 저장소 v2.12.0rc2에는 `testing/gmsh_mos3d.geo`만 있고 실행 스크립트가 없다.
+대상은 별도 저장소 devsim/devsim_3dmos(커밋 405b058, 태그 없음)의 `ieee/sweeps.py --model bulk --no-hfs` 흐름(`mos_create.py`·`mos90.py`·`newmodels/`)이고, 메쉬는 Cubit으로 만든 `cubit01_interface.gmsh`(msh 2.2, 35,244 노드)다. DEVSIM 본 저장소 v2.12.0rc2에는 `testing/gmsh_mos3d.geo`만 있고 실행 스크립트가 없다.
+
+- 같은 메쉬 S2로 정한 까닭: cubit02(68,845 노드)는 extended 최고 13.23 GiB로 12 GB를 넘는다. 메쉬를 다시 만들어 2%로 보는 판정은 표 도핑·질화막·Cubit 비정렬 메쉬라 우리 흐름으로 같은 소자를 만들 수 없다.
+- 원본 흐름은 도핑 표를 pandas로 읽는다. pandas는 프로젝트 의존성이 아니어서, 원본 스크립트를 그대로 부른 충실도 고정본(`tests/data/stage6a_baseline/`)만 격리 환경(`uv run --with pandas`)에서 만들고 판정 드라이버(`tests/stage6a/s6a_drivers.py`)는 numpy로 같은 도핑을 읽는다(노드마다 상대 1e-15 안).
+- 원본 `mos90.py`의 source_ox·drain_ox custom equation Jacobian 루프는 `sieq[j]` 자리에 `sieq[i]`를 쓴다. O·N 양쪽에 원본 그대로 둔다.
+
+### 6a 실측
+
+O·N 104/104점 수렴. S2-1 최대 1.468e-15(194값), S2-2 2.220e-16 V, S2-3 1.831e-15, S2-4 통과. O 드라이버 대 원본 흐름 고정본(짧은 경로) e_max 1.218e-16. extended, MKL CBWR `AUTO,STRICT` + 스레드 6. 비용은 `docs/experiments/devsim-parallel.md` "3D 상자·DG·요소 모델 메모리(6단계)".
 
 ### 6b 기준 소자 표
 
@@ -352,12 +360,37 @@ c20 판정 배치(jobs 2, threads 6, MKL CBWR `AUTO,STRICT`): S5-1 source·drain
 ### 허용 폭의 까닭
 
 - S6-1: 얇은 완전 공핍 채널은 C_dep → 0이라 SS → ln10·V_t = 59.61 mV/dec. 하한 −0.5%는 맞춤 잡음, 상한 +3%는 남은 몸체 효과.
-- S6-2: SS가 열 이온 한계 59.6보다 맞춤 잡음 이상 낮으면 버그다. 목표 수치는 결정 대기.
+- S6-2: SS가 열 이온 한계 59.6보다 맞춤 잡음 이상 낮으면 버그다. 목표 수치는 결정 대기. FinFET L20은 0 V 시작에서 SS 창이 모자라 V_g −0.2 V부터 푼다.
 - S6-3 E_1 어림: (100) Si Δ2 골짜기, 두께 방향 m_l = 0.916 m_0로 ħ²π²/(2 m_l T²) = 16.4 meV, 폭 방향 m_t = 0.19 m_0로 ħ²π²/(2 m_t (20 nm)²) = 5.0 meV, 합 21 meV. density gradient의 유효 질량 파라미터에 따라 바뀌므로 자릿수(0.3–3배, 7–63 mV)만 본다.
 - 근거 예제는 4단계와 같다(README상 MOSCAP만 충분히 시험됨). 나노시트 3D에 쓰기 전에 그 예제의 MOSCAP 결과를 먼저 재현한다.
 
+### 6b 판정 메쉬
+
+전체 단면이고 대칭으로 자르지 않는다. 게이트 아래 최소 간격(계면 0.2 nm, x 접합 0.5 nm)을 원칙으로 두고, 판정 자식 하나가 12 GB 안에 드는 간격을 골랐다. x 선 (25, 1)·(35, 1) nm는 원안 선만으로는 x = 39.97 nm에 0.03 nm 조각이 생겨(조각 간격 규칙) 같은 위치·같은 상한을 지키려고 더했다. 영역마다 Σ NodeVolume = 상자 부피(box 항등식)는 상자 메쉬 다섯 종에서 정확하다.
+
+### density gradient edge 부피 계수
+
+½|∇ln n|² 항(edge 모델 `del_log_n2`)의 edge 부피는 모든 차원에서 0.5·EdgeCouple·EdgeLength다. edge 하나는 기울기의 한 방향 성분(Δf/EdgeLength)만 담고, 상자 방법의 Dirichlet 꼴 적분이 ∫|∇f|² dV ≈ Σ_edge EdgeCouple·EdgeLength·(Δf/EdgeLength)²이므로 두 끝 노드의 몫은 차원과 무관하게 절반이다. 1/(2·dim)은 생성항 같은 등방 노드량의 몫이라 이 항에 쓰면 1/dim배로 센다. 원본 devsim_density_gradient 58bc1bb `setup_edge_volume`의 2D 0.25는 이 항을 절반으로 센다(`docs/research/devsim-upstream.md` 3절). DEVSIM 2.12.0은 내장 NodeVolume을 solve 때 내장 EdgeNodeVolume에서 다시 평가하므로, 내장 이름을 바꾸면 모든 노드 부피 적분이 바뀐다. 그래서 DG는 제 이름 `DG_EdgeNodeVolume`을 쓴다. 유도와 항등식 시험은 `src/opentcad/physics/density_gradient.md`.
+
+3D DG에서 DEVSIM은 drain 0.01 → 0.05 V 한 걸음에 NaN 해를 수렴으로 돌려줬다. NaN 해를 미수렴으로 바꾸고 반분하면 10 mV 걸음으로 drain 0.05 V·gate 0.4 V까지 모든 걸음이 6반복에 수렴했다. 판정 배치의 DG 켬 자식도 미수렴 한 번을 반분으로 회복했다.
+
+### 6단계 실측
+
+나노 판정 배치 두 개(단채널 `short.yaml`, 장채널 `long.yaml`)의 값이다.
+
+| 카드 | 소자 | 값 |
+|---|---|---|
+| S6-1 | GAA L 1 µm | SS 59.76 mV/dec |
+| S6-2 | GAA L 20 nm | SS(lin) 65.46 mV/dec, DIBL 36.12 mV/V, Ion 6.50e-5 A, Ioff 1.59e-13 A |
+| S6-2 | FinFET L 20 nm(V_g −0.2 V 시작) | SS lin 75.82·sat 76.87 mV/dec, DIBL 95.74 mV/V, Ion 1.33e-4 A, Ioff 2.68e-11 A, Ion/Ioff 4.98e6 |
+| S6-3 | GAA L 1 µm 끔·켬 | ΔV_th 23.30 mV, E_1 어림 21.40 mV의 1.09배 |
+| S6-4 | GAA L 1 µm 켬 | 계면 n 비 6.7e-3, 봉우리 깊이 끔 0 / 켬 2.5 nm |
+
+FinFET DIBL(GAA의 약 2.7배): FinFET L 20 nm를 V_g 0.2 V(문턱 아래)에서 V_d 0.05·0.7 V로 풀어 fin 가운데 z의 전위를 x 방향으로 비교했다. 전자 장벽은 fin 바닥 근처(BOX 위 1 nm)에서 꼭대기 근처보다 68 mV 낮고(0.296 대 0.364 eV), V_d를 올리면 바닥은 84.7 mV/V, 꼭대기는 27.8 mV/V로 낮아진다. Δψ 단면에서는 drain 전위가 게이트가 덮지 않은 BOX를 통해 채널 아래로 번지고, 채널 가운데 Δψ는 바닥 78 mV에서 위로 갈수록 21 mV까지 준다. 여기까지는 계산 결과다. 문턱 아래 전류가 장벽이 가장 낮은 바닥 쪽으로 흘러 이것이 V_th 기준 DIBL의 주된 원인이라는 것은 추론이다(장벽 낮아짐은 V_th 기준 DIBL과 정의가 다르고, GAA는 같은 방식으로 재지 않았다).
+
 ### 6단계 함정
 
-- 1 nm 산화막과 5 nm 채널은 단면 메쉬가 0.2 nm 이하여야 계면 농도를 푼다. 3D 노드 수가 커서 extended 정밀도 비용을 따로 잰다.
+- 1 nm 산화막과 5 nm 채널은 단면 메쉬가 0.2 nm 이하여야 계면 농도를 푼다. 판정 메쉬는 6–8만 노드라 extended 자식 하나가 6.6–8.8 GiB다.
+- 상자 모드는 산화막도 3D 노드를 가진다. 메모리 어림은 반도체 노드만 세면 모자라 전체 노드로 센다.
 - 모서리(코너) 효과: 직각 모서리에서 전계가 몰려 V_th가 메쉬에 민감하다.
 - 상수 이동도·급접합이라 Ion 절대값은 실제 소자와 맞지 않는다. 6단계 판정은 해석 한계(S6-1)와 경향·건전성(S6-2–S6-4)만 본다.

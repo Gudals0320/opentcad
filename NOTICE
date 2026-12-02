@@ -12,5 +12,14 @@ Copyright 2013 DEVSIM LLC, licensed under the Apache License, Version 2.0:
 src/opentcad/physics/density_gradient.py and the edge volume form in
 src/opentcad/physics/impact_ionization.py.
 
+This product includes software derived from devsim_3dmos
+(https://github.com/devsim/devsim_3dmos, commit 405b058),
+Copyright 2021 Devsim LLC, licensed under the Apache License, Version 2.0:
+the hole element continuity in src/opentcad/physics/element_continuity.py,
+the 3D element derivatives in src/opentcad/physics/model_create.py,
+tests/stage6a/s6a_drivers.py, tests/stage6a/run_6a.py and
+tests/data/stage6a_baseline/make_baseline.py. tests/data/stage6a_baseline/
+baseline.json and doping.npz are results of running the original scripts.
+
 src/opentcad/physics/effective_potential.py is derived from DEVSIM 2.12.0
 python_packages simple_dd.py and simple_physics.py.

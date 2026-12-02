@@ -126,7 +126,7 @@ Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4�
 
 ## 6단계: 3D 나노 소자
 
-**6a.** 후보 devsim/devsim_3dmos(405b058) `ieee/mos90.py`. 같은 메쉬 파일이면 S2-1–S2-4, 우리 흐름으로 메쉬를 다시 만들면 I–V 점별 ≤ 2%(§0.4).
+**6a.** devsim/devsim_3dmos(405b058) `ieee/sweeps.py --model bulk --no-hfs` 흐름(`mos90.py`)을 같은 메쉬 `cubit01_interface.gmsh`에서 원본(O)과 opentcad(N)로 같은 도핑·solve 순서로 풀어 S2-1–S2-4(2단계 방법, MKL은 3D 규칙 CBWR). 경로: V_d 0.1·0.2 V, V_g −0.1 → 1.0 V.
 
 **6b.** GAA 나노시트: 채널 두께 5 nm × 폭 20 nm, 4면 SiO2 1 nm, W_eff = 50 nm. FinFET: 핀 8 × 30 nm, 매몰 산화막 20 nm, 3면, W_eff = 68 nm. 공통: L_g = 20 nm(GAA는 1 µm도), 채널 p 1e15, source·drain n+ 1e20 급접합 게이트 밖 20 nm, 전극 source·drain 끝면과 gate 산화막 바깥면(일함수 없음), V_DD = 0.7 V.
 
@@ -136,3 +136,7 @@ Liu 모형 값은 판정이 아니고 리포트에 나란히 적는다(basis "4�
 | S6-2 | 단채널 건전성 | L_g = 20 nm, V_th·SS·DIBL·Ion/Ioff | SS ≥ 59.3 mV/dec, DIBL ≥ 0, Ion > Ioff |
 | S6-3 | 양자 보정 켬·끔 | 장채널 GAA V_th 차 | ΔV_th > 0, 7–63 mV(E_1/q ≈ 21 mV의 자릿수) |
 | S6-4 | 운반자 분포(진단) | 켬에서 계면 n과 봉우리 위치 | 계면 n 감소, 봉우리 안쪽 |
+
+판정 메쉬(전체 단면, 대칭 자르기 없음): 계면 0.2 nm, GAA 시트 가운데 y 0.5·z 1 nm, FinFET fin 가운데 y 2·z 1 nm·BOX 바닥 5 nm, x 접합 0.5 nm·끝 2 nm·채널 가운데 2 nm(L 1 µm 200 nm). 스윕: L 20 nm는 V_d 0.05·0.7 V에서 V_g 0 → 0.7 V 10 mV(FinFET은 −0.2 V부터, 시작점까지는 열평형에서 ramp), L 1 µm는 V_d 0.05 V에서 0 → 0.6 V(0.25 V까지 50 mV, 위는 10 mV). S6-3·S6-4는 L 1 µm 끔·켬 짝(`gaa-L1000-dg.yaml`).
+
+시험: 6a S2·충실도와 S6 판정은 `-m slow -n 0`(단채널 `examples/nanosheet/short.yaml`, 장채널 `long.yaml` 배치 한 번씩). 기본 묶음에는 상자 3D 스모크 하나와 메쉬·구조·항등식 시험만 둔다.
