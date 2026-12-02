@@ -660,3 +660,15 @@ def test_nano_extraction_rejects_missing_or_malformed_block(tmp_path):
         write_batch_meta(batch, meta)
         with pytest.raises(ResultsError, match="nano"):
             extract_nano(batch)
+
+
+@pytest.mark.parametrize("gate_region", [None, "nope"], ids=["missing", "not-in-mesh"])
+def test_comparison_interface_ratio_without_usable_gate_region_is_a_row_reason(tmp_path, gate_region):
+    from opentcad.results import extract_comparisons
+
+    batch = make_comparison_batch(tmp_path, ("dg",))
+    edit_run_json(batch / "dg-on", lambda doc: doc["device"].pop("gate_region") if gate_region is None
+                  else doc["device"].update(gate_region=gate_region))
+    vth, n = extract_comparisons(batch)["comparisons"]
+    assert vth["delta"] == pytest.approx(0.125) and vth["reason"] is None
+    assert n["delta"] is None and n["reason"] == f"run.json device.gate_region이 없거나 메쉬에 없다({gate_region})"
