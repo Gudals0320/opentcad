@@ -48,12 +48,12 @@ IJ = tuple[int, int]  # (x 축 노드 번호 i, y 축 노드 번호 j)
 
 @dataclass(frozen=True)
 class MshInfo:
-    """쓴 msh의 크기. ``n_elements``는 영역 요소(2D 삼각형, 3D 사면체) 수의 합이다."""
+    """쓴 msh의 크기. ``n_region_elements``는 영역 요소(2D 삼각형, 3D 사면체) 수의 합, 전극·계면 요소는 세지 않는다."""
 
     n_nodes: int
     region_nodes: dict[str, int]
     contact_nodes: dict[str, int]
-    n_elements: int
+    n_region_elements: int
 
 
 def write_msh(
@@ -161,7 +161,7 @@ def _write_box(gmsh, structure: Structure, mesh: BoxMesh) -> MshInfo:
         n_nodes=len(coords),
         region_nodes=region_nodes,
         contact_nodes=contact_nodes,
-        n_elements=sum(len(t) for t in mesh.tets.values()),
+        n_region_elements=sum(len(t) for t in mesh.tets.values()),
     )
 
 
@@ -267,7 +267,7 @@ def _write_elements(gmsh, structure, nodes, triangles, width, layers) -> MshInfo
     add = _Elements(gmsh).add
 
     region_nodes: dict[str, int] = {}
-    n_elements = 0
+    n_region_elements = 0
     for region in structure.regions:
         tris = triangles.get(region.name, [])
         if three_d:
@@ -282,7 +282,7 @@ def _write_elements(gmsh, structure, nodes, triangles, width, layers) -> MshInfo
         else:
             elements = [tuple(nid(i, j) for i, j in p) for p in tris]
             region_nodes[region.name] = add(2, _TRIANGLE, region.name, elements)
-        n_elements += len(elements)
+        n_region_elements += len(elements)
 
     boxes = [(r.x, r.y) for r in structure.regions]
     eps = LENGTH_REL_TOL * max(max(b[a][1] for b in boxes) - min(b[a][0] for b in boxes) for a in (0, 1))
@@ -310,4 +310,4 @@ def _write_elements(gmsh, structure, nodes, triangles, width, layers) -> MshInfo
     contact_nodes = {c.name: add(top - 1, face_type, c.name, boundary(segment_of(c.x, c.y))) for c in structure.contacts}
     for name, semiconductor, insulator in interfaces(structure):
         add(top - 1, face_type, name, boundary(_shared_edge(structure, semiconductor, insulator, eps)))
-    return MshInfo(n_nodes=len(keys), region_nodes=region_nodes, contact_nodes=contact_nodes, n_elements=n_elements)
+    return MshInfo(n_nodes=len(keys), region_nodes=region_nodes, contact_nodes=contact_nodes, n_region_elements=n_region_elements)
