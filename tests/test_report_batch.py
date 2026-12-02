@@ -207,8 +207,8 @@ def test_report_is_offline(html):
 
 # 모델 비교 배치(합성, 계획 B-15) -------------------------------------------------------------
 
-# 4a 합성 배치(위 `_build` 기본 L 다섯)의 report.html SHA-256. 모델 비교 분기를 넣기 전에 잸 값이고 4a 출력을 일부러 바꿀 때만 고친다.
-GOLDEN_4A_SHA256 = "e35d319c3af4554ab20a4c08e92b6fa9d7e2d5b50a9ec2a672748493e8f7f6b6"
+# 4a 합성 배치(위 `_build` 기본 L 다섯)의 report.html SHA-256. 모델 비교 분기를 넣기 전에 잸 값이고 4a 출력을 일부러 바꿀 때만 고친다(followup-v1 할 일 11 카드 제목 칸 CSS).
+GOLDEN_4A_SHA256 = "65fc3d42a64560ae656581b7c4a1c61a3551d2a738fc4c72a69e3776dee0d3e0"
 # 모델 -> 그 절의 그림 수(compare 항목마다 겹친 곡선 그림과 Newton 반복 그림 하나)
 MODEL_FIGURES = {
     "velocity_saturation.philips": 4,

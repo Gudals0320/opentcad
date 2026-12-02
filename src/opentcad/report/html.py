@@ -66,6 +66,7 @@ th,td{border:1px solid var(--line);padding:var(--s1) var(--s2);text-align:left;v
 thead th{background:var(--na-bg);white-space:nowrap}
 tbody th{font-weight:600;white-space:nowrap}
 td.num{text-align:right;white-space:nowrap}
+td.title{min-width:10rem}
 tr.fail td,tr.fail th{background:var(--fail-bg)}
 .badge{display:inline-block;padding:0 var(--s2);border-radius:var(--radius);font-weight:600;white-space:nowrap}
 .badge.pass{background:var(--pass-bg);color:var(--pass)}
@@ -208,7 +209,7 @@ def _card_row(card: dict) -> str:
         notes += [f"누락 {name}" for name in sweep.get("missing", [])]
     return (
         f'<tr id="card-{_esc(card["id"])}" class="{kind}"><th scope="row">{_esc(card["id"])}</th>'
-        f'<td>{_esc(card["title"])}</td><td>{_badge(kind, label)}{reason}</td>'
+        f'<td class="title">{_esc(card["title"])}</td><td>{_badge(kind, label)}{reason}</td>'
         f'<td class="num">{_sci(card["value"])}</td><td class="num">{_sci(card["limit"])} {_esc(card["unit"])}</td>'
         f'<td class="num">{floor}</td><td>{_esc(", ".join(notes)) if notes else "-"}</td></tr>')
 
