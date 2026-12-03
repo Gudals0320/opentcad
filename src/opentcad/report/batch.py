@@ -1274,12 +1274,20 @@ def _trap_judge(cards: dict[str, dict], card_id: str) -> str:
     return f'<td>{_badge(kind, label)}{"" if value is None else f"<small>|ratio − 1| = {_num(value)}</small>"}</td>'
 
 
+def _trap_missing(row: dict) -> list[str]:
+    """쌍 행에서 값이 없는 표 열의 키."""
+    return [key for key in TRAP_VALUES if _finite(row.get(key)) is None]
+
+
 def _trap_row(batch_dir: Path, children: dict[str, dict], row: dict, cards: dict[str, dict]) -> str:
-    """쌍 하나의 표 행. 값은 batch-extract.json 쌍 행에서 읽기만 하고, 없는 값은 "값 없음"과 까닭 칸이다."""
+    """쌍 하나의 표 행. 값은 batch-extract.json 쌍 행에서 읽기만 하고, 없는 값은 "값 없음"과 까닭 칸이다.
+
+    '까닭' 칸은 값 없음·판정 못 함의 까닭만 보인다. 값이 다 있는 쌍의 추출 경고(예: SS 창)는 `_trap_notes`가 보인다.
+    """
     charged = str(row.get("charged"))
     conc, conc_why = _trap_conc(batch_dir, children, charged)
-    missing = [key for key in TRAP_VALUES if _finite(row.get(key)) is None]
-    reasons = [*(row.get("errors") or []), *(f"전제 밖: {premise}" for premise in row.get("premises") or [])]
+    missing = _trap_missing(row)
+    reasons = [*(row.get("errors") or [] if missing else []), *(f"전제 밖: {premise}" for premise in row.get("premises") or [])]
     if missing:
         reasons.append("batch-extract.json에 값이 없다: " + ", ".join(missing))
     conc_cell = _cell(conc) if conc is not None else f'<td>{_badge("na", MISSING)}<small>{_esc(conc_why)}</small></td>'
@@ -1288,6 +1296,12 @@ def _trap_row(batch_dir: Path, children: dict[str, dict], row: dict, cards: dict
             + "".join(_value_cell(row.get(key)) for key in TRAP_VALUES)
             + f'{_trap_judge(cards, f"SM1-1/{charged}")}{_trap_judge(cards, f"SM1-1d/{charged}")}'
             f'<td>{_esc("; ".join(reasons) or "-")}</td></tr>')
+
+
+def _trap_notes(rows: list[dict]) -> str:
+    """값이 다 있는 쌍의 추출 경고를 쌍 레이블과 문구로 보이는 '추출 참고' 목록(없으면 빈 글)."""
+    items = [f"<li>{_esc(row.get('charged'))}: {_esc(error)}</li>" for row in rows if not _trap_missing(row) for error in row.get("errors") or []]
+    return "<h3>추출 참고</h3>\n<ul>\n" + "\n".join(items) + "\n</ul>" if items else ""
 
 
 def _trap_planar(block: dict, rows: list[dict]) -> str:
@@ -1353,6 +1367,7 @@ def _trap_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) ->
         '<p class="sub">ΔV_th = V_th(전하 자식) − V_th(기준 자식)(정전류법), ratio = ΔV_th / 해석식 ΔV_th'
         "(fixed_charge.md 식 4–6). conc는 전하 상자의 고정 전하 농도(부호 있음).</p>",
         _table(head, body, "wide xwide trap"),
+        _trap_notes(rows),
         *([_trap_planar(block, rows)] if isinstance(block, dict) else []),
         "<h3>겹친 I_d–V_g</h3>", f'<div class="figs">\n{_trap_figure(batch_dir, children, rows)}\n</div>',
         "</section>",

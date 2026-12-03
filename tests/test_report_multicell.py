@@ -161,6 +161,28 @@ def test_trap_report_marks_a_missing_vth_without_raising(trap_batch, tmp_path):
     assert all(MISSING not in row["V_th (V)"] for row in (rows[0], rows[2]))
 
 
+def test_trap_report_reason_column_holds_only_missing_value_reasons(trap_batch, tmp_path):
+    batch_dir = tmp_path / "warned"
+    shutil.copytree(trap_batch, batch_dir)
+    extract = _extract(batch_dir)
+    ss_warning = "ss: SS 구간 하한 3.14e-11이 1000 I_leak = 8.19e-10보다 작다"
+    for pair in extract["pairs"]:
+        pair["errors"] = [f"reference {pair['reference']}: {ss_warning}"]
+    del extract["pairs"][1]["vth"]
+    (batch_dir / "batch-extract.json").write_text(json.dumps(extract), encoding="utf-8")
+    html = build_batch_report(batch_dir).read_text(encoding="utf-8")
+    rows = trap_rows(html)
+    assert "ss:" not in rows[0]["까닭"] + rows[2]["까닭"]  # 값이 다 있는 쌍은 SS 경고를 까닭으로 삼지 않는다(전제 밖 까닭은 남는다)
+    assert ss_warning in rows[1]["까닭"] and "batch-extract.json에 값이 없다: vth" in rows[1]["까닭"]
+    notes = re.search(r"<h3>추출 참고</h3>\s*<ul>(.*?)</ul>", html, re.S).group(1)
+    assert [pair["charged"] for pair in extract["pairs"] if "vth" in pair] == re.findall(r"<li>(.*?): ", notes)
+    assert notes.count(ss_warning) == 2
+
+
+def test_trap_report_without_extraction_warnings_has_no_notes_list(trap_batch):
+    assert "추출 참고" not in build_batch_report(trap_batch).read_text(encoding="utf-8")
+
+
 # 원통 실행 ------------------------------------------------------------------------------------
 
 
