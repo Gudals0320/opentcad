@@ -28,6 +28,7 @@ EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "diode1d.yaml"
 EXAMPLE_2D = Path(__file__).resolve().parent.parent / "examples" / "mosfet2d.yaml"
 STAGE3 = Path(__file__).resolve().parent / "data" / "stage3"
 STAGE6 = Path(__file__).resolve().parent / "data" / "stage6"
+TINY_BOX_GAA = STAGE6 / "tiny-box-gaa.yaml"
 TINY = STAGE3 / "mosfet2d_tiny.yaml"
 
 
@@ -643,10 +644,8 @@ def test_run_mesh_check_half_failure_exits_4_even_when_every_card_passes(tmp_pat
     monkeypatch.setattr(pipeline, "verify_and_report", all_cards_pass)
     assert cli.main(["run", str(structure), "--out", str(tmp_path / "out"), "--mesh-check", "--threads", "1"]) == 4
 
+
 # H-10: 3D gate 스윕 점 수는 runner 규칙(`leading_points`)으로 센다: 고정 바이어스가 있거나 from ≠ 0이면 격자 앞에 점이 하나 더 온다.
-TINY_BOX_GAA = STAGE6 / "tiny-box-gaa.yaml"
-
-
 def _check_idvg_points(tmp_path, capsys, start: float, bias: str | None) -> int:
     """tiny-box-gaa의 idvg를 from=`start`·bias 문자열로 바꾼 사본의 `sim check` 요약 점 수."""
     text = TINY_BOX_GAA.read_text(encoding="utf-8")
@@ -669,4 +668,3 @@ def test_check_3d_gate_sweep_points_follow_runner_leading_points(tmp_path, capsy
     to, step = 0.4, 0.2
     grid_points = round(abs(to - start) / step) + 1
     assert _check_idvg_points(tmp_path, capsys, start, bias) == grid_points + leading
-
