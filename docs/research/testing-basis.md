@@ -370,7 +370,7 @@ O·N 104/104점 수렴. S2-1 최대 1.468e-15(194값), S2-2 2.220e-16 V, S2-3 1.
 
 ### density gradient edge 부피 계수
 
-½|∇ln n|² 항(edge 모델 `del_log_n2`)의 edge 부피는 모든 차원에서 0.5·EdgeCouple·EdgeLength다. edge 하나는 기울기의 한 방향 성분(Δf/EdgeLength)만 담고, 상자 방법의 Dirichlet 꼴 적분이 ∫|∇f|² dV ≈ Σ_edge EdgeCouple·EdgeLength·(Δf/EdgeLength)²이므로 두 끝 노드의 몫은 차원과 무관하게 절반이다. 1/(2·dim)은 생성항 같은 등방 노드량의 몫이라 이 항에 쓰면 1/dim배로 센다. 원본 devsim_density_gradient 58bc1bb `setup_edge_volume`의 2D 0.25는 이 항을 절반으로 센다(`docs/research/devsim-upstream.md` 3절). DEVSIM 2.12.0은 내장 NodeVolume을 solve 때 내장 EdgeNodeVolume에서 다시 평가하므로, 내장 이름을 바꾸면 모든 노드 부피 적분이 바뀐다. 그래서 DG는 제 이름 `DG_EdgeNodeVolume`을 쓴다. 유도와 항등식 시험은 `src/opentcad/physics/density_gradient.md`.
+½|∇ln n|² 항(edge 모델 `del_log_n2`)의 edge 부피는 모든 차원에서 0.5·EdgeCouple·EdgeLength다. edge 하나는 기울기의 한 방향 성분(Δf/EdgeLength)만 담고, 상자 방법의 Dirichlet 꼴 적분이 ∫|∇f|² dV ≈ Σ_edge EdgeCouple·EdgeLength·(Δf/EdgeLength)²이므로 두 끝 노드의 몫은 차원과 무관하게 절반이다. 1/(2·dim)은 생성항 같은 등방 노드량의 몫이라 이 항에 쓰면 1/dim배로 센다. 원본 devsim_density_gradient 58bc1bb `setup_edge_volume`의 2D 0.25는 이 항을 절반으로 센다(`docs/research/devsim-upstream.md` 3절). DEVSIM 2.12.0은 내장 NodeVolume을 solve 때 내장 EdgeNodeVolume에서 다시 평가하므로, 내장 이름을 바꾸면 모든 노드 부피 적분이 바뀐다. 그래서 DG는 이름을 새로 만들지 않고 dim × del_log_n2를 내장 EdgeNodeVolume(2D·3D에서 EdgeCouple·EdgeLength/(2·dim))으로 적분한다. 결과는 모든 차원 0.5·EdgeCouple·EdgeLength이고 영역 edge 부피 파라미터는 내장 값 그대로다. 유도와 항등식 시험은 `src/opentcad/physics/density_gradient.md`.
 
 3D DG에서 DEVSIM은 drain 0.01 → 0.05 V 한 걸음에 NaN 해를 수렴으로 돌려줬다. NaN 해를 미수렴으로 바꾸고 반분하면 10 mV 걸음으로 drain 0.05 V·gate 0.4 V까지 모든 걸음이 6반복에 수렴했다. 판정 배치의 DG 켬 자식도 미수렴 한 번을 반분으로 회복했다.
 

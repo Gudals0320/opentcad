@@ -57,11 +57,11 @@ run이 results writer로 점마다 저장하고, verify·report는 results reade
 |---|---|---|---|
 | `velocity_saturation.philips_fulljac` | `velocity_saturation`: philips 잔차 + 빠진 Eparallel Electrons·Holes 도함수 | `continuity.electron_element` | 2 |
 | `impact_ionization.vanoverstraeten` | `impact_ionization`: van Overstraeten–de Man, 매끄러운 E∥J 사영 구동력 | `continuity` | 1, 2 |
-| `density_gradient.electron` | `density_gradient`: 전자 Λ_n, 산화막 경계 Garcia-Loureiro, 제 edge 부피 모델 `DG_EdgeNodeVolume` | `continuity` | 1, 2, 3 |
+| `density_gradient.electron` | `density_gradient`: 전자 Λ_n, 산화막 경계 Garcia-Loureiro, edge 부피는 dim × 내장 EdgeNodeVolume | `continuity` | 1, 2, 3 |
 
 3D(차원 3)는 기본 모델 `poisson`·`continuity`·`srh`·`mobility.constant`·`mobility.klaassen`·`continuity.electron_element`·`continuity.hole_element`(요소 정공 연속, `element_continuity`)와 `density_gradient.electron`만 연다.
 
-켜기 규칙(거부 문구는 카탈로그 순서): R8 `EDGE_ONLY`(BGN·FD·II·DG)는 `continuity.electron_element`와 함께 켜지 않는다(fulljac은 대상 밖). R9 DG는 FD·BGN과 함께 켜지 않는다. R10 BGN은 도핑 없는 반도체를 거부한다. fulljac은 philips와 함께 켜지 않는다(같은 모델의 두 Jacobian). R11 DG는 2D 이상에서 충돌 이온화와 함께 켜지 않는다(edge 부피 파라미터 공유).
+켜기 규칙(거부 문구는 카탈로그 순서): R8 `EDGE_ONLY`(BGN·FD·II·DG)는 `continuity.electron_element`와 함께 켜지 않는다(fulljac은 대상 밖). R9 DG는 FD·BGN과 함께 켜지 않는다. R10 BGN은 도핑 없는 반도체를 거부한다. fulljac은 philips와 함께 켜지 않는다(같은 모델의 두 Jacobian). DG는 조립 전에 영역마다 내장 EdgeNodeVolume이 EdgeCouple·EdgeLength/(2·dim)과 같은지 보고, 다르면(2D 원통 좌표 등) PhysicsError로 거부한다. DG edge 부피는 조립 항등식 시험(`tests/test_physics_dg.py`)이 지킨다.
 
 ## 경계
 

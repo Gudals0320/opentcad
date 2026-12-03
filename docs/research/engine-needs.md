@@ -8,7 +8,7 @@
 - **지금 7단계(C++ fork)를 시작할 이유는 없다.** 1–6단계에서 만난 엔진 쪽 결함·한계 21건(1절 A1–A10, B1–B11) 가운데 C++를 고쳐야만 풀리는 것은 없다. 정확성 결함은 모두 Python 층에서 피해 갔고 시험이 지킨다. 남은 용량 한계 하나(3D 직접 풀이 메모리, 프로세스 하나 12 GB에서 약 11만 노드)는 DEVSIM 2.12.0에 이미 있는 공개 확장점(`direct_solver="custom"` + `solver_callback`)으로 먼저 풀어 볼 수 있다.
 - **DEVSIM 새 버전도 없다.** 2.12.0(2026-11-16) 뒤 릴리스·태그가 없고, 준비 중인 r2.12.1 브랜치는 서식·판 번호 커밋 두 개뿐이다. 우리가 찾은 결함 셋(Fermi.cc, mos_physics Eparallel, DG 2D 계수)은 upstream에서 고쳐지지도 보고되지도 않았다.
 - **이 검토에서 새로 찾은 것 셋.**
-  1. R11(DG와 충돌 이온화를 2D 이상에서 함께 켜지 않음)은 엔진 없이 풀린다. 내장 EdgeNodeVolume이 2D·3D에서 EdgeCouple·EdgeLength/(2·dim)과 상대 2e-16 안에서 같다(실험 1). 그러니 DG의 edge 부피 적분 대상을 dim × del_log_n2로 두고 내장 EdgeNodeVolume을 함께 쓰면, 영역 파라미터를 바꾸지 않고도 0.5·EC·EL 적분이 된다.
+  1. R11(DG와 충돌 이온화를 2D 이상에서 함께 켜지 않음)은 엔진 없이 풀었다(v1 후속 묶음, 7dad846). 내장 EdgeNodeVolume이 2D·3D에서 EdgeCouple·EdgeLength/(2·dim)과 상대 2e-16 안에서 같다(실험 1). DG의 edge 부피 적분 대상을 dim × del_log_n2로 두고 내장 EdgeNodeVolume을 함께 써, 영역 파라미터를 바꾸지 않고 0.5·EC·EL 적분을 얻는다.
   2. DEVSIM은 Newton 수렴을 갱신량 노름으로만 판정한다. 그래서 부정확한 선형 풀이를 붙이면 틀린 해가 수렴으로 돌아온다(실험 3: 1.6만 노드 3D에서 ILU-GMRES 콜백이 status ok인데 전류가 모든 바이어스 점에서 같은 값으로 멈췄다). 외부 풀이를 쓰려면 콜백 안에서 잔차(b) 노름을 따로 감시해야 한다.
   3. 내장 iterative 풀이(`solver_type="iterative"`)는 extended에서 "GMRES not implemented for extended precision"으로 막힌다(실험 2). 그리고 extended 모드에서도 Pardiso 인수분해는 double이다(MKLPardisoPreconditioner.cc:257–322가 float128 행렬을 double로 바꿔 넘긴다). 그러니 외부 double 풀이로 바꿔도 정밀도 등급은 그대로다.
 - **문턱(이것이 생기면 fork를 다시 본다).** 판정이나 멀티셀에 꼭 필요한 3D 문제가 프로세스 하나의 메모리 예산을 넘는다(12 GB에서 기본 모델 약 10.8만, DG 약 8.2만, 요소 전류 약 6.2만 노드). 그리고 7절 "할 일 2"의 Python 콜백 풀이(MKL Pardiso out-of-core, MUMPS·PETSc)가 결과 불일치, 반복 시간 1.3배 초과, 콜백으로 닿지 않는 기능 가운데 하나로 실패한다. 그 전의 첫 항목도 C++가 아니라 콜백이다.
@@ -23,7 +23,7 @@
 |---|---|---|---|---|
 | A1 | Fermi.cc Joyce–Dixon 1차 계수 0.5/√π(맞는 값 1/√8), 큰 u 상수 3π/4(맞는 값 3√π/4). 도함수 dExpansiondx는 맞는 3√π/4를 써서 값과 도함수도 서로 어긋난다 | 4b. Fermi(0) 0.8004(정확 0.7651), Fermi(2) 3.166(2.824), InvFermi(3.571) 2.2233(2.4786) | C++ src/MathEval/Fermi.cc(마지막 커밋 a9607d0, 2023-05) | 자체 Joyce–Dixon + Sommerfeld 식(fermi_dirac.md). 실행 비용 없음, 노트·시험 유지 |
 | A2 | mos_physics.CreateNormalElectricFieldFromCurrentFlow가 Eparallel 도함수를 Potential에만 만든다 → Philips 속도 포화 Jacobian의 Electrons·Holes 열이 0 | 4b. Newton 오차가 반복당 0.5–0.7배로만 준다 | pp | 자체 velocity_saturation.philips_fulljac. 원본 philips는 카탈로그에 원본대로 남김 |
-| A3 | devsim_density_gradient setup_edge_volume의 2D 계수 0.25(맞는 값 0.5) | 4b·6. S4-5 V_th 이동 38.0(0.25) 대 28.65 mV(0.5) | 별도(58bc1bb, 그 뒤 커밋 없음, 이슈 없음) | 자체 계수 0.5와 제 이름 DG_EdgeNodeVolume. 비용 없음 |
+| A3 | devsim_density_gradient setup_edge_volume의 2D 계수 0.25(맞는 값 0.5) | 4b·6. S4-5 V_th 이동 38.0(0.25) 대 28.65 mV(0.5) | 별도(58bc1bb, 그 뒤 커밋 없음, 이슈 없음) | dim × del_log_n2를 내장 EdgeNodeVolume으로 적분(계수 0.5와 같은 값). 비용 없음 |
 | A4 | devsim_3dmos mos90.py source_ox·drain_ox custom equation Jacobian 열이 sieq[j] 자리에 sieq[i] | 6a | 별도 | 원본 충실도 판정이라 O·N 둘 다 원본대로 둔다. 판정 영향 없음 |
 | A5 | 해가 NaN이어도 solve가 converged로 돌려준다 | 6단계 3D DG: drain 0.01 → 0.05 V 한 걸음. 판정 배치 DG 켬 자식도 한 번 | C++ Equation.cc:287–312: 상대 오차 최대값을 `if (nrerror > rerr)`로 찾아 NaN은 비교가 거짓이라 건너뛴다 | runner `_guarded`(B-11): 해 보관 → 유한 검사 → 직전 해로 되돌리고 미수렴 기록 → 반분. 비용: solve마다 해 복사·검사(작음) |
 | A6 | Newton 수렴이 갱신량 노름만 본다(잔차 기준 없음) | 이 검토 실험 3. upstream #172(MKL 2025.0.0이 0 갱신을 돌려 수렴처럼 보임)도 같은 꼴 | C++ Newton.cc:785 | 내장 Pardiso에서는 드러나지 않았다. 외부 풀이를 붙일 때만 문제다: 콜백이 받는 b(= 잔차)의 노름을 반복마다 기록하고 줄지 않으면 status False로 실패시킨다(Python) |
@@ -38,7 +38,7 @@
 |---|---|---|---|---|
 | B1 | msh 2.1·2.2만 읽는다(Gmsh 기본 4.1 거부) | 1단계 lib-check | C++ src/meshing/GmshParser.y. upstream도 그대로 | Mesh.MshFileVersion 2.2. 비용 없음 |
 | B2 | 내장 메셔는 1D·2D만 | 5·6단계 | C++ | Gmsh 늘이기와 자체 상자 메쉬(msh 2.2). 유지자도 Python 메쉬 생성(examples/diode/pythonmesh3d.py)을 권한다 |
-| B3 | 방정식별 edge 부피 모델 선택이 없다. edge_node0·1_volume_model은 영역 파라미터 하나이고, 내장 NodeVolume은 solve 때 내장 이름 EdgeNodeVolume에서 다시 평가된다(NodeVolume.cc derived_init이 "EdgeNodeVolume"을 콜백으로 등록) | 4b·6. R11: 2D 이상에서 DG + 충돌 이온화 거부 | C++ 설계 | 지금은 R11 거부. **새 길(실험 1)**: 내장 EdgeNodeVolume = EC·EL/(2·dim)(2D·3D 상대 2e-16)이므로 DG 항을 dim·del_log_n2로 적분하면 파라미터를 내장 값 그대로 두고 0.5·EC·EL 적분이 된다. Python 몇 줄. 주의: 2D 원통 좌표(멀티셀 M1 축대칭)는 CylindricalEdgeNodeVolume이라 이 항등식이 다르다. 따로 유도한다 |
+| B3 | 방정식별 edge 부피 모델 선택이 없다. edge_node0·1_volume_model은 영역 파라미터 하나이고, 내장 NodeVolume은 solve 때 내장 이름 EdgeNodeVolume에서 다시 평가된다(NodeVolume.cc derived_init이 "EdgeNodeVolume"을 콜백으로 등록) | 4b·6. R11: 2D 이상에서 DG + 충돌 이온화 거부(풀림) | C++ 설계 | R11은 v1 후속 묶음에서 풀었다(7dad846). 내장 EdgeNodeVolume = EC·EL/(2·dim)(2D·3D 상대 2e-16)이므로 DG 항을 dim·del_log_n2로 적분하면 파라미터를 내장 값 그대로 두고 0.5·EC·EL 적분이 된다. 주의: 2D 원통 좌표(멀티셀 M1 축대칭)는 CylindricalEdgeNodeVolume이라 이 항등식이 다르다. 조립 항등식 검사가 PhysicsError로 거부하고, 따로 유도한다 |
 | B4 | 다른 스레드의 동시 호출은 RuntimeError, 상태는 프로세스 전역(GlobalData 싱글턴) | 1단계부터 | C++(2.12.0 #177, 의도된 막음) | 프로세스 병렬. 비용: 자식마다 바닥 약 1.55 GiB(spawn 인터프리터 import), 동시 수가 메모리로 묶인다 |
 | B5 | 모델 평가 스레드가 1.6–1.75배에서 포화(2D는 선형 풀이 한 스레드, Amdahl) | 4a | C++(조립만 병렬) | 프로세스 병렬이 처리량에서 우세(6 동시 4.35배). 조치 없음 |
 | B6 | MKL 재현성: CBWR 없이 3D MKL 다중 스레드는 실행마다 상대 6e-8 다르다. CBWR은 MKL 계산 전에만 켤 수 있고 2D 바이트를 바꾼다 | 5단계 | MKL | 3D는 load_devsim 직후 CBWR AUTO,STRICT, 3D 시험은 하위 프로세스. 비용: 3D 실행마다 새 프로세스 |
@@ -160,7 +160,7 @@ DEVSIM 2.12.0 소스에서 확인했다.
 | A8 3D 부피 부호·2D 둔각 | upstream #171·#182 | Kuhn·항등식 검사 | 고치는 곳은 C++, 유지자 진행 중 | upstream 대기 | 비정렬 메쉬를 쓸 때만 | 멀티셀에서 비정렬 메쉬를 쓰기 전에 다시 봄 |
 | A9·A10 | – | 0 기록·조치 없음 | 아니오 | – | – | 그대로 |
 | B1·B2 msh 2.2·메셔 | lib-check | msh 2.2, 자체 메쉬 | 아니오 | – | 없음 | 그대로 |
-| B3 방정식별 edge 부피(R11) | 4b·6 | R11 거부 | **아니오(실험 1)** | DG 적분 대상을 dim·del_log_n2로, 내장 EdgeNodeVolume 공유 | Python 몇 줄. DG 값은 반올림 수준만 바뀌어 4b 고정본 바이트를 다시 정할 수 있음. 원통 좌표는 따로 | 후속 묶음 후보(7단계 아님) |
+| B3 방정식별 edge 부피(R11) | 4b·6 | R11 거부 | **아니오(실험 1)** | DG 적분 대상을 dim·del_log_n2로, 내장 EdgeNodeVolume 공유 | Python 몇 줄. 4b 고정본 바이트는 바뀌지 않았다(S4-5 DG 잎 25개 상대차 0). 원통 좌표는 조립 검사가 거부 | v1 후속 묶음에서 끝남(7dad846) |
 | B4 스레드 막음·전역 상태 | 1단계 | 프로세스 병렬 | 고치려면 C++ 대공사(GlobalData 싱글턴), upstream이 받을 가능성 낮음 | – | 자식당 1.55 GiB | 하지 않음 |
 | B5 조립 병렬 포화 | 4a | 프로세스 병렬 | 아니오 | – | – | 그대로 |
 | B6 MKL CBWR | 5단계 | 3D 하위 프로세스 | 아니오(MKL) | – | – | 그대로 |
@@ -181,7 +181,7 @@ DEVSIM 2.12.0 소스에서 확인했다.
 
 ### 7단계 대신 할 일(엔진 무수정, 순서대로)
 
-1. **R11 풀기(작음, 후속 묶음 후보).** DG edge 부피를 dim × del_log_n2 + 내장 EdgeNodeVolume으로 바꾼다. 완료 기준: density_gradient.md 선형 f 항등식 시험이 1D·2D·3D 상대 1e-12, 2D DG + 충돌 이온화 조합이 sim check를 통과하고 tests/data/stage6/dg-ii-2d.yaml이 수렴, S4-5 DG 값이 지금과 상대 1e-12 안(바이트가 바뀌면 고정본을 다시 정함), 원통 좌표는 거부 규칙으로 남김.
+1. **R11 풀기(끝남, v1 후속 묶음 7dad846).** DG edge 부피를 dim × del_log_n2 + 내장 EdgeNodeVolume으로 바꿨다. density_gradient.md 선형 f 항등식 시험이 1D·2D·3D 상대 1e-12, 2D DG + 충돌 이온화(tests/data/stage6/dg-ii-2d.yaml)가 수렴, S4-5 DG 값과 S6-1·S6-3·S6-4가 이전과 상대차 0, 원통 좌표는 조립 항등식 검사가 PhysicsError로 거부한다.
 2. **선형 풀이 콜백 시제품(멀티셀 M6 착수 전 문턱 실험).** 7단계를 열지 정하는 실험이다.
    - 2a. ctypes로 mkl_rt의 pardiso를 DEVSIM과 같은 iparm(MKLPardisoPreconditioner.cc:87–112)으로 부르는 콜백. 완료 기준: tiny3d-kla·tiny-box-gaa·중간 3D에서 iv.csv가 내장과 바이트가 같거나 바이어스 점 전류가 상대 1e-12 안, 반복 하나의 시간이 내장의 1.3배 안.
    - 2b. 같은 콜백에서 out-of-core(iparm[59] = 2, MKL_PARDISO_OOC_* 환경 변수). 완료 기준: 7.4만 노드에서 최대 private 감소량과 시간 배수를 잰다. 12 GB에서 15만 노드 이상이 풀리면 B8은 엔진 없이 닫는다.
@@ -201,6 +201,6 @@ DEVSIM 2.12.0 소스에서 확인했다.
 
 1. 7단계는 이 필요성 문서로 닫는다. fork는 7절의 문턱 T1–T3 가운데 하나가 생길 때까지 보류한다.
 2. 선형 풀이 콜백 시제품(7절 할 일 2: MKL Pardiso 콜백 → out-of-core → 잔차 감시)은 멀티셀 M6 착수 직전에 한다.
-3. R11 풀기(7절 할 일 1)는 후속 묶음에 넣는다. 4b 고정본의 DG 행 바이트가 바뀌면 고정본을 다시 정한다.
+3. R11 풀기(7절 할 일 1)는 v1 후속 묶음에서 끝냈다(7dad846). 4b 고정본 바이트는 바뀌지 않았다.
 4. upstream 올리기는 BRIEF대로 opentcad가 안정된 뒤 한다. NaN 해를 수렴으로 돌려주는 결함(A5)은 `docs/research/devsim-upstream.md` 4절에 기록했다.
 5. 외부 풀이 의존성(MUMPS·PETSc 등)은 아직 쓰지 않는다. 할 일 2b가 모자랄 때 상의한다.
