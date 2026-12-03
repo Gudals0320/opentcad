@@ -11,11 +11,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from opentcad.physics.cylindrical import revolved_volume
+from opentcad.physics.cylindrical import Bounds, midpoint_boxes, revolved_volume
 from opentcad.physics.params import CONSTANTS
 from opentcad.structure.schema import Structure
-
-Bounds = tuple[np.ndarray, np.ndarray]
 
 
 def _measure(structure: Structure, x: Bounds, y: Bounds) -> np.ndarray:
@@ -25,20 +23,9 @@ def _measure(structure: Structure, x: Bounds, y: Bounds) -> np.ndarray:
     return (x[1] - x[0]) * (y[1] - y[0])
 
 
-def _node_boxes(x: np.ndarray, y: np.ndarray) -> tuple[Bounds, Bounds]:
-    """노드마다 (x 구간, y 구간): 영역 노드 축 좌표의 중점, 영역 끝에서 자름(식 3)."""
-    bounds = []
-    for coord in (x, y):
-        nodes = np.unique(coord)
-        mids = np.concatenate([[nodes[0]], 0.5 * (nodes[1:] + nodes[:-1]), [nodes[-1]]])
-        k = np.searchsorted(nodes, coord)
-        bounds.append((mids[k], mids[k + 1]))
-    return bounds[0], bounds[1]
-
-
 def node_charge_by_box(structure: Structure, region: str, x: np.ndarray, y: np.ndarray) -> dict[str, np.ndarray]:
     """영역 ``region``의 노드 좌표(cm)에서 전하 상자마다의 노드 농도(cm^-3, 식 3). 키는 ``charges.<번호>``(구조 파일 순서)."""
-    (xl, xh), (yl, yh) = _node_boxes(x, y)
+    (xl, xh), (yl, yh) = midpoint_boxes(x, y)  # 노드 box: 영역 노드 축 좌표의 중점, 영역 끝에서 자름(식 3)
     cell = _measure(structure, (xl, xh), (yl, yh))
     out = {}
     for i, charge in enumerate(structure.charges or ()):

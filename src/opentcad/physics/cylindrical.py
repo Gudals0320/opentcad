@@ -27,6 +27,7 @@ REGION_PARAMETERS = {
     "surface_area_model": SURFACE_AREA,
 }
 _EDGES = ((0, 1), (1, 2), (2, 0))
+Bounds = tuple[np.ndarray, np.ndarray]
 
 
 def node_volume(r: np.ndarray, z: np.ndarray, triangles: np.ndarray) -> np.ndarray:
@@ -67,16 +68,20 @@ def cylinder_area(r: float, z: tuple[float, float]) -> float:
     return 2.0 * math.pi * r * (z[1] - z[0])
 
 
+def midpoint_boxes(x: np.ndarray, y: np.ndarray) -> tuple[Bounds, Bounds]:
+    """직각 삼각형 텐서 메쉬 영역의 노드마다 (x 구간, y 구간): 영역 노드 축 좌표의 중점, 영역 끝에서 자름(Voronoi 칸, 식 2)."""
+    bounds = []
+    for coord in (x, y):
+        nodes = np.unique(coord)
+        mids = np.concatenate([[nodes[0]], 0.5 * (nodes[1:] + nodes[:-1]), [nodes[-1]]])
+        k = np.searchsorted(nodes, coord)
+        bounds.append((mids[k], mids[k + 1]))
+    return bounds[0], bounds[1]
+
+
 def midpoint_box_volume(r: np.ndarray, z: np.ndarray) -> np.ndarray:
     """직각 삼각형 텐서 메쉬 영역의 노드별 중점 사각형(영역 끝에서 자름) 회전체 부피. Pappus 노드 부피의 검사 기준(식 2)."""
-    bounds = []
-    for axis in (r, z):
-        nodes = np.unique(axis)
-        mids = np.concatenate([[nodes[0]], 0.5 * (nodes[1:] + nodes[:-1]), [nodes[-1]]])
-        index = np.searchsorted(nodes, axis)
-        bounds.append((mids[index], mids[index + 1]))
-    (r_lo, r_hi), (z_lo, z_hi) = bounds
-    return math.pi * (r_hi - r_lo) * (r_hi + r_lo) * (z_hi - z_lo)
+    return revolved_volume(*midpoint_boxes(r, z))
 
 
 def apply(ds: ModuleType, device: str, regions: Iterable[str]) -> dict[str, np.ndarray]:
