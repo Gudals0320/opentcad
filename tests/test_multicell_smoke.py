@@ -6,6 +6,8 @@ tiny-cyl(전하 입력 없음)과 tiny-cyl-q0(질화막 게이트 구간 conc 0 
 run.json·report.html·verify.json은 대조에서 뺀다. run.json에는 structure dump(name, ``structure.charges``)와
 ``geometry_check.charge_total``·provenance(시각, 벽시계)가 들어 있어 두 입력에서 다를 수밖에 없고, report.html은 그
 run.json을 그린다. verify.json은 지금은 같지만 run.json의 이름·구조를 따라갈 수 있는 파일이라 SM1-4 대상에서 뺀다.
+기본 묶음 예산(R4, 잠금 아래 base/new 번갈아 3회 중앙값)을 넘어 slow로 둔다: 50 mV·동시 실행으로 줄인 뒤에도 기준 60.63 s,
+새 커밋 68.77 s로 +8.14 s(한도 +5 s)였다(budget-r3).
 대조가 동어반복(전하 상자를 아예 읽지 않음)이 아님은 q0 run.json의 ``charge_total``에 상자가 0으로 적힌 것으로 확인한다.
 """
 
@@ -19,6 +21,8 @@ import pytest
 from _shared import shared_dir
 
 from opentcad.results import load_run
+
+pytestmark = pytest.mark.slow
 
 DATA = Path(__file__).resolve().parent / "data" / "multicell"
 COMPARED = ("*.iv.csv", "mesh.npz", "fields/**/*.npz", "extract.json", "solver_log.csv")
