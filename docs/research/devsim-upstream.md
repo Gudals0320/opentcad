@@ -39,3 +39,16 @@ opentcad가 DEVSIM 2.12.0을 쓰며 찾은 DEVSIM 쪽 결함이다. 올리는 �
 - `source_ox`·`drain_ox` 쪽 Jacobian 열 인덱스가 `sieq[i]`로 쓰여 있다(맞는 값 `sieq[j]`).
 - opentcad 6a 재현은 원본과의 비교가 목적이라 원본대로 둔다(`docs/research/testing-basis.md` 6단계).
 - 제안: 인덱스를 고치는 이슈.
+
+## 6. 원통 삼각형 노드 부피의 abs 식(src/GeomModels/TriangleCylindricalNodeVolume.cc calcCylindricalTriangleVolumeFlat, 2.12.0)
+
+- 조각 회전체 부피에 abs((r₂ − r₀)² − (r₁ − r₀)²)를 쓴다. r₁ + r₂ < 2r₀이면 Pappus 값 π|r₂ − r₁|·z·(r₀ + r₁ + r₂)/3과 다르다.
+- 재현(멀티셀 M1 긴 게이트 셀, 31,439노드): Σ CylindricalNodeVolume/영역 회전체 부피 − 1 = core +1.36e-2, ch +2.7e-3, tox +1.0e-3, nit +1.3e-3, box +1.6e-3, 노드 하나 최대 +67%. 메쉬를 반분하면 core +6.8e-3(O(h)). `tests/data/multicell/tiny-cyl.yaml`은 core 비 1.046이다.
+- opentcad는 `cylindrical_node_volume`을 쓰지 않고 같은 분할(변마다 노드·변 중점·외심 조각)의 회전체 부피를 Pappus 정리로 계산해 `node_volume_model`에 넣는다(`src/opentcad/physics/cylindrical.md` 식 2, 영역 합 상대 2.2e-16). `tests/test_physics_cylindrical.py`가 이 결함이 남아 있음을 단언한다(상류가 고치면 시험이 알린다).
+- 제안: 조각 부피를 Pappus 꼴로 고치고 영역 합 = 회전체 부피 대조 시험을 붙인다.
+
+## 7. CylindricalEdgeNodeVolume의 @n0 덮어씀(src/GeomModels/CylindricalEdgeNodeVolume.cc calcEdgeScalarValues, 2.12.0)
+
+- 함수 끝의 `SetValues(nv)`(노드 수 길이의 0 배열)가 `@n0` 값을 덮어 Σ(@n0 + @n1)이 회전체 부피의 약 0.5배다(edge 부피 합 상대 ≈ −0.49).
+- 그래서 원통 edge 부피를 읽는 모델(충돌 이온화, density gradient, 요소 전류)은 원통에서 틀린다. opentcad는 edge·element 부피 파라미터를 설정하지 않고 그런 모델을 켜기 규칙 R12로 거부한다.
+- 제안: `@n0`·`@n1`에 각자의 배열을 넣는 패치와 Σ = 회전체 부피 대조 시험.

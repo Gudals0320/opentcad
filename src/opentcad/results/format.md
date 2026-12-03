@@ -284,7 +284,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓰고 임시 파일 뒤 `os.re
 3D 상자 모드는 N이 전체 노드(반도체 + 절연체, 계면 노드는 영역마다)이고 둘째 항 `6.57 × (N / 74000)^1.24`에 density gradient면 1.4,
 `continuity.electron_element`면 2.0을 곱한다. 근거는 6단계 계획 실측(상자 GAA L20 57,755 노드 5.04 GiB·DG 7.03 GiB, FinFET L20 74,145 노드 5.39 GiB,
 GAA L1 µm 66,689 노드 5.57 GiB·DG 7.78 GiB, 1/4 GAA L20 DG 15,435 노드 2.14 GiB, 6a devsim_3dmos element 전자·정공 cubit01 35,244 노드
-6.51 GiB·cubit02 68,845 노드 extended 13.23 GiB)이고 이 모든 실측에서 어림이 실측 이상이다. 늘이기 3D의 어림은 그대로다. 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
+6.51 GiB·cubit02 68,845 노드 extended 13.23 GiB)이고 이 모든 실측에서 어림이 실측 이상이다. 늘이기 3D의 어림은 그대로다. 원통 좌표이거나 `charges`가 있는 2D도 N이 모든 영역 노드 수의 합(계면 노드는 영역마다)이다(절연체 스택 노드가 많아 반도체만 세면 모자란다, 멀티셀 M1 cell-long 34.8k 노드 자식 최고 2.05 GiB, 어림 3.5 GiB). 4a의 mesh-check 동시 12에서 private 합계 27.0 GB·가용 4.15 GB였고,
 동시 6이 3723.2 s로 동시 12의 4663.0 s보다 빨랐다. 어림이 큰 작업부터 더해 가용량에서 4 GiB를 뺀 예산을 넘지 않는 개수를
 `jobs_mem`으로 기록한다(최소 1). 기본 `jobs`는 작업 수·코어 예산·`jobs_mem`·mesh-check 상한(해당할 때)의 최솟값이다.
 `--jobs`를 명시하면 그대로 실행하되 어림 합계가 예산을 넘으면 stdout에 경고 한 줄을 쓴다.
@@ -475,7 +475,7 @@ batch.json에 `width_compare`가 없거나 비어 있으면 `ResultsError`다. �
 
 ### 갇힌 전하(trap)
 
-갇힌 전하 배치는 수직 gate 얼은 막 셀(원통 또는 직교)에서 전하 없는 기준과 전하 상자를 넣은 자식의 V_th 차를
+갇힌 전하 배치는 수직 gate 얇은 막 셀(원통 또는 직교)에서 전하 없는 기준과 전하 상자를 넣은 자식의 V_th 차를
 fixed_charge.md 식 4–6의 해석식과 견준다. 목록 파일에 `trap: {pairs: [{reference: <레이블>, charged: <레이블>}, …], planar_limit: <bool, 기본 false>}`을
 쓴다. 같은 reference를 여러 쌍이 써도 된다. batch.json에는 `trap: {"pairs": [{"reference", "charged"}], "planar_limit": bool}`이 남는다.
 

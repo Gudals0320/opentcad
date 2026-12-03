@@ -23,3 +23,7 @@ baseline.json and doping.npz are results of running the original scripts.
 
 src/opentcad/physics/effective_potential.py is derived from DEVSIM 2.12.0
 python_packages simple_dd.py and simple_physics.py.
+
+src/opentcad/physics/cylindrical.py derives its node volume split from DEVSIM 2.12.0
+src/GeomModels/TriangleCylindricalNodeVolume.cc (the piece volumes are computed
+with the Pappus theorem instead).
