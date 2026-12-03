@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 멀티셀 트랙 M1 브리프(판 레인 "opentcad multicell", `docs/research/multicell.md`): 축대칭 2D 단일 메모리 셀. DG 조립 항등식 검사가 원통 좌표를 거부하므로 M1의 모델 범위를 함께 정한다
+- 멀티셀 M1 실행(OMO mass-ulw, 계획 `.omo/plans/mc-m1.md`, 실행 둘, 판 레인 "opentcad multicell"): 축대칭 2D 단일 전하 트랩 셀. 원통 좌표(노드 부피는 자체 계산), Si3N4·고정 전하 상자, 판정 SM1-1–SM1-4
 
 ## 다음
 
