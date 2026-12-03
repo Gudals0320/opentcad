@@ -1,0 +1,412 @@
+# 접합형 NAND 스트링(원통 2D, opentcad.multicell.string 생성). 좌표: x = r(축 x = 0), y = z. 길이 nm.
+# 템플릿: 층 core SiO2 0–15, ch Si 15–25, tox SiO2 25–30, nit Si3N4 30–36, box SiO2 36–44 nm, WL 30 nm, 간격 30 nm, 끝 n+ 100 nm,
+#   몸체 acceptor 1e+17, n+ donor 1e+20 cm^-3, 접합 sym, z 메쉬 ladder.
+# 규칙: WL 8, 질화막 전하 [0.0, 0.0, 0.0, 0.0, -1e+19, 0.0, 0.0, 0.0] cm^-3, 선택 wl4, 통과 6 V, 드레인 0.05 V.
+# V_est(식 S5) = 1.7596 V: vth0 -0.2898 V + ΔV_cyl 2.2506 V − 0.15/V·Σ V_pass·exp(−s/λ), λ = 13.69 nm.
+# 스윕: from 1.46 V, to 2.06 V, step 10 mV (식 S6: from = round(V_est − 0.3, 2), to = from + 0.6 V).
+# 노드 수: x 145 × y 1009.
+name: string8-c4
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+device:
+  kind: mosfet
+  channel: n
+  gate: wl4
+  source: source
+  drain: drain
+mesh:
+  x:
+  - at: 0 nm
+    spacing: 1 nm
+  - at: 15 nm
+    spacing: 0.2 nm
+  - at: 20 nm
+    spacing: 0.5 nm
+  - at: 25 nm
+    spacing: 0.1 nm
+  - at: 30 nm
+    spacing: 0.25 nm
+  - at: 36 nm
+    spacing: 0.25 nm
+  - at: 44 nm
+    spacing: 0.5 nm
+  y:
+  - at: 0 nm
+    spacing: 4.05 nm
+  - at: 60.75 nm
+    spacing: 4.05 nm
+  - at: 63.75 nm
+    spacing: 2 nm
+  - at: 79.75 nm
+    spacing: 2 nm
+  - at: 81.25 nm
+    spacing: 1 nm
+  - at: 89.25 nm
+    spacing: 1 nm
+  - at: 90 nm
+    spacing: 0.5 nm
+  - at: 100 nm
+    spacing: 0.5 nm
+  - at: 130 nm
+    spacing: 0.5 nm
+  - at: 140 nm
+    spacing: 0.5 nm
+  - at: 150 nm
+    spacing: 0.5 nm
+  - at: 160 nm
+    spacing: 0.5 nm
+  - at: 190 nm
+    spacing: 0.5 nm
+  - at: 200 nm
+    spacing: 0.5 nm
+  - at: 210 nm
+    spacing: 0.5 nm
+  - at: 220 nm
+    spacing: 0.5 nm
+  - at: 250 nm
+    spacing: 0.5 nm
+  - at: 260 nm
+    spacing: 0.5 nm
+  - at: 270 nm
+    spacing: 0.5 nm
+  - at: 280 nm
+    spacing: 0.5 nm
+  - at: 310 nm
+    spacing: 0.5 nm
+  - at: 320 nm
+    spacing: 0.5 nm
+  - at: 330 nm
+    spacing: 0.5 nm
+  - at: 340 nm
+    spacing: 0.5 nm
+  - at: 370 nm
+    spacing: 0.5 nm
+  - at: 380 nm
+    spacing: 0.5 nm
+  - at: 390 nm
+    spacing: 0.5 nm
+  - at: 400 nm
+    spacing: 0.5 nm
+  - at: 430 nm
+    spacing: 0.5 nm
+  - at: 440 nm
+    spacing: 0.5 nm
+  - at: 450 nm
+    spacing: 0.5 nm
+  - at: 460 nm
+    spacing: 0.5 nm
+  - at: 490 nm
+    spacing: 0.5 nm
+  - at: 500 nm
+    spacing: 0.5 nm
+  - at: 510 nm
+    spacing: 0.5 nm
+  - at: 520 nm
+    spacing: 0.5 nm
+  - at: 550 nm
+    spacing: 0.5 nm
+  - at: 560 nm
+    spacing: 0.5 nm
+  - at: 560.75 nm
+    spacing: 1 nm
+  - at: 568.75 nm
+    spacing: 1 nm
+  - at: 570.25 nm
+    spacing: 2 nm
+  - at: 586.25 nm
+    spacing: 2 nm
+  - at: 589.25 nm
+    spacing: 4.05 nm
+  - at: 650 nm
+    spacing: 4.05 nm
+regions:
+- name: core
+  material: SiO2
+  x:
+  - 0 nm
+  - 15 nm
+  y:
+  - 0 nm
+  - 650 nm
+- name: ch
+  material: Si
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 0 nm
+  - 650 nm
+- name: tox
+  material: SiO2
+  x:
+  - 25 nm
+  - 30 nm
+  y:
+  - 0 nm
+  - 650 nm
+- name: nit
+  material: Si3N4
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 0 nm
+  - 650 nm
+- name: box
+  material: SiO2
+  x:
+  - 36 nm
+  - 44 nm
+  y:
+  - 0 nm
+  - 650 nm
+doping:
+- region: ch
+  species: acceptor
+  profile: uniform
+  conc: 1.0e+17
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 0 nm
+  - 650 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 0 nm
+  - 100 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 130.5 nm
+  - 160 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 190.5 nm
+  - 220 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 250.5 nm
+  - 280 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 310.5 nm
+  - 340 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 370.5 nm
+  - 400 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 430.5 nm
+  - 460 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 490.5 nm
+  - 520 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 550.5 nm
+  - 650 nm
+charges:
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 100 nm
+  - 130 nm
+  conc: 0.0
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 160 nm
+  - 190 nm
+  conc: 0.0
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 220 nm
+  - 250 nm
+  conc: 0.0
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 280 nm
+  - 310 nm
+  conc: 0.0
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 340 nm
+  - 370 nm
+  conc: -1.0e+19
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 400 nm
+  - 430 nm
+  conc: 0.0
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 460 nm
+  - 490 nm
+  conc: 0.0
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 520 nm
+  - 550 nm
+  conc: 0.0
+contacts:
+- name: wl0
+  type: oxide
+  x: 44 nm
+  y:
+  - 100 nm
+  - 130 nm
+- name: wl1
+  type: oxide
+  x: 44 nm
+  y:
+  - 160 nm
+  - 190 nm
+- name: wl2
+  type: oxide
+  x: 44 nm
+  y:
+  - 220 nm
+  - 250 nm
+- name: wl3
+  type: oxide
+  x: 44 nm
+  y:
+  - 280 nm
+  - 310 nm
+- name: wl4
+  type: oxide
+  x: 44 nm
+  y:
+  - 340 nm
+  - 370 nm
+- name: wl5
+  type: oxide
+  x: 44 nm
+  y:
+  - 400 nm
+  - 430 nm
+- name: wl6
+  type: oxide
+  x: 44 nm
+  y:
+  - 460 nm
+  - 490 nm
+- name: wl7
+  type: oxide
+  x: 44 nm
+  y:
+  - 520 nm
+  - 550 nm
+- name: source
+  type: ohmic
+  x:
+  - 15 nm
+  - 25 nm
+  y: 0 nm
+- name: drain
+  type: ohmic
+  x:
+  - 15 nm
+  - 25 nm
+  y: 650 nm
+physics:
+  models:
+  - poisson
+  - continuity
+  - srh
+  - mobility.constant
+solve:
+- name: idvg
+  bias:
+    wl0: 6 V
+    wl1: 6 V
+    wl2: 6 V
+    wl3: 6 V
+    wl5: 6 V
+    wl6: 6 V
+    wl7: 6 V
+    drain: 0.05 V
+  sweep:
+    contact: wl4
+    from: 1.46 V
+    to: 2.06 V
+    step: 10 mV

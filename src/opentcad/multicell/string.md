@@ -63,7 +63,7 @@ B는 대각이라 B^(−1/2) A B^(−1/2)는 대칭 삼중대각이고, 가장 �
 
 V_est(k) = vth0 + ΔV_cyl(N_k) − c_pass · Σ_(j = k±1, 0 ≤ j < n) V_pass · exp(−s/λ). (S5)
 
-- vth0: 템플릿의 지움 단일 셀 V_th(표 S5-1). 기본 접합 v2 메쉬 실측 −0.3201 V를 두고, 대칭 접합 실측으로 바꾼다.
+- vth0: 템플릿의 지움 단일 셀 V_th(표 S5-1). 대칭 접합(MACARONI) 단일 셀 실측 −0.2898 V(표 S5-1 둘째 줄)이다. 기본 접합 v2 실측은 −0.3201 V였다.
 - ΔV_cyl(N): 질화막 상자 N(cm^-3)이 옮기는 V_th, `physics/fixed_charge.md` 식 5(`verify.analytic.dvth_cylindrical`, 층은 템플릿
   채널 바깥 층을 cm로).
 - c_pass = 0.15 /V: 통과 WL 프린지 결합. 실측 V_th(E-P-E, s) − V_th(s240) ≈ −1.8 V·exp(−s/13.7 nm)(이웃 둘, 6 V) → 1.8/12.
@@ -74,10 +74,13 @@ V_est(k) = vth0 + ΔV_cyl(N_k) − c_pass · Σ_(j = k±1, 0 ≤ j < n) V_pass �
 | 경우 | 실측 V_th (V) | 식 S5 (V) |
 |---|---|---|
 | 지움 단일 셀(WL 1, 기본 접합) | −0.3201 | vth0 |
+| 지움 단일 셀(WL 1, 대칭 접합, 2026-12-04) | −0.2898 | vth0 |
 | WL 5 s30 가운데 지움 | −0.523 | −0.52 |
 | WL 5 s30 끝 셀(wl0) 지움 | −0.414 | −0.421 |
 | WL 3 s20 가운데 P(E-P-E) | 1.405 | 1.51 |
 | WL 3 s240 가운데 P(E-P-E) | 1.820 | 1.93 |
+
+대칭 접합 줄은 `MKL_NUM_THREADS=1 uv run sim run`(스윕 −0.70 → −0.10 V, step 10 mV, 원본 `StringRule(n_wl=1, charges=(0.0,), selected=0)`의 MACARONI 구조)으로 쟀다. 접합 근처 메쉬에 V_th가 10 mV 수준으로 민감하므로, 표의 줄은 같은 접합·메쉬 규칙으로 만든 구조끼리만 비교한다.
 
 P 셀의 어림은 실측보다 약 0.1 V 높다(ΔV_cyl은 긴 게이트 1D 식이고 30 nm 셀은 source·drain 결합이 크다). 스윕 창(식 S6)이 이 차를 품는다.
 

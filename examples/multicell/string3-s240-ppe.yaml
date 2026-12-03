@@ -1,0 +1,287 @@
+# 접합형 NAND 스트링(원통 2D, opentcad.multicell.string 생성). 좌표: x = r(축 x = 0), y = z. 길이 nm.
+# 템플릿: 층 core SiO2 0–15, ch Si 15–25, tox SiO2 25–30, nit Si3N4 30–36, box SiO2 36–44 nm, WL 30 nm, 간격 240 nm, 끝 n+ 100 nm,
+#   몸체 acceptor 1e+17, n+ donor 1e+20 cm^-3, 접합 sym, z 메쉬 ladder.
+# 규칙: WL 3, 질화막 전하 [-1e+19, -1e+19, 0.0] cm^-3, 선택 wl1, 통과 6 V, 드레인 0.05 V.
+# V_est(식 S5) = 1.9608 V: vth0 -0.2898 V + ΔV_cyl 2.2506 V − 0.15/V·Σ V_pass·exp(−s/λ), λ = 13.69 nm.
+# 스윕: from 1.66 V, to 2.26 V, step 10 mV (식 S6: from = round(V_est − 0.3, 2), to = from + 0.6 V).
+# 노드 수: x 145 × y 525.
+name: string3-s240-ppe
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+device:
+  kind: mosfet
+  channel: n
+  gate: wl1
+  source: source
+  drain: drain
+mesh:
+  x:
+  - at: 0 nm
+    spacing: 1 nm
+  - at: 15 nm
+    spacing: 0.2 nm
+  - at: 20 nm
+    spacing: 0.5 nm
+  - at: 25 nm
+    spacing: 0.1 nm
+  - at: 30 nm
+    spacing: 0.25 nm
+  - at: 36 nm
+    spacing: 0.25 nm
+  - at: 44 nm
+    spacing: 0.5 nm
+  y:
+  - at: 0 nm
+    spacing: 4.05 nm
+  - at: 60.75 nm
+    spacing: 4.05 nm
+  - at: 63.75 nm
+    spacing: 2 nm
+  - at: 79.75 nm
+    spacing: 2 nm
+  - at: 81.25 nm
+    spacing: 1 nm
+  - at: 89.25 nm
+    spacing: 1 nm
+  - at: 90 nm
+    spacing: 0.5 nm
+  - at: 100 nm
+    spacing: 0.5 nm
+  - at: 130 nm
+    spacing: 0.5 nm
+  - at: 140 nm
+    spacing: 0.5 nm
+  - at: 140.75 nm
+    spacing: 1 nm
+  - at: 148.75 nm
+    spacing: 1 nm
+  - at: 150.25 nm
+    spacing: 2 nm
+  - at: 166.25 nm
+    spacing: 2 nm
+  - at: 169.25 nm
+    spacing: 4.0375 nm
+  - at: 330.75 nm
+    spacing: 4.0375 nm
+  - at: 333.75 nm
+    spacing: 2 nm
+  - at: 349.75 nm
+    spacing: 2 nm
+  - at: 351.25 nm
+    spacing: 1 nm
+  - at: 359.25 nm
+    spacing: 1 nm
+  - at: 360 nm
+    spacing: 0.5 nm
+  - at: 370 nm
+    spacing: 0.5 nm
+  - at: 400 nm
+    spacing: 0.5 nm
+  - at: 410 nm
+    spacing: 0.5 nm
+  - at: 410.75 nm
+    spacing: 1 nm
+  - at: 418.75 nm
+    spacing: 1 nm
+  - at: 420.25 nm
+    spacing: 2 nm
+  - at: 436.25 nm
+    spacing: 2 nm
+  - at: 439.25 nm
+    spacing: 4.0375 nm
+  - at: 600.75 nm
+    spacing: 4.0375 nm
+  - at: 603.75 nm
+    spacing: 2 nm
+  - at: 619.75 nm
+    spacing: 2 nm
+  - at: 621.25 nm
+    spacing: 1 nm
+  - at: 629.25 nm
+    spacing: 1 nm
+  - at: 630 nm
+    spacing: 0.5 nm
+  - at: 640 nm
+    spacing: 0.5 nm
+  - at: 670 nm
+    spacing: 0.5 nm
+  - at: 680 nm
+    spacing: 0.5 nm
+  - at: 680.75 nm
+    spacing: 1 nm
+  - at: 688.75 nm
+    spacing: 1 nm
+  - at: 690.25 nm
+    spacing: 2 nm
+  - at: 706.25 nm
+    spacing: 2 nm
+  - at: 709.25 nm
+    spacing: 4.05 nm
+  - at: 770 nm
+    spacing: 4.05 nm
+regions:
+- name: core
+  material: SiO2
+  x:
+  - 0 nm
+  - 15 nm
+  y:
+  - 0 nm
+  - 770 nm
+- name: ch
+  material: Si
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 0 nm
+  - 770 nm
+- name: tox
+  material: SiO2
+  x:
+  - 25 nm
+  - 30 nm
+  y:
+  - 0 nm
+  - 770 nm
+- name: nit
+  material: Si3N4
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 0 nm
+  - 770 nm
+- name: box
+  material: SiO2
+  x:
+  - 36 nm
+  - 44 nm
+  y:
+  - 0 nm
+  - 770 nm
+doping:
+- region: ch
+  species: acceptor
+  profile: uniform
+  conc: 1.0e+17
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 0 nm
+  - 770 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 0 nm
+  - 100 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 130.5 nm
+  - 370 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 400.5 nm
+  - 640 nm
+- region: ch
+  species: donor
+  profile: uniform
+  conc: 1.0e+20
+  x:
+  - 15 nm
+  - 25 nm
+  y:
+  - 670.5 nm
+  - 770 nm
+charges:
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 100 nm
+  - 130 nm
+  conc: -1.0e+19
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 370 nm
+  - 400 nm
+  conc: -1.0e+19
+- region: nit
+  x:
+  - 30 nm
+  - 36 nm
+  y:
+  - 640 nm
+  - 670 nm
+  conc: 0.0
+contacts:
+- name: wl0
+  type: oxide
+  x: 44 nm
+  y:
+  - 100 nm
+  - 130 nm
+- name: wl1
+  type: oxide
+  x: 44 nm
+  y:
+  - 370 nm
+  - 400 nm
+- name: wl2
+  type: oxide
+  x: 44 nm
+  y:
+  - 640 nm
+  - 670 nm
+- name: source
+  type: ohmic
+  x:
+  - 15 nm
+  - 25 nm
+  y: 0 nm
+- name: drain
+  type: ohmic
+  x:
+  - 15 nm
+  - 25 nm
+  y: 770 nm
+physics:
+  models:
+  - poisson
+  - continuity
+  - srh
+  - mobility.constant
+solve:
+- name: idvg
+  bias:
+    wl0: 6 V
+    wl2: 6 V
+    drain: 0.05 V
+  sweep:
+    contact: wl1
+    from: 1.66 V
+    to: 2.26 V
+    step: 10 mV

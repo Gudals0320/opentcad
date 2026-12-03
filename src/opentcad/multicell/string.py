@@ -22,7 +22,7 @@ from opentcad.verify.analytic import dvth_cylindrical
 
 NM = 1e-7  # cm
 _REL = 1e-9  # 길이 정수배 판정의 상대 허용
-MACARONI_VTH0 = -0.3201  # V, 지움 단일 셀 V_th(string.md 표 S5-1)
+MACARONI_VTH0 = -0.2898  # V, 지움 단일 셀 V_th(string.md 표 S5-1)
 DECAY_CELLS = 4000  # 식 S4 유한 체적 칸 수
 
 
