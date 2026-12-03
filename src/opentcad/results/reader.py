@@ -41,6 +41,7 @@ class Region:
     edge_couple: np.ndarray
     edge_length: np.ndarray
     static: dict[str, np.ndarray]
+    fixed_charge: np.ndarray | None = None  # 절연체 고정 전하 농도(cm^-3), mesh.npz에 키가 있을 때만
 
 
 @dataclass
@@ -188,10 +189,14 @@ def _load_mesh(path: Path, meta: dict) -> Mesh:
                                     *((k, n_nodes) for k in _STATIC_KEYS)):
                     if get[key].shape != (length,):
                         raise ResultsError(mesh_path, f"배열 길이 불일치: region/{name}/{key} 모양 {get[key].shape}, 기대 ({length},)")
+                fixed_key = f"region/{name}/FixedCharge"
+                fixed_charge = npz[fixed_key] if fixed_key in npz.files else None
+                if fixed_charge is not None and fixed_charge.shape != (n_nodes,):
+                    raise ResultsError(mesh_path, f"배열 길이 불일치: {fixed_key} 모양 {fixed_charge.shape}, 기대 ({n_nodes},)")
                 regions[name] = Region(
                     name=name, material=entry["material"], coords=get["coords"], edges=get["edges"],
                     elements=get["elements"], node_volume=get["NodeVolume"], edge_couple=get["EdgeCouple"],
-                    edge_length=get["EdgeLength"], static={k: get[k] for k in _STATIC_KEYS})
+                    edge_length=get["EdgeLength"], static={k: get[k] for k in _STATIC_KEYS}, fixed_charge=fixed_charge)
             for entry in meta["mesh"]["contacts"]:
                 per_region = {}
                 for rname in entry["regions"]:

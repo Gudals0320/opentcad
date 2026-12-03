@@ -31,6 +31,8 @@ REGION_KEYS = (
     "coords", "edges", "elements", "NodeVolume", "EdgeCouple", "EdgeLength",
     "NetDoping", "Donors", "Acceptors",
 )
+# 있을 때만 쓰는 영역 노드 배열: 절연체 고정 전하 농도(0이 아닌 conc 전하 상자가 있는 영역). 없으면 mesh.npz 바이트 불변이다.
+OPTIONAL_REGION_KEYS = ("FixedCharge",)
 NODE_FIELDS = ("Potential", "Electrons", "Holes", "USRH", "Le")  # Le: density gradient를 켠 영역에만 있다(B-10)
 EDGE_FIELDS = ("ElectronCurrent", "HoleCurrent", "ElectricField")
 
@@ -217,8 +219,8 @@ class RunWriter:
         region_meta = []
         for rname, data in regions.items():
             _check_name("영역", rname)
-            if set(data) != set(REGION_KEYS):
-                raise ValueError(f"영역 {rname}의 배열 키가 {sorted(REGION_KEYS)}와 다르다: {sorted(data)}")
+            if set(data) - set(OPTIONAL_REGION_KEYS) != set(REGION_KEYS):
+                raise ValueError(f"영역 {rname}의 배열 키가 {sorted(REGION_KEYS)}(+선택 {OPTIONAL_REGION_KEYS})와 다르다: {sorted(data)}")
             coords = _as_array(f"{rname}/coords", data["coords"])
             if coords.ndim != 2:
                 raise ValueError(f"{rname}/coords는 (N, dim) 배열이어야 한다")
@@ -227,7 +229,8 @@ class RunWriter:
                 raise ValueError(f"{rname}/edges는 (E, 2) 배열이어야 한다")
             n_nodes, n_edges = coords.shape[0], edges.shape[0]
             expected = {"NodeVolume": n_nodes, "NetDoping": n_nodes, "Donors": n_nodes,
-                        "Acceptors": n_nodes, "EdgeCouple": n_edges, "EdgeLength": n_edges}
+                        "Acceptors": n_nodes, "EdgeCouple": n_edges, "EdgeLength": n_edges,
+                        **{key: n_nodes for key in OPTIONAL_REGION_KEYS if key in data}}
             for key, length in expected.items():
                 arr = _as_array(f"{rname}/{key}", data[key])
                 if arr.shape != (length,):

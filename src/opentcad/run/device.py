@@ -10,7 +10,8 @@
 않는다, ``tests/libs/test_devsim_2d.py``). DEVSIM은 전극을 못 만들어도 오류를 내지 않으므로 소자를 만든 뒤 영역·전극의
 노드 수를 축 노드에서 계산한 예측과 대조한다. 맞닿은 절연체 쌍(``insulator_interfaces``)에도 전위 연속 계면을 만든다.
 원통 좌표(``coordinates: cylindrical``)는 그 뒤 ``physics.cylindrical.apply``로 축대칭 적분을 걸고 ``_check_cylindrical``이
-회전체 부피·회전면 넓이 항등식을 검사한다(cylindrical.md 식 1–4).
+회전체 부피·회전면 넓이 항등식을 검사한다(cylindrical.md 식 1–4). 절연체 고정 전하(``charges``)는 전하 영역마다 노드 해
+``FixedCharge``를 넣고 상자마다 총전하 항등식을 검사한다(``_set_fixed_charge``, fixed_charge.md 식 3).
 
 Gmsh 경로(3D, 또는 2D의 ``mesh.mesher: gmsh``): 같은 축 노드로 ``structure.gmsh_mesh.write_msh``가 msh 2.2를 쓰고(3D는 z 폭
 ``z.width``를 ``z.n_layers``층으로 쌓은 Kuhn 사면체) DEVSIM ``create_gmsh_mesh``로 읽는다. 공기 영역은 없다(전극은 msh의
@@ -32,11 +33,12 @@ from pathlib import Path
 
 import numpy as np
 
-from opentcad.physics import assemble, cylindrical
+from opentcad.physics import assemble, cylindrical, poisson
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, InterfaceSpec, RegionSpec
-from opentcad.physics.params import MATERIAL_CLASS, parse_overrides
+from opentcad.physics.params import CONSTANTS, MATERIAL_CLASS, parse_overrides
 from opentcad.structure import Structure, axis_nodes, gmsh_mesh, insulator_interfaces, interfaces, net_doping
 from opentcad.structure.box_mesh import BoxMesh
+from opentcad.structure.charge import charge_totals, charged_regions, node_charge_by_box
 from opentcad.structure.geometry import LENGTH_REL_TOL, contact_faces, contact_region, region_boxes
 from opentcad.structure.mesh import bisect, explicit_lines, snap
 
@@ -64,8 +66,11 @@ class DeviceInfo:
     contact_regions: dict[str, str]
     contact_types: dict[str, str]
     coordinates: str = "cartesian"
-    # 원통 소자의 기하 검사 값(``_check_cylindrical``): region_volume·contact_area·interface_area(상대 오차), node_volume_max, max_rel
+    # 기하 검사 값. 원통(``_check_cylindrical``): region_volume·contact_area·interface_area(상대 오차), node_volume_max, max_rel.
+    # 고정 전하가 있으면(직교도) charge_total(``_set_fixed_charge``). 둘 다 없으면 None이다.
     geometry_check: dict | None = None
+    # 0이 아닌 conc 전하 상자가 있는 영역: mesh.npz가 FixedCharge를 쓴다(format.md)
+    fixed_charge_regions: tuple[str, ...] = ()
 
 
 def structure_spec(structure: Structure) -> DeviceSpec:
@@ -95,6 +100,7 @@ def structure_spec(structure: Structure) -> DeviceSpec:
         temperature=structure.temperature,
         overrides=overrides,
         coordinates=structure.coordinates,
+        charged_regions=charged_regions(structure),
     )
 
 
@@ -220,13 +226,14 @@ def _build_2d(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh
         return _finish(ds, structure, spec, contact_regions)
     cylindrical.apply(ds, DEVICE, [r.name for r in structure.regions])
     geometry = _check_cylindrical(ds, structure, grid, contact_regions)
-    return replace(_finish(ds, structure, spec, contact_regions), geometry_check=geometry)
+    info = _finish(ds, structure, spec, contact_regions)
+    return replace(info, geometry_check={**geometry, **(info.geometry_check or {})})
 
 
 def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contact_regions: dict[str, str]) -> DeviceInfo:
-    """2D·3D 공통: 반도체 영역의 노드 좌표로 도핑을 넣고 재료 파라미터를 넣는다.
+    """2D·3D 공통: 반도체 영역의 노드 좌표로 도핑을, 전하 영역에 고정 전하를 넣고 재료 파라미터를 넣는다.
 
-    3D는 z도 넘긴다(상자 모드만 쓴다, 늘이기는 z 무관).
+    3D는 z도 넘긴다(상자 모드만 쓴다, 늘이기는 z 무관). 전하가 있으면 ``geometry_check``에 charge_total만 담는다.
     """
     semiconductors = [r.name for r in structure.regions if MATERIAL_CLASS.get(r.material) == assemble.SEMICONDUCTOR]
     axes = (*_AXES, "z") if structure.dimension == 3 else _AXES
@@ -234,6 +241,7 @@ def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contac
         coords = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in axes)
         donors, acceptors = net_doping(structure, region, *coords)
         assemble.set_doping(ds, DEVICE, region, donors, acceptors)
+    charge_total = _set_fixed_charge(ds, structure)
     assemble.set_parameters(ds, spec)
     return DeviceInfo(
         DEVICE,
@@ -243,7 +251,42 @@ def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contac
         contact_regions,
         {c.name: c.type for c in structure.contacts},
         structure.coordinates,
+        {"charge_total": charge_total} if charge_total else None,
+        tuple(dict.fromkeys(c.region for c in structure.charges or () if c.conc != 0.0)),
     )
+
+
+def _set_fixed_charge(ds: types.ModuleType, structure: Structure) -> dict[str, float]:
+    """전하 영역마다 노드 해 ``FixedCharge``(cm^-3, conc 0이면 0 배열)를 넣고 상자마다 총전하 항등식을 본다(fixed_charge.md 식 3).
+
+    값은 상자마다 Σ q·N_i·V_i / (q·conc·V_상자) − 1(V_i는 실제 적분에 쓰는 노드 부피: 원통 Pappus, 직교 NodeVolume),
+    conc 0 상자는 |Σ q·N_i·V_i|다. 상대 ``GEOMETRY_REL_TOL``을 넘거나 conc 0 상자의 합이 0이 아니면 RuntimeError. 전하가 없으면 빈 dict.
+    """
+    q = CONSTANTS["q"].value
+    expected = charge_totals(structure)
+    volume_model = cylindrical.NODE_VOLUME if structure.coordinates == "cylindrical" else "NodeVolume"
+    out: dict[str, float] = {}
+    for region in charged_regions(structure):
+        x, y = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in _AXES)
+        by_box = node_charge_by_box(structure, region, x, y)
+        values = sum(by_box.values(), np.zeros(len(x)))
+        ds.node_solution(device=DEVICE, region=region, name=poisson.FIXED_CHARGE)
+        ds.set_node_values(device=DEVICE, region=region, name=poisson.FIXED_CHARGE, values=[float(v) for v in values])
+        volume = np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=volume_model))
+        for key, conc in by_box.items():
+            total = q * float(np.sum(conc * volume))
+            if expected[key] == 0.0:
+                rel, holds = abs(total), total == 0.0
+            else:
+                rel = total / expected[key] - 1.0
+                holds = abs(rel) <= GEOMETRY_REL_TOL
+            if not holds:
+                raise RuntimeError(
+                    f"전하 상자 '{key}'(영역 '{region}')의 Σ q·N_i·V_i {total!r}이 q·conc·V_상자 {expected[key]!r}와 다르다: "
+                    "fixed_charge.md 식 3을 본다"
+                )
+            out[key] = rel
+    return out
 
 
 def _build_gmsh(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh: str, msh_path: Path) -> DeviceInfo:

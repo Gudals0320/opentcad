@@ -11,7 +11,7 @@ import types
 
 import numpy as np
 
-from opentcad.physics import contacts, cylindrical
+from opentcad.physics import contacts, cylindrical, poisson
 from opentcad.results.writer import EDGE_FIELDS, NODE_FIELDS
 from opentcad.run.device import DeviceInfo
 from opentcad.run.sweep import SolveOutcome
@@ -41,7 +41,8 @@ def mesh_arrays(
     """``RunWriter.write_mesh``에 줄 (영역별 배열, 전극별 노드 번호). 1D 요소는 edge, 2D 요소는 삼각형 (M, 3), 3D 요소는 사면체 (M, 4)다.
 
     절연체 영역의 NetDoping·Donors·Acceptors는 0 배열이다(D-12). 원통 소자는 NodeVolume·EdgeCouple 키에 실제 쓴 원통 값
-    (Pappus 노드 부피·CylindricalEdgeCouple, cylindrical.md 식 2·3)을 넣는다.
+    (Pappus 노드 부피·CylindricalEdgeCouple, cylindrical.md 식 2·3)을 넣는다. 0이 아닌 conc 전하 상자가 있는 절연체 영역은
+    노드 고정 전하 농도 ``FixedCharge``(fixed_charge.md 식 3)를 더한다(없으면 키 없음).
     """
     dimension = _dimension(ds, info)
     if info.coordinates == "cylindrical":
@@ -72,6 +73,8 @@ def mesh_arrays(
         semiconductor = name in info.semiconductors
         for key in _STATIC:
             data[key] = _node(ds, info, name, key) if semiconductor else np.zeros(len(coords))
+        if name in info.fixed_charge_regions:
+            data[poisson.FIXED_CHARGE] = _node(ds, info, name, poisson.FIXED_CHARGE)
         regions[name] = data
     nodes = {}
     for contact in info.contacts:

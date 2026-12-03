@@ -86,6 +86,7 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 | `region/<r>/EdgeCouple` | (E,) | |
 | `region/<r>/EdgeLength` | (E,) | |
 | `region/<r>/NetDoping`, `Donors`, `Acceptors` | (N,) | cm^-3 |
+| `region/<r>/FixedCharge` | (N,) | 절연체 고정 전하 농도 N_t(cm^-3, ρ = q·N_t, physics/fixed_charge.md 식 3). 구조 파일 `charges`에 그 영역의 0이 아닌 conc 상자가 있을 때만 있다(없으면 키 없음) |
 | `contact/<c>/<r>/nodes` | (K,) int64 | 전극이 영역 r에서 차지하는 노드 번호 |
 
 ## `fields/<sweep>/<k:04d>.npz`

@@ -21,6 +21,10 @@ n = n_i·exp(ψ/V_t) (`IntrinsicElectrons`), p = n_i²/n (`IntrinsicHoles`), 전
 
 **(5)** 절연체(산화막) 영역: −∇·(ε∇ψ) = 0, 곧 노드 항 없이 edge flux만 있다. sp:400-423
 
+**(5b)** 고정 부피 전하가 있는 절연체(`create_insulator(fixed_charge=True)`, 원본에 없는 추가): −∇·(ε∇ψ) = q·N_t,
+노드 항 `PotentialFixedCharge` = −q·`FixedCharge`(식 4와 같은 부호 규칙). `FixedCharge`(노드 해, cm^-3)는 호출자가 먼저 넣는다.
+유도·값의 규칙·검증식은 fixed_charge.md(식 1–3)에 있다.
+
 ## (ⅱ) box 방법 이산화와 DEVSIM 모델 대응
 
 노드 i의 잔차는 이어진 edge flux를 `EdgeCouple`로 곱해 더하고(edge 모델은 n0에 +, n1에 −) 노드 항을 `NodeVolume`으로 곱해 더한 값이다.
@@ -33,6 +37,7 @@ n = n_i·exp(ψ/V_t) (`IntrinsicElectrons`), p = n_i²/n (`IntrinsicHoles`), 전
 | (3) | node `IntrinsicElectrons`, `IntrinsicHoles`, `IntrinsicCharge`, `PotentialIntrinsicCharge` | `…:Potential` (`simplify(diff())`) |
 | (4) | node `PotentialNodeCharge` | `…:Electrons`, `…:Holes` |
 | (5) | edge `ElectricField`, `PotentialEdgeFlux` | `…:Potential@n0`, `…:Potential@n1` |
+| (5b) | node `PotentialFixedCharge`(+ (5)의 edge 모델) | `…:Potential`(0) |
 
 - `kahan3`는 세 항을 보상 합산하는 DEVSIM 내장 함수다. 합산 순서(`Holes, -Electrons, NetDoping`)가 바뀌면 비트 단위로 같지 않으므로 그대로 둔다.
 - `variable_update = "log_damp"`는 ψ 갱신량을 로그로 감쇠한다(Newton 갱신이 열전압에 비해 클 때). 절연체는 호출자가 고른다(기본 `"default"`).

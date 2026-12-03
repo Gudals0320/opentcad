@@ -85,6 +85,8 @@ class DeviceSpec:
     temperature: float = 300.0
     overrides: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     coordinates: str = "cartesian"  # 구조 파일 coordinates: "cartesian" | "cylindrical"(models.check R12)
+    # 고정 부피 전하를 받는 절연체 영역(노드 해 FixedCharge를 미리 넣는다, fixed_charge.md 식 2)
+    charged_regions: tuple[str, ...] = ()
 
 
 class PhysicsError(ValueError):
@@ -118,6 +120,9 @@ def check(spec: DeviceSpec) -> None:
             issues.append(
                 f"contact '{contact.name}': {contact.type} 접촉은 {wanted} 영역에 붙인다 (영역 '{contact.region}'은 {classes[contact.region]})"
             )
+    for region in spec.charged_regions:
+        if classes.get(region) != INSULATOR:
+            issues.append(f"charged_regions '{region}': 고정 전하는 명세의 절연체 영역에만 둔다 (영역 종류 {classes.get(region)})")
     for interface in spec.interfaces:
         if interface.type not in models.INTERFACE_TYPES:
             issues.append(
@@ -190,7 +195,9 @@ def potential_only(ds: ModuleType, spec: DeviceSpec) -> None:
         if classes[region.name] == SEMICONDUCTOR:
             poisson.create_potential_only(ds, device, region.name)
         else:
-            poisson.create_insulator(ds, device, region.name, variable_update="log_damp")
+            poisson.create_insulator(
+                ds, device, region.name, variable_update="log_damp", fixed_charge=region.name in spec.charged_regions
+            )
     for contact in spec.contacts:
         contacts.set_bias(ds, device, contact.name, 0.0)
         if contact.type == "ohmic":

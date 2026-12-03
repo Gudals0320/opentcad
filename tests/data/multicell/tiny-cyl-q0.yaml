@@ -1,0 +1,55 @@
+# 멀티셀 M1 할 일 4: tiny-cyl + 질화막 게이트 구간 conc 0 전하 상자. 모델(PotentialFixedCharge)은 만들고 값은 0이다
+# (SM1-4 무전하 대조가 동어반복이 되지 않게). mesh.npz에는 FixedCharge 키가 없다.
+name: tiny-cyl-q0
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,    spacing: 3 nm}
+    - {at: 15 nm,   spacing: 1 nm}
+    - {at: 25 nm,   spacing: 0.5 nm}
+    - {at: 30 nm,   spacing: 1 nm}
+    - {at: 36 nm,   spacing: 1 nm}
+    - {at: 44 nm,   spacing: 2 nm}
+  y:
+    - {at: 0 nm,    spacing: 10 nm}
+    - {at: 50 nm,   spacing: 5 nm}
+    - {at: 150 nm,  spacing: 5 nm}
+    - {at: 200 nm,  spacing: 10 nm}
+
+regions:
+  - {name: core, material: SiO2, x: [0 nm, 15 nm],  y: [0 nm, 200 nm]}
+  - {name: ch,   material: Si,   x: [15 nm, 25 nm], y: [0 nm, 200 nm]}
+  - {name: tox,  material: SiO2, x: [25 nm, 30 nm], y: [0 nm, 200 nm]}
+  - {name: nit,  material: Si3N4, x: [30 nm, 36 nm], y: [0 nm, 200 nm]}
+  - {name: box,  material: SiO2, x: [36 nm, 44 nm], y: [0 nm, 200 nm]}
+
+doping:
+  - {region: ch, species: acceptor, profile: uniform, conc: 1e17, x: [15 nm, 25 nm], y: [0 nm, 200 nm]}
+  - {region: ch, species: donor,    profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [0 nm, 50 nm]}
+  - {region: ch, species: donor,    profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [150 nm, 200 nm]}
+
+charges:
+  - {region: nit, x: [30 nm, 36 nm], y: [50 nm, 150 nm], conc: 0}
+
+contacts:
+  - {name: gate,   type: oxide, x: 44 nm,          y: [50 nm, 150 nm]}
+  - {name: source, type: ohmic, x: [15 nm, 25 nm], y: 0 nm}
+  - {name: drain,  type: ohmic, x: [15 nm, 25 nm], y: 200 nm}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0 V, to: 1 V, step: 10 mV}
