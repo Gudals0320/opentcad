@@ -45,6 +45,7 @@ run이 results writer로 점마다 저장하고, verify·report는 results reade
 | `tests/data/stage1_baseline/` | 1단계 결과 고정본(1단계 불변 시험의 기준) |
 | `tests/libs/` | 스펙이 기대는 DEVSIM·Gmsh 능력을 확인하는 시험(라이브러리 버전을 바꿀 때 먼저 돌린다) |
 | `docs/testing.md` | 단계별 판정 기준: 기준 소자, 추출 방법, 해석 기준값, 비교 방법과 허용 오차 |
+| `docs/testing-multicell.md` | 멀티셀 트랙 판정 기준(SM 카드). 공통 규칙은 testing.md 0절 |
 | `AGENTS.md` | 모든 에이전트의 작업 규칙(`CLAUDE.md`는 이것을 불러온다) |
 | `.omo/omo.jsonc` | OMO 워커의 프로젝트 설정: 모델 배정(Claude 지휘·구현, GPT-6.2 검토)과 동시 실행 수 |
 | `docs/research/omo-workflow.md` | OMO 워커 운용: 역할, 모델 배정, 계획→실행 흐름, 주의 |
