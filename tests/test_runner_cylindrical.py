@@ -24,6 +24,8 @@ from opentcad.verify.cards_mosfet import run_cards_mosfet
 
 QM1E19 = Path(__file__).resolve().parent / "data" / "multicell" / "tiny-cyl-qm1e19-50mv.yaml"
 
+pytestmark = pytest.mark.slow  # 예산(head 결정 C, 2026-12-04)
+
 
 @pytest.fixture(scope="session")
 def cyl_run(tmp_path_factory: pytest.TempPathFactory, worker_id: str) -> Path:

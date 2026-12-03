@@ -7,12 +7,15 @@ y 방향으로 균일한(전극이 y 전체를 덮는) 스택이라 해는 x만�
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from opentcad.physics import assemble
 from opentcad.physics.contacts import set_bias
 from opentcad.run.device import DEVICE, build_device, structure_spec
 from opentcad.run.extract import dc_solve
 from opentcad.structure.schema import Structure
+
+pytestmark = pytest.mark.slow  # 예산(head 결정 C, 2026-12-04)
 
 STACK = {
     "name": "insulator-stack",

@@ -77,6 +77,7 @@ def nitride_center(ds, conc: float | None):
     return float(psi[k]), info
 
 
+@pytest.mark.slow  # 예산(head 결정 C, 2026-12-04)
 def test_전하_N과_2N의_전위_변화_비가_2(ds):
     n = 1e18
     base, plain = nitride_center(ds, None)

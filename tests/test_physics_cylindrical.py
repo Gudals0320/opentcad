@@ -67,6 +67,7 @@ def test_tiny_cyl_기하_검사(ds):
         assert ds.get_parameter(device=DEVICE, region=region, name="node_volume_model") == cylindrical.NODE_VOLUME
 
 
+@pytest.mark.slow  # 예산(head 결정 C, 2026-12-04)
 def test_devsim_내장_원통_노드_부피_결함이_남아_있다(ds):
     """F3 고정: DEVSIM CylindricalNodeVolume 합이 회전체 부피와 1e-6보다 크게 다르다. 실패하면 업스트림이 고친 것이다(우회 재검토)."""
     structure = load_structure(TINY_CYL)
@@ -102,6 +103,7 @@ RING = {
 }
 
 
+@pytest.mark.slow  # 예산(head 결정 C, 2026-12-04)
 def test_원통_고리_저항_전류는_한_바퀴_A(ds):
     """식 1: |I| = q·μ_n·n·π(r₂ − r₁)(r₂ + r₁)·V/L(라디안당이면 2π배 작다)."""
     set_precision(ds, True)

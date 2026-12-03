@@ -186,6 +186,7 @@ def test_trap_report_without_extraction_warnings_has_no_notes_list(trap_batch):
 # 원통 실행 ------------------------------------------------------------------------------------
 
 
+@pytest.mark.slow  # 예산(head 결정 C, 2026-12-04)
 def test_cylindrical_run_report_maps_use_r_z_axes_and_add_the_fixed_charge_map(cyl_run, tmp_path):  # noqa: F811
     run_dir = tmp_path / "run"
     shutil.copytree(cyl_run, run_dir)
@@ -204,6 +205,7 @@ def test_cylindrical_run_report_maps_use_r_z_axes_and_add_the_fixed_charge_map(c
     assert load_run(run_dir).meta["units"]["terminal_current"] == "A" and "I_floor (A)" in html
 
 
+@pytest.mark.slow  # 예산(head 결정 C, 2026-12-04)
 def test_cartesian_run_map_keeps_x_y_axes(stage3_smoke_run):
     texts = _figure_texts(map_potential_eq(MosfetFigureData.from_run(load_run(stage3_smoke_run))).decode("utf-8"))
     assert "$x$ ($\\mu$m)" in texts and "$y$ ($\\mu$m)" in texts and "$r$ ($\\mu$m)" not in texts
