@@ -319,9 +319,18 @@ MATERIALS: dict[str, dict[str, ParamSpec]] = {
             "비유전율(Permittivity = eps_r*eps_0)",
         ),
     },
+    "Si3N4": {
+        "eps_r": ParamSpec(
+            "eps_r",
+            "dimensionless",
+            7.5,
+            "문헌: S.M. Sze, K.K. Ng, Physics of Semiconductor Devices 3판(Wiley 2007) 부록 H 'Properties of SiO2 and Si3N4', 비유전율 7.5",
+            "비유전율(Permittivity = eps_r*eps_0)",
+        ),
+    },
 }
 
-MATERIAL_CLASS: dict[str, str] = {"Si": "semiconductor", "SiO2": "insulator"}
+MATERIAL_CLASS: dict[str, str] = {"Si": "semiconductor", "SiO2": "insulator", "Si3N4": "insulator"}
 
 
 @dataclass(frozen=True)
@@ -410,12 +419,12 @@ def devsim_parameters(material: str, resolved: dict[str, ResolvedParam], tempera
     """재료의 DEVSIM 파라미터 이름과 값.
 
     Si는 SetSiliconParameters와 같은 이름 12개에 모델 파라미터(Klaassen 이름이 곧 DEVSIM 이름)를 더하고,
-    SiO2는 SetOxideParameters와 같은 두 이름이다.
+    절연체(SiO2, Si3N4)는 SetOxideParameters와 같은 두 이름이다(poisson.md 파라미터 표).
     """
     q = CONSTANTS["q"].value
     k = CONSTANTS["k"].value
     eps_0 = CONSTANTS["eps_0"].value
-    if material == "SiO2":
+    if MATERIAL_CLASS.get(material) == "insulator":
         return {"Permittivity": resolved["eps_r"].value * eps_0, "ElectronCharge": q}
     if material != "Si":
         raise KeyError(f"모르는 재료: {material}")

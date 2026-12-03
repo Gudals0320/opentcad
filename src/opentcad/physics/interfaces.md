@@ -14,6 +14,10 @@ DEVSIM 2.12.0 `python_packages/simple_physics.py`(`sp`, Apache-2.0)의 계면 �
 방정식 `ElectronContinuityEquation`, `HoleContinuityEquation`(`type="continuous"`). 원본 주석은 준페르미 전위를 써야 한다고 적어 두었다(TODO).
 이 단순한 꼴은 두 영역의 도핑·재료가 같을 때 정확하다.
 
+**(4)** 절연체-절연체 계면(예: SiO2-Si3N4): 두 영역 모두 전위만 푸는 영역이므로 식 (1)·(2)를 그대로 쓴다. 운반자 연속(식 3)은 없다.
+
+**(5)** 전극 모서리 노드: DEVSIM 메셔는 전극(contact)에 속한 모서리 노드를 영역 사이 계면 노드에서 뺀다. 그런 노드는 접촉 방정식이 전위를 정하므로 식 (1)의 계면 연속을 따로 걸지 않는다.
+
 ## (ⅱ) 이산화와 DEVSIM 모델 대응
 
 | 식 | DEVSIM 모델 | 방정식 |

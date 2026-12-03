@@ -53,6 +53,7 @@ n = n_i·exp(ψ/V_t) (`IntrinsicElectrons`), p = n_i²/n (`IntrinsicHoles`), 전
 | --- | --- | --- | --- | --- |
 | `eps_r`(Si) | `Permittivity` = eps_r × eps_0 | 11.1 × 8.85e-14 | F/cm | sp:36, 38, 127-129 |
 | `eps_r`(SiO2) | `Permittivity` = eps_r × eps_0 | 3.9 × 8.85e-14 | F/cm | sp:39, 112-119 |
+| `eps_r`(Si3N4) | `Permittivity` = eps_r × eps_0 | 7.5 × 8.85e-14 | F/cm | 문헌: Sze·Ng 3판 부록 H(DEVSIM 원본에 없음; SiO2와 같은 절연체 사상) |
 | (상수) | `ElectronCharge` | 1.6e-19 | C | sp:34, 130 |
 | `n_i` | `n_i` | 1e10 | cm^-3 | sp:41, 131 |
 
