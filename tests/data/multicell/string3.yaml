@@ -1,0 +1,61 @@
+# 멀티셀 M2 시험 입력: WL 3개 원통 스트링(손으로 쓴 것, 생성기를 쓰지 않는다). 좌표: x = r(축 x = 0), y = z. 길이 nm.
+# 반경 스택(D1)은 examples/multicell/cell-short-q0.yaml과 같다(x 메쉬도 같다).
+# z: 끝 n+ 40 nm, WL 30 nm, WL 간격 30 nm. WL k = [40 + 60k, 70 + 60k], 전체 = 230 nm.
+# 대칭 접합: 위쪽 n+ 상자(간격·drain 쪽 끝)는 WL 위끝 + 0.5 nm(그 자리 y 노드 간격)에서 시작한다.
+# y 메쉬: WL·간격 구간 [40, 190] nm는 0.5 nm 균일(거부 시험이 끝점을 노드 칸 단위로 옮긴다), 끝 n+는 2 nm까지 키운다.
+# 선택 WL = wl1(gate), 통과 WL wl0·wl2는 6 V, drain 0.05 V. 스윕 1.30 V → 1.90 V, 10 mV.
+name: string3
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: wl1
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm, spacing: 1 nm}
+    - {at: 15 nm, spacing: 0.2 nm}
+    - {at: 20 nm, spacing: 0.5 nm}
+    - {at: 25 nm, spacing: 0.1 nm}
+    - {at: 30 nm, spacing: 0.25 nm}
+    - {at: 36 nm, spacing: 0.25 nm}
+    - {at: 44 nm, spacing: 0.5 nm}
+  y:
+    - {at: 0 nm, spacing: 2 nm}
+    - {at: 40 nm, spacing: 0.5 nm}
+    - {at: 190 nm, spacing: 0.5 nm}
+    - {at: 230 nm, spacing: 2 nm}
+
+regions:
+  - {name: core, material: SiO2, x: [0 nm, 15 nm], y: [0 nm, 230 nm]}
+  - {name: ch, material: Si, x: [15 nm, 25 nm], y: [0 nm, 230 nm]}
+  - {name: tox, material: SiO2, x: [25 nm, 30 nm], y: [0 nm, 230 nm]}
+  - {name: nit, material: Si3N4, x: [30 nm, 36 nm], y: [0 nm, 230 nm]}
+  - {name: box, material: SiO2, x: [36 nm, 44 nm], y: [0 nm, 230 nm]}
+
+doping:
+  - {region: ch, species: acceptor, profile: uniform, conc: 1e17, x: [15 nm, 25 nm], y: [0 nm, 230 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [0 nm, 40 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [70.5 nm, 100 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [130.5 nm, 160 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [190.5 nm, 230 nm]}
+
+contacts:
+  - {name: wl0, type: oxide, x: 44 nm, y: [40 nm, 70 nm]}
+  - {name: wl1, type: oxide, x: 44 nm, y: [100 nm, 130 nm]}
+  - {name: wl2, type: oxide, x: 44 nm, y: [160 nm, 190 nm]}
+  - {name: source, type: ohmic, x: [15 nm, 25 nm], y: 0 nm}
+  - {name: drain, type: ohmic, x: [15 nm, 25 nm], y: 230 nm}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {wl0: 6 V, wl2: 6 V, drain: 0.05 V}
+    sweep: {contact: wl1, from: 1.30 V, to: 1.90 V, step: 10 mV}

@@ -42,6 +42,7 @@ from opentcad.structure.geometry import (
     face_of,
     mosfet_geometry,
     overlap,
+    Segment,
     segment_hosts,
     segment_of,
     shares_edge,
@@ -1248,9 +1249,14 @@ def _device_issues(raw: dict, dimension: object, misplaced: set[int], box: bool 
     return issues
 
 
+def _contact_segment(contact: dict) -> Segment | None:
+    """전극의 2D 선분(읽을 수 없거나 선분이 아니면 None)."""
+    return segment_of(_lenient(_extent, contact.get("x")), _lenient(_extent, contact.get("y")))
+
+
 def _vertical_segment(contact: dict) -> bool:
     """전극이 수직 선분(x가 값, y가 구간)이다."""
-    segment = segment_of(_lenient(_extent, contact.get("x")), _lenient(_extent, contact.get("y")))
+    segment = _contact_segment(contact)
     return segment is not None and segment[0] == 0
 
 
@@ -1288,6 +1294,45 @@ def _solve_issues(raw: dict, dimension: object) -> list[Issue]:
             issues.append(Issue(f"solve.{i}.sweep.segments", "1D에서는 segments를 아직 지원하지 않음(to·step 하나만 쓴다)"))
         elif isinstance(segments, list):
             issues.extend(_segment_issues(i, _voltage(_alias(sweep, "from", "start")), segments))
+    issues.extend(_word_line_issues(raw, dimension))
+    return issues
+
+
+def _word_lines(raw: dict, dimension: object) -> list[str]:
+    """2D에서 device.gate가 수직 선분 oxide 전극이면 같은 x의 수직 선분 oxide 전극(WL) 이름. 둘 미만이면 빈 목록."""
+    device = raw.get("device")
+    if dimension != 2 or not isinstance(device, dict):
+        return []
+    vertical = {
+        _name(d): segment[1]
+        for _, d in _items(raw, "contacts")
+        for segment in [_contact_segment(d)]
+        if d.get("type") == "oxide" and segment is not None and segment[0] == 0
+    }
+    gate = vertical.get(device.get("gate"))
+    if gate is None:
+        return []
+    eps = _box_eps(raw)
+    lines = [name for name, x in vertical.items() if abs(x - gate) <= eps]
+    return lines if len(lines) >= 2 else []
+
+
+def _word_line_issues(raw: dict, dimension: object) -> list[Issue]:
+    """스트링 WL(같은 x 면의 oxide 전극 둘 이상): solve마다 스윕 전극이 아닌 WL은 모두 bias에 있다.
+
+    WL끼리 y 구간이 겹치는 경우는 ``_geometry_2d``의 전극끼리 메쉬 노드 공유 규칙(``contacts.<k>``)이 이미 거부한다.
+    """
+    lines = _word_lines(raw, dimension)
+    issues: list[Issue] = []
+    for i, d in _items(raw, "solve") if lines else []:
+        sweep, bias = d.get("sweep"), d.get("bias")
+        swept = sweep.get("contact") if isinstance(sweep, dict) else None
+        given = bias if isinstance(bias, dict) else {}
+        issues.extend(
+            Issue(f"solve.{i}.bias", f"통과 WL 전극 '{name}'이 bias에 없다(선택 WL이 아닌 WL은 고정 바이어스를 적는다, 0 V도 적는다)")
+            for name in lines
+            if name != swept and name not in given
+        )
     return issues
 
 
