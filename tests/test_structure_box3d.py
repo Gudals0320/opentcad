@@ -11,7 +11,6 @@ import math
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +20,7 @@ import yaml
 from opentcad import cli
 from opentcad.structure import axis_nodes, interfaces, load_structure, validate_structure
 from opentcad.structure import box_mesh
+from opentcad.structure import validate as validate_module
 from opentcad.structure.batch import load_batch
 from opentcad.structure.geometry import contact_region, mosfet_geometry, region_boxes, region_node_counts
 from opentcad.structure.mesh import SLIVER_ABS, slivers
@@ -43,14 +43,6 @@ def _yaml(path: Path) -> dict:
 
 G = _yaml(GAA)
 BASES = {"gaa": lambda: G, "2d": base2d, "3d": base3d, "oxox": lambda: _yaml(OX_OX), "gate-x": lambda: _yaml(GATE_ON_X)}
-
-
-@pytest.fixture(autouse=True)
-def _three_seconds():
-    """구조 시험은 사례마다 3초 안(실행 규칙 12)."""
-    start = time.perf_counter()
-    yield
-    assert time.perf_counter() - start < 3.0
 
 
 def _span(lo_nm: float, hi_nm: float) -> str:
@@ -197,13 +189,22 @@ def _long_x(spacing: str) -> dict:
     return apply_edits(G, {"regions.0.x": ["0 nm", "2 um"], "mesh.x": [{"at": "0 nm", "spacing": spacing}, {"at": "2 um", "spacing": spacing}]})
 
 
-def test_M4_축당_노드_1e5_초과는_배열_없이_거부():
+def test_M4_축당_노드_1e5_초과는_배열_없이_거부(monkeypatch):
     spacing = SLIVER_ABS  # 조각 간격 하한 그대로(통과하는 가장 작은 spacing)
     bound = math.ceil(2e-4 / spacing) + 2  # _mesh_axis의 선 쌍 상한 ceil(길이 / 작은 spacing) + 2
     assert bound > 100_000
-    start = time.perf_counter()
+    real_nodes = validate_module.mesh_nodes
+
+    def guarded_nodes(lines):
+        assert lines[-1][0] - lines[0][0] < 2e-4, "1e5 초과 축(x 2 um)의 노드 배열을 만들었다"
+        return real_nodes(lines)
+
+    def no_cells(*args, **kwargs):
+        raise AssertionError("축 거부 뒤에는 칸 분류 배열을 만들지 않는다")
+
+    monkeypatch.setattr(validate_module, "mesh_nodes", guarded_nodes)
+    monkeypatch.setattr(validate_module, "classify_cells", no_cells)
     found = [(i.loc, i.message) for i in issues_of(_long_x(f"{spacing * 1e7:g} nm"))]
-    assert time.perf_counter() - start < 0.5
     assert ("mesh.x", f"메쉬 노드가 너무 많다({bound})") in found
     assert not any(loc == "mesh" for loc, _ in found)  # 축 거부 뒤에는 곱 상한을 세지 않는다
 

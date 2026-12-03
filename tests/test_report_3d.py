@@ -314,11 +314,15 @@ def test_missing_kstar_field_empties_the_four_kstar_maps_only(run_dir, tmp_path)
     assert [k for k in MAPS if "<image" in svgs[k]] == [3, 5]
 
 
-def test_dimension_3_run_without_gate_region_empties_only_the_two_cross_maps(run_dir, tmp_path):
-    reason = "3D 채널 가로 단면에는 run.json device.gate_region이 필요하다"
+@pytest.mark.parametrize("gate_region", [None, "nope"], ids=["missing", "not-in-mesh"])
+def test_dimension_3_run_without_usable_gate_region_empties_only_the_two_cross_maps(run_dir, tmp_path, gate_region):
+    reason = "3D 채널 가로 단면에는 메쉬에 있는 run.json device.gate_region이 필요하다"
     out = _copy(run_dir, tmp_path)
     doc = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    del doc["device"]["gate_region"]
+    if gate_region is None:
+        del doc["device"]["gate_region"]
+    else:
+        doc["device"]["gate_region"] = gate_region
     (out / "run.json").write_text(json.dumps(doc, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     data = MosfetFigureData.from_run(load_run(out))  # KeyError 없이 만들어진다
     assert data.section_z is not None and data.section_x is None

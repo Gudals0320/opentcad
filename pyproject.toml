@@ -34,6 +34,6 @@ packages = ["src/opentcad"]
 testpaths = ["tests"]
 addopts = '-m "not slow and not meshcheck" -n auto'
 markers = [
-    "slow: 느린 판정 시험(S2 MOS 예제, S3 기준 소자, S4-1·S4-2 배치, S4-4·S4-5 모델 비교 배치, S5 폭 비교 배치(약 1시간), S6 단채널 배치(약 2시간)·장채널 배치(약 2시간), 6a S2(약 2.6시간), libs). 'uv run pytest -m slow -n 0'로 돌린다",
-    "meshcheck: 메쉬 반분 수렴 판정(S3-5 기준 소자 --mesh-check 약 97분, S4-3 --mesh-check 배치 동시 6 약 62분). 'uv run pytest -m meshcheck -n 0'로 돌린다",
+    "slow: 느린 판정 시험(S2 MOS 예제, S3 기준 소자, S4-1·S4-2 배치, S4-4·S4-5 모델 비교 배치(약 65분), S5 폭 비교 배치(약 36분), S6 단채널 배치(약 168분)·장채널 배치(약 90분), 6a S2(약 2.6시간), libs). 'uv run pytest -m slow -n 0'로 돌린다",
+    "meshcheck: 메쉬 반분 수렴 판정(S3-5 기준 소자 --mesh-check 약 58분, S4-3 --mesh-check 배치 동시 3 약 83분). 'uv run pytest -m meshcheck -n 0'로 돌린다",
 ]

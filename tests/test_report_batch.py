@@ -207,8 +207,8 @@ def test_report_is_offline(html):
 
 # 모델 비교 배치(합성, 계획 B-15) -------------------------------------------------------------
 
-# 4a 합성 배치(위 `_build` 기본 L 다섯)의 report.html SHA-256. 모델 비교 분기를 넣기 전에 잸 값이고 4a 출력을 일부러 바꿀 때만 고친다.
-GOLDEN_4A_SHA256 = "e35d319c3af4554ab20a4c08e92b6fa9d7e2d5b50a9ec2a672748493e8f7f6b6"
+# 4a 합성 배치(위 `_build` 기본 L 다섯)의 report.html SHA-256. 모델 비교 분기를 넣기 전에 잸 값이고 4a 출력을 일부러 바꿀 때만 고친다(followup-v1 할 일 11 카드 제목 칸 CSS).
+GOLDEN_4A_SHA256 = "65fc3d42a64560ae656581b7c4a1c61a3551d2a738fc4c72a69e3776dee0d3e0"
 # 모델 -> 그 절의 그림 수(compare 항목마다 겹친 곡선 그림과 Newton 반복 그림 하나)
 MODEL_FIGURES = {
     "velocity_saturation.philips": 4,
@@ -592,3 +592,20 @@ def test_nano_report_marks_ioff_below_floor_and_failed_long_child(tmp_path):
     assert "&lt; 1000 I_floor" in html and "≥ " in html
     assert "자식 실행 실패(status failed)" in html
     assert len(re.findall(r"<img ", html)) == 4  # 실패한 쪽은 그리지 않고 그림 자리는 남는다
+
+
+def _dg_interface_figures(batch: Path) -> list[str]:
+    section = _model_html(build_batch_report(batch).read_text(encoding="utf-8"), "density_gradient.electron")
+    return [fig for fig in _figures(section) if "계면 근처 n(y)" in fig]
+
+
+@pytest.mark.parametrize("gate_region", [None, "nope"], ids=["missing", "not-in-mesh"])
+def test_interface_figure_without_usable_gate_region_is_empty_with_the_reason(tmp_path, gate_region):
+    batch = _build_compare(tmp_path, ("dg",))
+    (intact,) = _dg_interface_figures(batch)
+    assert "device.gate_region" not in intact  # 합성 메쉬의 계면 열은 짧아 그림이 비어도 gate_region 까닭은 없다
+    edit_run_json(batch / "dg-on", lambda doc: doc["device"].pop("gate_region") if gate_region is None
+                  else doc["device"].update(gate_region=gate_region))
+    (batch / "report.html").unlink()
+    (figure,) = _dg_interface_figures(batch)  # 리포트는 만들어지고 그림 자리는 그대로다
+    assert f"dg-on: run.json device.gate_region이 없거나 메쉬에 없다({gate_region})" in figure

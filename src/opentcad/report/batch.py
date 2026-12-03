@@ -436,7 +436,10 @@ def _interface_profile(run: Run, solve: str) -> Curve:
     """
     device = run.device
     region = device["semiconductor_region"]
-    gate_x = run.mesh.regions[device["gate_region"]].coords[:, 0]
+    gate_region = device.get("gate_region")
+    if gate_region not in run.mesh.regions:
+        raise _Unreadable(f"run.json device.gate_region이 없거나 메쉬에 없다({gate_region})")
+    gate_x = run.mesh.regions[gate_region].coords[:, 0]
     middle = (float(np.min(gate_x)) + float(np.max(gate_x))) / 2
     coords = run.mesh.regions[region].coords
     channel = np.flatnonzero(np.abs(coords[:, 1]) <= NODE_TOLERANCE_CM)

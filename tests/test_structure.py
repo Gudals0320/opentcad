@@ -187,7 +187,7 @@ REJECTIONS = [
     # (30~33) 스키마가 2D 문법(bias·segments·device·oxide 전극)을 받게 된 데 따른 1D 거부
     ("30-1D고정바이어스", {"solve.0.bias": {"cathode": "0.05 V"}}, [("solve.0.bias", "1D에서는 bias")]),
     (
-        "31-1D구간스윙",
+        "31-1D구간스윕",
         {"solve.0.sweep": {"contact": "anode", "from": "0 V", "segments": [{"to": "0.4 V", "step": "0.05 V"}, {"to": "0.8 V", "step": "0.1 V"}]}},
         [("solve.0.sweep.segments", "1D에서는 segments")],
     ),
@@ -665,6 +665,28 @@ def test_2D_소자끝_허용오차_안_메쉬선도_끝_노드의_도핑을_닫�
     nodes = axis_nodes(s)
     donors, acceptors = net_doping(s, "si", np.array([nodes["x"][-1]]), np.array([nodes["y"][-1]]))
     assert (donors[0], acceptors[0]) == (0.0, 1e17)
+
+
+def test_2D_도핑_구간_비교는_길이_허용치를_둔다():
+    from opentcad.structure import axis_nodes
+
+    s = load_structure(EXAMPLE_2D)
+    nodes = axis_nodes(s)
+
+    def node(axis: str, um: float) -> float:
+        return float(nodes[axis][np.argmin(np.abs(nodes[axis] - um * UM))])
+
+    def donors_at(x: float, y: float) -> float:
+        return float(net_doping(s, "si", np.array([x]), np.array([y]))[0][0])
+
+    y = node("y", 0.05)
+    end = nodes["x"][-1]
+    over = np.nextafter(np.nextafter(end, np.inf), np.inf)
+    assert donors_at(over, y) == 1e20  # (a) 닫힌 끝: 소자 끝 + 2 ulp도 구간에 든다
+    open_end = node("x", 0.5)
+    assert donors_at(np.nextafter(open_end, -np.inf), y) == 0.0  # (b) 열린 끝 - 1 ulp는 끝값과 같게 보아 빠진다
+    start = node("x", 2.5)
+    assert donors_at(np.nextafter(start, -np.inf), y) == 1e20  # (c) 시작 - 1 ulp는 구간에 든다
 
 
 def test_1D_동작은_2D_규칙에_끌려_바뀌지_않는다():

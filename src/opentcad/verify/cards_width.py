@@ -30,7 +30,7 @@ import numpy as np
 from opentcad.results import ResultsError, Run, load_run
 from opentcad.results.batch import load_batch_meta
 from opentcad.verify.card import Card, not_applicable, unjudged
-from opentcad.verify.cards_compare import _scrub, write_verify_compare
+from opentcad.verify.cards_compare import scrub, write_verify_compare
 from opentcad.verify.compare import FLOOR_FACTOR, STATUS_NOISE, STATUS_OK, compare_currents
 
 WIDTH_COMPARE_KIND = "width_compare"  # batch-extract.json kind(results/format.md "폭 비교")
@@ -72,7 +72,7 @@ def _load(batch_dir: Path, meta: dict, label: str) -> Run:
     try:
         run = load_run(path)
     except ResultsError as exc:
-        raise _Unjudged(f"자식 {label}: {_scrub(str(exc), batch_dir)}") from None
+        raise _Unjudged(f"자식 {label}: {scrub(str(exc), batch_dir)}") from None
     if run.meta["status"] != "ok":
         raise _Unjudged(f"자식 {label} run.json status {run.meta['status']}")
     return run
@@ -262,7 +262,7 @@ def _field_point(run: Run, sweep: str) -> int:
     return kstar if kstar in stored else int(stored[-1])
 
 
-def _column_spread(coords: np.ndarray, values: np.ndarray, relative: bool) -> tuple[float, list[float]]:
+def column_spread(coords: np.ndarray, values: np.ndarray, relative: bool) -> tuple[float, list[float]]:
     """같은 (x, y) 열마다 z 방향 max − min(relative면 그 열의 max로 나눈다)의 최댓값과 그 (x, y)."""
     xy, inverse = np.unique(coords[:, :2], axis=0, return_inverse=True)
     inverse = inverse.ravel()
@@ -287,16 +287,16 @@ def _s5_4_child(batch_dir: Path, meta: dict, label: str) -> dict:
     try:
         node = run.fields(sweep, point).node
     except ResultsError as exc:
-        raise _Unjudged(_scrub(exc.reason, batch_dir)) from None
+        raise _Unjudged(scrub(exc.reason, batch_dir)) from None
     psi, psi_at, n_rel, n_at = 0.0, None, 0.0, None
     for region, values in node.items():
         coords = run.mesh.regions[region].coords
         if "Potential" in values:
-            spread, at = _column_spread(coords, values["Potential"], relative=False)
+            spread, at = column_spread(coords, values["Potential"], relative=False)
             if psi_at is None or spread > psi:
                 psi, psi_at = spread, {"region": region, "xy": at}
         if "Electrons" in values:
-            spread, at = _column_spread(coords, values["Electrons"], relative=True)
+            spread, at = column_spread(coords, values["Electrons"], relative=True)
             if n_at is None or spread > n_rel:
                 n_rel, n_at = spread, {"region": region, "xy": at}
     if psi_at is None:
@@ -347,7 +347,7 @@ def run_cards_width(batch_dir: str | Path) -> list[Card]:
         meta = load_batch_meta(batch_dir)
         pairs = _pairs(meta)
     except ResultsError as exc:
-        return _unjudged_all(f"batch.json을 읽을 수 없다: {_scrub(exc.reason, batch_dir)}")
+        return _unjudged_all(f"batch.json을 읽을 수 없다: {scrub(exc.reason, batch_dir)}")
     except _Unjudged as exc:
         return _unjudged_all(str(exc))
     if pairs is None:

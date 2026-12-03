@@ -16,6 +16,8 @@ from dataclasses import dataclass
 import numpy as np
 
 TOLERANCE = 1.0e-10  # cm, MeshUtil.cc:18
+# 구간 비교(소자 크기에 대한 상대) 허용치. validate.py의 _LENGTH_REL_TOL, box_mesh의 끝점 비교가 이 값이다.
+LENGTH_REL_TOL = 1e-9
 SLIVER_ABS = 1e-9  # cm, D-4: 이보다 좁은 간격은 조각이다
 SLIVER_REL = 0.1  # D-4: 둘러싼 두 선 spacing 중 작은 것의 이 배수보다 좁은 간격은 조각이다
 

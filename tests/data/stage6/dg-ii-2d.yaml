@@ -1,6 +1,6 @@
 # 6단계 할 일 19: 2D에서 density_gradient.electron과 impact_ionization.vanoverstraeten을 함께 켠 작은 소자.
-# tests/data/stage3/mosfet2d_tiny.yaml 그대로에 두 모델을 켰다. 두 모델이 영역 파라미터 edge_node0·1_volume_model을
-# 나눠 써 DG 항이 바뀌므로 sim check가 거부해야 한다(models.py 규칙 R11, density_gradient.md 알려진 한계).
+# tests/data/stage3/mosfet2d_tiny.yaml 그대로에 두 모델을 켰다. DG와 충돌 이온화가 내장 EdgeNodeVolume을 함께 써
+# sim check가 통과하고 수렴해야 한다(density_gradient.md 식 2).
 
 name: mosfet-2d-tiny-dg-ii
 dimension: 2

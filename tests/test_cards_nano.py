@@ -30,7 +30,12 @@ from opentcad import pipeline
 from opentcad.physics.density_gradient import estimate_subband_shift
 from opentcad.results.batch import write_nano_extraction
 from opentcad.verify import run_cards_nano, write_verify_nano
-from opentcad.verify.cards_nano import S6_1_SS_RANGE, S6_3_RANGE, S6_SS_MIN
+
+# 판정 허용치는 docs/testing.md 6단계 표(134–137행)의 값을 그대로 적는다(cards_nano의 상수를 import하지 않는다:
+# 상수가 바뀌면 이 시험이 실패해야 한다). S6-1 59.3 ≤ SS ≤ 61.4 mV/dec, S6-2 SS ≥ 59.3 mV/dec, S6-3 7–63 mV.
+S6_1_SS_RANGE = (59.3, 61.4)
+S6_SS_MIN = 59.3
+S6_3_RANGE = (7.0, 63.0)
 
 
 def nano_cards(batch_dir: Path) -> dict:
@@ -82,8 +87,18 @@ def test_default_batch_passes_every_card_with_values_from_the_inputs(tmp_path):
     assert [c["id"] for c in verify["cards"]] == list(cards)
 
 
-@pytest.mark.parametrize(("ss_mv", "passed"), [(S6_1_SS_RANGE[0] - 0.5, False), (S6_1_SS_RANGE[1] + 0.5, False)])
-def test_s6_1_fails_outside_the_window(tmp_path, ss_mv, passed):
+@pytest.mark.parametrize(
+    ("ss_mv", "passed"),
+    [
+        (S6_1_SS_RANGE[0] - 0.05, False),
+        (S6_1_SS_RANGE[0] + 0.05, True),
+        (S6_1_SS_RANGE[1] - 0.05, True),
+        (S6_1_SS_RANGE[1] + 0.05, False),
+        (S6_1_SS_RANGE[0] - 0.5, False),
+        (S6_1_SS_RANGE[1] + 0.5, False),
+    ],
+)
+def test_s6_1_window_edges(tmp_path, ss_mv, passed):
     card = nano_cards(make_nano_batch(tmp_path, long={"off": {"ss_mv": ss_mv}}))["S6-1"]
     assert card.passed is passed and card.value == pytest.approx(ss_mv, rel=1e-9)
 
@@ -108,6 +123,16 @@ def test_s6_2_is_not_applicable_without_short_and_unjudged_when_a_child_failed(t
     failed = nano_cards(make_nano_batch(tmp_path / "b", failed=("fin-L20.sat",)))
     assert failed["S6-2/fin-L20"].passed is False and "판정 못 함" in failed["S6-2/fin-L20"].details["reason"]
     assert failed["S6-2/gaa-L20"].passed is True
+
+
+@pytest.mark.parametrize(
+    ("shift_mv", "passed"),
+    [(S6_3_RANGE[0] - 0.1, False), (S6_3_RANGE[0] + 0.1, True), (S6_3_RANGE[1] - 0.1, True), (S6_3_RANGE[1] + 0.1, False)],
+)
+def test_s6_3_window_edges(tmp_path, shift_mv, passed):
+    vth_dg = LONG_INPUT["off"]["vth"] + shift_mv * 1e-3
+    card = nano_cards(make_nano_batch(tmp_path, long={"dg": {"vth": vth_dg}}))["S6-3"]
+    assert card.passed is passed and card.value == pytest.approx(shift_mv, rel=1e-6)
 
 
 @pytest.mark.parametrize("shift", [S6_3_RANGE[1] * 1e-3 + 0.01, -0.01, S6_3_RANGE[0] * 1e-3 - 0.002])

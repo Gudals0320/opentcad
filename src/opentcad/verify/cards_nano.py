@@ -26,7 +26,7 @@ from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE
 from opentcad.structure import StructureError, load_structure, mosfet_geometry
 from opentcad.structure.geometry import GeometryError, region_boxes
 from opentcad.verify.card import Card, not_applicable, unjudged
-from opentcad.verify.cards_compare import _scrub, write_verify_compare
+from opentcad.verify.cards_compare import scrub, write_verify_compare
 
 # 허용치는 docs/testing.md 6단계 표의 값이다(바꾸지 않는다).
 S6_1_SS_RANGE = (59.3, 61.4)  # S6-1 장채널 GAA SS [mV/dec]
@@ -122,7 +122,7 @@ def _card_s6_3(batch_dir: Path, children: dict, long: dict) -> Card:
         if dvth is not None:
             details["ratio"] = dvth * MV_PER_V / e1
     except (KeyError, OSError, ValueError, StructureError, GeometryError) as exc:
-        details["e1_reason"] = _scrub(f"E_1 어림 실패: {type(exc).__name__}: {exc}", batch_dir)
+        details["e1_reason"] = scrub(f"E_1 어림 실패: {type(exc).__name__}: {exc}", batch_dir)
     if dvth is None:
         details["reason"] = _unjudged_reason(["dvth"], long.get("reason"))
         return _card("S6-3", False, None, details)
@@ -169,7 +169,7 @@ def run_cards_nano(batch_dir: str | Path) -> list[Card]:
     try:
         meta = load_batch_meta(batch_dir)
     except ResultsError as exc:
-        return [unjudged(CARDS_S6, card_id, f"batch.json을 읽을 수 없다: {_scrub(exc.reason, batch_dir)}")
+        return [unjudged(CARDS_S6, card_id, f"batch.json을 읽을 수 없다: {scrub(exc.reason, batch_dir)}")
                 for card_id in CARDS_S6]
     if not meta.get("nano"):
         return [not_applicable(CARDS_S6, card_id, "목록에 nano가 없다") for card_id in CARDS_S6]

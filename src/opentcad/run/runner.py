@@ -6,7 +6,7 @@
 고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
 ``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). 3D gate 스윕의 from이 음이면(H-10) 스윕 ``ramp``는
 0 V(고정 바이어스를 건 해)에서 시작해 from에 닿는 점을 점 1로 저장하고, 그 사이 반분 중간 점은 solver_log에만 남긴다
-(고정 바이어스 ramp의 시도도 모두 point 빈 칸, 점 번호는 ``_offset``). DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
+(고정 바이어스 ramp의 시도도 모두 point 빈 칸, 점 번호는 ``leading_points``). DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
 3D는 2D와 같은 필드 점 규칙을 따른다. 3D(그리고 2D ``mesh.mesher: gmsh``)는 메쉬를 결과 폴더의 ``mesh.msh``로 쓰고 읽는다.
@@ -31,7 +31,6 @@ from opentcad.engine import (
     MAX_MODEL_THREADS,
     configure_threads,
     default_threads,
-    enable_cbwr,
     engine_info,
     load_devsim,
     set_precision,
@@ -43,7 +42,7 @@ from opentcad.results import RunWriter, extraction
 from opentcad.results.writer import KIND
 from opentcad.run import extract
 from opentcad.run.device import DeviceInfo, build_device, structure_spec, uses_gmsh
-from opentcad.run.sweep import SolveOutcome, grid, ramp
+from opentcad.run.sweep import SolveOutcome, grid, leading_points, ramp
 from opentcad.structure import Structure, mosfet_geometry
 
 # 두 열평형 solve와 0 V 복원 solve의 반복 상한. 전위만 푸는 단계가 11회 반복하므로(lib-check)
@@ -86,9 +85,6 @@ def run_structure(
         threads = default_threads(jobs)
     ds = load_devsim()
     dimension = structure.dimension
-    if dimension == 3:
-        # 3D는 어떤 solve·모델 평가보다도 먼저 CBWR을 켠다(MKL 계산 뒤에는 켤 수 없어 EngineError다).
-        enable_cbwr(ds)
     with (out_dir / "engine.log").open("w", encoding="utf-8") as log, contextlib.redirect_stdout(log):
         try:
             ds.reset_devsim()
@@ -122,11 +118,6 @@ def prepare_out_dir(out_dir: Path) -> None:
 
 def _failure(reason: str) -> dict:
     return {"target_bias": None, "last_converged_bias": None, "last_step": None, "attempts": 0, "reason": reason}
-
-
-def _offset(bias: dict | None, start: float) -> int:
-    """점 1이 "고정 바이어스 + 스윕 전극 = from"이면 1: 고정 바이어스가 있거나(D-9) from ≠ 0이다(H-10, 점 0은 0 V 열평형)."""
-    return 1 if bias or start != 0 else 0
 
 
 def _provenance(ds: types.ModuleType) -> dict:
@@ -247,7 +238,7 @@ class _Run:
                     "from": entry.sweep.start,
                     "to": points[-1],
                     "step": entry.sweep.step,
-                    "n_requested": len(points) + _offset(bias, points[0]),
+                    "n_requested": len(points) + leading_points(bias, points[0]),
                     "bias": bias,
                     "segments": _segments(entry),
                     **({} if entry.extract_vth_ss else {"extract_vth_ss": False}),  # 기본값(true)은 키를 쓰지 않는다
@@ -374,7 +365,7 @@ class _Run:
         sweep = entry.sweep
         points = self.grids[entry.name]
         bias = dict(entry.bias) if entry.bias else {}
-        offset = _offset(bias, points[0])
+        offset = leading_points(bias, points[0])
         # H-10: from ≠ 0(3D gate)이면 점 0은 0 V 열평형이고, 스윕 ramp가 0 V에서 시작해 from에 닿는 시도가 점 1이다.
         negative = points[0] != 0
         zero = 0.0 if negative else points[0]

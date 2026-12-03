@@ -11,7 +11,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +18,7 @@ import yaml
 
 from opentcad import cli
 from opentcad.structure import axis_nodes, load_structure, validate_structure
+from opentcad.structure import validate as validate_module
 from opentcad.structure.geometry import LENGTH_REL_TOL
 from test_structure import DEL, apply_edits, base, base2d, issues_of
 
@@ -84,11 +84,23 @@ def test_모르는_mesher와_z의_모르는_키는_스키마가_거부():
     assert {i.loc for i in issues} == {"mesh.mesher", "z.depth"}, issues
 
 
-def test_z_층_상한은_배열_없이_빠르게_거부():
+def test_z_층_상한은_배열_없이_거부(monkeypatch):
     data = apply_edits(B3, {"z.layers": 10**9})
-    start = time.perf_counter()
+    real_nodes = validate_module.mesh_nodes
+    calls = []
+
+    def counted_nodes(lines):
+        calls.append(lines)
+        return real_nodes(lines)
+
+    def no_array(*args, **kwargs):
+        raise AssertionError("z 층 상한 거부가 배열을 만들었다")
+
+    monkeypatch.setattr(validate_module, "mesh_nodes", counted_nodes)
+    monkeypatch.setattr(validate_module, "classify_cells", no_array)
+    monkeypatch.setattr(validate_module, "z_layers", no_array)  # layers가 주어지면 spacing 환산도 부르지 않는다
     issues = issues_of(data)
-    assert time.perf_counter() - start < 0.1
+    assert len(calls) == 2  # 단면 축 x·y만 복제한다(z 축은 복제하지 않는다)
     assert [(i.loc, i.message) for i in issues] == [("z.layers", f"메쉬 노드가 너무 많다({10**9 + 1})")]
 
 

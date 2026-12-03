@@ -20,7 +20,7 @@ import numpy as np
 
 from opentcad.physics import models
 from opentcad.physics.contacts import bias_name
-from opentcad.physics.model_create import create_edge_model
+from opentcad.physics.model_create import BUILTIN_EDGE_VOLUME, create_edge_model
 from opentcad.physics.params import MATERIAL_CLASS, parse_overrides, resolve_material
 from opentcad.results.extraction import fixed_bias_rows
 from opentcad.results.reader import load_run
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 NAME = models.IMPACT_IONIZATION
 JUDGE_BIAS = 1.5  # S4-5 판정점 V_g = V_d (V)
-EDGE_VOLUME = "EdgeNodeVolume"
+EDGE_VOLUME = BUILTIN_EDGE_VOLUME  # 내장 이름을 같은 값(1/(2·dim))으로 다시 정의한다. density gradient와 함께 쓴다(식 4)
 ACTIVE = "II_on"  # 모든 접촉이 0 V(열평형)이면 0, 아니면 1인 edge 모델(식 4)
 GENERATION = "II_G"  # 전자 방정식의 edge 부피 모델(A/cm^3, 식 4)
 GENERATION_HOLE = "II_G_p"  # 정공 방정식의 edge 부피 모델 = -II_G

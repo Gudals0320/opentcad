@@ -18,8 +18,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from opentcad.structure.mesh import LENGTH_REL_TOL
+
 EMPTY = -1
-_REL_TOL = 1e-9  # geometry.LENGTH_REL_TOL과 같은 값(geometry가 이 모듈을 쓸 수 있어 import하지 않는다)
 
 Interval = tuple[float, float]
 Box = tuple[int, Interval, Interval, Interval]  # (영역 번호, [x0, x1], [y0, y1], [z0, z1])
@@ -108,7 +109,7 @@ class BoxMesh:
         axis = flat[0]
         nodes = axes[axis]
         p = int(np.argmin(np.abs(nodes - rect[axis][0])))
-        if abs(nodes[p] - rect[axis][0]) > _REL_TOL * (nodes[-1] - nodes[0]):
+        if abs(nodes[p] - rect[axis][0]) > LENGTH_REL_TOL * (nodes[-1] - nodes[0]):
             raise ValueError(f"면 사각형의 {'xyz'[axis]} = {rect[axis][0]}이 축 노드에 없다")
         # 면 칸 가운데가 사각형 안이고 면 격자 점 번호가 p인 칸 면만 고른다(모양은 lo·hi에 브로드캐스트)
         within = np.zeros([len(nodes) if q == axis else 1 for q in range(3)], dtype=bool)

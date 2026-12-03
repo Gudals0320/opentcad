@@ -15,11 +15,10 @@ import numpy as np
 
 from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.structure.box_mesh import classify_cells
+from opentcad.structure.mesh import LENGTH_REL_TOL
 from opentcad.structure.mesh import axis_nodes as _mesh_axis_nodes
 from opentcad.structure.schema import AXES, Contact, Structure
 
-# 구간 비교(소자 크기에 대한 상대) 허용치. validate.py의 _LENGTH_REL_TOL이 이 값이다.
-LENGTH_REL_TOL = 1e-9
 
 Span = tuple[float, float]
 Box = tuple[Span, Span]  # (x 구간, y 구간)
