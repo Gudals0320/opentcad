@@ -62,8 +62,12 @@ PREMISE_IDS = ("P1", "P2", "P3", "P4", "P5")
 # (상자가 아닌 소자의 premises 출력은 P1…P5 그대로다).
 BOX_PREMISE = "P6"
 BOX_VIOLATION = "평면 벌크 소자가 아니다(3D 상자 구조)"
-# 2D 수직 gate 셀(run.json device.x_j null): P1(Brews L_min)을 계산할 수 없어 P1 위반으로 둔다
+# P7: 평면 수평 gate 벌크 소자(원통 좌표도, body 없는 수직 gate 셀도 아님). 어기면 premises에 P7만 나타난다(P6 꼴).
+# 수직 gate 셀은 x_j가 없어 Brews L_min(P1)이 정의되지 않고, 원통 셀은 해석식이 평면 벌크 식이 아니다.
+CELL_PREMISE = "P7"
+CELL_VIOLATION = "평면 수평 gate 벌크 소자가 아니다(원통·수직 gate 얇은 막 셀)"
 X_J_MISSING = "x_j 없음(수직 gate 셀)"
+SHAPE_PREMISES = (BOX_PREMISE, CELL_PREMISE)
 MESH_HALF = "mesh-half"
 
 
@@ -99,7 +103,8 @@ def brews_l_min(run: Run) -> float:
 
 
 def _p1(run: Run) -> str | None:
-    if run.device["x_j"] is None:  # Brews L_min이 정의되지 않는다(전제 P7은 할 일 9)
+    # body 접촉이 있는 직교 수직 gate 셀은 P7 밖이지만 x_j가 없어 Brews L_min이 정의되지 않는다
+    if run.device["x_j"] is None:
         return X_J_MISSING
     length = run.device["L"] * 1e4
     try:
@@ -156,6 +161,16 @@ def _p5(run: Run) -> str | None:
     return "선형 게이트 스윕이 없다(V_d = 0.05 V, source·body 0 V, gate 오름차순)"
 
 
+def _p7(run: Run) -> str | None:
+    """원통 좌표(device.coordinates)이거나 body 없는 수직 gate(gate 전극이 x 하나·y 구간) 셀이면 까닭, 아니면 None."""
+    device = run.device
+    gate = next(c for c in run.meta["structure"]["contacts"] if c["name"] == device["roles"]["gate"])
+    found = ["원통 좌표"] if device.get("coordinates") == "cylindrical" else []
+    if device["roles"]["body"] is None and isinstance(gate["y"], list):
+        found.append(X_J_MISSING)
+    return f"{CELL_VIOLATION}: {', '.join(found)}" if found else None
+
+
 def premises(run: Run, extraction: dict) -> dict[str, str | None]:
     """해석식 카드의 전제 P1…P5(D-20). 만족이면 None, 아니면 까닭.
 
@@ -163,9 +178,13 @@ def premises(run: Run, extraction: dict) -> dict[str, str | None]:
 
     P2를 P1보다 먼저 평가한다. P1(Brews L_min)은 균일 기판의 n_a에서 계산하므로 P2를 어기면 정의되지 않아 평가하지 않는다.
     3D 상자 구조(device.geometry == "box")는 P6 위반 하나만 돌려주고 P1…P5는 계산하지 않는다(x_j가 없어 L_min이 정의되지 않는다).
+    원통·수직 gate 얇은 막 셀은 같은 꼴로 P7 위반 하나만 돌려준다.
     """
     if run.device.get("geometry") == "box":
         return {BOX_PREMISE: BOX_VIOLATION}
+    p7 = _p7(run)
+    if p7 is not None:
+        return {CELL_PREMISE: p7}
     p2 = _p2(run)
     p1 = _p1(run) if p2 is None else "P2 위반으로 평가하지 않았다(균일 기판이 아니면 L_min이 정의되지 않는다)"
     checks: tuple[Callable[[Run], str | None], ...] = (_p3, _p4, _p5)
@@ -399,14 +418,14 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
 
     S3-1·2·6은 P1…P5가 모두 참이어야 판정하고, S3-7은 P1…P4, S3-3은 항상, S3-4는 추출에 쓴 점이 있으면,
     S3-5는 mesh-half가 있으면 판정한다. 3D 상자 구조는 S3-1·2·6·7이 P6 위반으로, S3-5가 `--mesh-check`
-    없음으로 해당 없음이고 S3-3(I_min = 1e-10/L × W_eff)·S3-4는 그대로 판정한다.
+    없음으로 해당 없음이고 S3-3(I_min = 1e-10/L × W_eff)·S3-4는 그대로 판정한다. 원통·수직 gate 셀(P7)도 같다.
     """
     d = load_run(primary_dir)
     extraction = load_extraction(primary_dir)
     held = premises(d, extraction)
 
     def gated(card_id: str, needed: tuple[str, ...], judge: Callable[[], Card]) -> Card:
-        broken = [f"{p}: {held[p]}" for p in (*needed, BOX_PREMISE) if held.get(p) is not None]
+        broken = [f"{p}: {held[p]}" for p in (*needed, *SHAPE_PREMISES) if held.get(p) is not None]
         if broken:
             return not_applicable(CARDS_S3, card_id, "해석식 전제를 어겼다: " + "; ".join(broken))
         return judge()
@@ -418,6 +437,8 @@ def run_cards_mosfet(primary_dir: Path) -> list[Card]:
         # 3D 상자 구조는 `--mesh-check`(dimension 2 MOSFET에만)가 없고 x_j가 없어 P1을 계산하지 않는다.
         if BOX_PREMISE in held:
             return not_applicable(CARDS_S3, "S3-5", "해당 없음(`--mesh-check`로 돌리지 않음: 3D 상자 구조)")
+        if CELL_PREMISE in held:
+            return not_applicable(CARDS_S3, "S3-5", "해당 없음(`--mesh-check`를 쓰지 않음: 원통·수직 gate 셀)")
         p5 = _p5(d)
         if p5 is not None:
             return not_applicable(CARDS_S3, "S3-5", f"해당 없음({p5})")
