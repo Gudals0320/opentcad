@@ -8,6 +8,9 @@ k*는 다시 구하지 않고 기록된 값만 쓴다(extract.json mu_ext.point,
 
 3D 실행(dimension 3)은 사면체 메쉬를 노드 층에서 잘라 그린다: 맵 넷은 z = W/2에 가장 가까운 층의 x–y 단면이고, 맵 둘
 (`map_*_cross_kstar`)은 게이트 산화막 x 구간 가운데에 가장 가까운 x 층의 y–z 단면이다. 1D·2D 그림은 그대로다.
+
+원통 실행(run.json device.coordinates cylindrical)은 단면 맵의 축 라벨이 r·z다. 고정 전하 영역이 있는 실행(mesh.npz
+`FixedCharge`)은 맵 넷 뒤에 고정 전하 단면 맵 하나를 더한다. 직교·전하 없는 실행의 그림 목록과 바이트는 그대로다.
 """
 
 from __future__ import annotations
@@ -305,14 +308,18 @@ def gm_vg(data: MosfetFigureData) -> bytes:
 # 단면 맵 ----------------------------------------------------------------------------------
 
 
-def _map(data: MosfetFigureData, fields: Fields | None, *, quantity: str, log: bool, title: str, label: str,
+def _map(data: MosfetFigureData, values: dict[str, np.ndarray], *, log: bool, title: str, label: str,
          section: Section | None = None) -> bytes:
-    """section이 없으면 2D 메쉬 전체를, 있으면 그 단면의 삼각형만 그린다(가로축은 단면 안의 x 또는 z, 세로축은 y)."""
+    """values는 영역 이름 -> 노드 값이다. section이 없으면 2D 메쉬 전체를, 있으면 그 단면의 삼각형만 그린다.
+
+    가로축은 단면 안의 x 또는 z, 세로축은 y다. 원통 실행은 같은 좌표를 r·z로 적는다(x = r, y = z).
+    """
     run, device = data.primary, data.primary.device
     across = 2 if section is not None and section.axis == 0 else 0  # 가로축 좌표
+    horizontal, vertical = ("r", "z") if device.get("coordinates") == "cylindrical" else (_AXIS_NAMES[across], "y")
 
     def draw(ax: Axes) -> None:
-        parts = [(run.mesh.regions[name], values[quantity]) for name, values in fields.node.items() if quantity in values]
+        parts = [(run.mesh.regions[name], value) for name, value in values.items()]
         if section is not None:
             parts = [(region, v) for region, v in parts if len(section.triangles[region.name])]
         triangles = [region.elements if section is None else section.triangles[region.name] for region, _ in parts]
@@ -330,8 +337,8 @@ def _map(data: MosfetFigureData, fields: Fields | None, *, quantity: str, log: b
             ax.set_ylim(float(y.max()), float(y.min()))
         else:
             ax.set_ylim(2.0 * device["x_j"] * UM_PER_CM, -device["t_ox"] * UM_PER_CM)  # y는 아래로 증가
-        ax.set_xlabel(f"${_AXIS_NAMES[across]}$ ($\\mu$m)")
-        ax.set_ylabel("$y$ ($\\mu$m)")
+        ax.set_xlabel(f"${horizontal}$ ($\\mu$m)")
+        ax.set_ylabel(f"${vertical}$ ($\\mu$m)")
         ax.set_title(title)
         ax.figure.colorbar(mappable, ax=ax, label=label)
 
@@ -351,7 +358,8 @@ def _eq_or_empty(data: MosfetFigureData, key: str, *, fields: Fields | None, qua
     section = data.section_x if key in _CROSS_FIGURES else data.section_z
     if section is not None:  # 3D: 단면의 자리를 제목 둘째 줄에 적는다
         title += f"\n{_AXIS_NAMES[section.axis]} = {section.value * UM_PER_CM:.3g} um"
-    return _map(data, fields, quantity=quantity, log=log, title=title, label=label, section=section)
+    values = {region: node[quantity] for region, node in fields.node.items() if quantity in node}
+    return _map(data, values, log=log, title=title, label=label, section=section)
 
 
 _PSI = "$\\psi$ (V)"
@@ -392,6 +400,13 @@ def map_electrons_cross_kstar(data: MosfetFigureData) -> bytes:
     """(3D) 점 k*의 log10 전자 농도, 채널을 가로지르는 y–z 단면(Si)."""
     return _eq_or_empty(data, "map_electrons_cross_kstar", fields=data.fields_k, quantity="Electrons", log=True,
                         symbol="$\\log_{10}\\,n$", name="$k^*$", label=_LOG_N)
+
+
+def map_fixed_charge(data: MosfetFigureData) -> bytes:
+    """(고정 전하 실행) mesh.npz `FixedCharge`(노드 고정 전하 농도, fixed_charge.md 식 3) 단면 맵. 전하 상자 밖과 다른 영역은 0이다."""
+    values = {name: np.zeros(len(region.coords)) if region.fixed_charge is None else region.fixed_charge
+              for name, region in data.primary.mesh.regions.items()}
+    return _map(data, values, log=False, title="fixed charge", label="$\\rho_f/q$ (cm$^{-3}$)")
 
 
 _LINEAR_FIGURES = ("id_vg_log", "id_vg_linear", "gm_vg")
@@ -440,11 +455,32 @@ MOSFET_CROSS_CAPTIONS = (
 )
 _N_BEFORE_CROSS = MOSFET_FIGURES.index(map_electrons_kstar) + 1
 
+# 고정 전하 영역이 있는 실행이 단면 맵 뒤에 더 싣는 그림과 (alt, figcaption)
+FIXED_CHARGE_CAPTION = (
+    "고정 전하 단면 맵",
+    "고정 전하 농도 ρ_f/q(cm⁻³, 부호 있음) 단면 맵(mesh.npz FixedCharge). 전하 상자 밖은 0이고 축은 전위 맵과 같다.")
+# 원통 실행에서 바꿔 싣는 캡션(그림 함수 -> (alt, figcaption)). 나머지 맵 캡션은 이 맵의 축을 가리킨다.
+CYLINDRICAL_CAPTIONS = {
+    map_potential_eq: (
+        "점 0 전위 r–z 단면 맵",
+        "점 0(열평형)의 전위 ψ r–z 단면 맵(반도체 + 절연체). 가로축은 반지름 r, 세로축은 축 방향 z(µm, 아래로 증가)이고 "
+        "범위는 메쉬 전체다."),
+}
 
-def mosfet_figures(dimension: int) -> tuple[tuple[Callable[[MosfetFigureData], bytes], ...], tuple[tuple[str, str], ...]]:
-    """리포트가 싣는 그림 함수와 캡션. dimension 3이면 채널 가로 단면 맵 둘을 기존 맵 뒤에 넣는다."""
-    if dimension != 3:
+
+def mosfet_figures(dimension: int, *, fixed_charge: bool = False, cylindrical: bool = False,
+                   ) -> tuple[tuple[Callable[[MosfetFigureData], bytes], ...], tuple[tuple[str, str], ...]]:
+    """리포트가 싣는 그림 함수와 캡션.
+
+    dimension 3이면 채널 가로 단면 맵 둘을, fixed_charge(고정 전하 영역이 있는 실행)이면 고정 전하 맵 하나를 기존 맵 뒤에 넣는다.
+    cylindrical(원통 실행)이면 축을 설명하는 캡션을 r·z로 바꾼다. 셋 다 아니면 기본 묶음 그대로다.
+    """
+    if dimension != 3 and not fixed_charge and not cylindrical:
         return MOSFET_FIGURES, MOSFET_CAPTIONS
     k = _N_BEFORE_CROSS
-    return (MOSFET_FIGURES[:k] + MOSFET_CROSS_FIGURES + MOSFET_FIGURES[k:],
-            MOSFET_CAPTIONS[:k] + MOSFET_CROSS_CAPTIONS + MOSFET_CAPTIONS[k:])
+    figures = (MOSFET_CROSS_FIGURES if dimension == 3 else ()) + ((map_fixed_charge,) if fixed_charge else ())
+    captions = (MOSFET_CROSS_CAPTIONS if dimension == 3 else ()) + ((FIXED_CHARGE_CAPTION,) if fixed_charge else ())
+    figures, captions = MOSFET_FIGURES[:k] + figures + MOSFET_FIGURES[k:], MOSFET_CAPTIONS[:k] + captions + MOSFET_CAPTIONS[k:]
+    if cylindrical:
+        captions = tuple(CYLINDRICAL_CAPTIONS.get(figure, caption) for figure, caption in zip(figures, captions, strict=True))
+    return figures, captions

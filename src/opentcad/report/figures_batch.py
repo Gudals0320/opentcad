@@ -4,10 +4,13 @@ figures.py와 같은 RC·FIGSIZE·색 토큰·`_render`를 써서 같은 입력�
 음수 눈금의 부호는 U+2212가 아니라 ASCII 하이픈-마이너스다(`axes.unicode_minus`를 배치 그림에서만 끈다. 공용 RC는 그대로다).
 값은 `batch.py`가 batch-extract.json과 Liu 참고값(`verify.analytic`)에서 모아 `LengthPoint`로 넘긴다. 여기서는 계산하지 않는다.
 x축은 L(µm) 로그, 값이 없는 L은 그 곡선에서 빠진다. 곡선이 하나도 없는 그림은 "no data"로 비우고 한글 까닭은 HTML이 그림 아래에 보인다.
+전류 축의 단위는 자식 run.json `units.terminal_current`다(2D 직교 A/cm, 원통·3D A).
+갇힌 전하 배치(멀티셀 M1)는 쌍의 기준·전하 자식 I_d–V_g 겹침 그림 하나(`id_vg_trap`)를 쓴다.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -16,7 +19,7 @@ from matplotlib import rc_context
 from matplotlib.axes import Axes
 from matplotlib.ticker import NullLocator
 
-from opentcad.report.figures import COLOR_DEVSIM, COLOR_LIMIT, COLOR_REF, GRID, UM_PER_CM, _empty, _legend
+from opentcad.report.figures import COLOR_DEVSIM, COLOR_FINE, COLOR_LIMIT, COLOR_REF, GRID, LEGEND, UM_PER_CM, _empty, _legend
 from opentcad.report.figures import _render as _render_shared
 from opentcad.results import Run, extraction
 
@@ -25,6 +28,11 @@ def _render(draw: Callable[[Axes], None]) -> bytes:
     """공용 `_render`를 ASCII 마이너스로 부른다. 눈금 글자는 저장(savefig) 때 만들어지므로 그 호출 전체를 감싼다."""
     with rc_context({"axes.unicode_minus": False}):
         return _render_shared(draw)
+
+
+def unit_label(unit: str) -> str:
+    """run.json 단위 글자를 그림 라벨로: 지수(`^2`)만 mathtext 위첨자로 바꾼다(A/cm^2 -> A/cm$^2$)."""
+    return re.sub(r"\^(-?\d+)", r"$^\1$", unit)
 
 
 @dataclass(frozen=True)
@@ -149,12 +157,61 @@ def id_vg_pair(child_lin: Run | None, child_sat: Run | None) -> bytes:
         if not drawn:
             _empty(ax)
             return
-        length = next(run.device["L"] for _, run, _, _ in curves if run is not None)
+        first = next(run for _, run, _, _ in curves if run is not None)
         ax.set_yscale("log")
         ax.set_xlabel("$V_g$ (V)")
-        ax.set_ylabel("$|I_d|$ (A/cm)")
-        ax.set_title(f"L = {length * UM_PER_CM:g} um", fontsize=9)
+        ax.set_ylabel(f"$|I_d|$ ({unit_label(first.meta['units']['terminal_current'])})")
+        ax.set_title(f"L = {first.device['L'] * UM_PER_CM:g} um", fontsize=9)
         ax.grid(True, **GRID)
         _legend(ax)
+
+    return _render(draw)
+
+
+# 갇힌 전하 쌍 ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GateCurve:
+    """갇힌 전하 겹침 그림의 곡선 하나. name은 범례 이름(ASCII), unit은 그 자식의 단자 전류 단위다."""
+
+    name: str
+    vg: np.ndarray
+    i_d: np.ndarray
+    unit: str
+    reference: bool  # 기준(전하 없는) 자식인가
+
+
+# 역할(기준·전하) 안에서 자식 순서대로 도는 색. 색만으로 구분하지 않게 기준 자식은 점·실선, 전하 자식은 x·파선이다.
+TRAP_COLORS = (COLOR_DEVSIM, COLOR_REF, COLOR_FINE, COLOR_LIMIT)
+TRAP_LEGEND_COLUMNS = 2
+
+
+def id_vg_trap(curves: Sequence[GateCurve]) -> bytes:
+    """쌍의 기준·전하 자식 |I_d|–V_g 로그 겹침. 단위가 섞이면(직교 A/cm와 원통 A) 범례 이름에 단위를 붙인다."""
+    units = list(dict.fromkeys(curve.unit for curve in curves))
+
+    def draw(ax: Axes) -> None:
+        drawn = False
+        seen = {True: 0, False: 0}  # 역할마다 따로 세어 색을 돌린다(같은 역할 안에서 색이 갈린다)
+        for curve in curves:
+            k, seen[curve.reference] = seen[curve.reference], seen[curve.reference] + 1
+            keep = curve.i_d != 0  # 로그 축에는 0만 못 그린다. 음수 표본은 절댓값으로 그린다
+            if not keep.any():
+                continue
+            style = ({"marker": "o", "markersize": 3, "linestyle": "-"} if curve.reference
+                     else {"marker": "x", "markersize": 4, "linestyle": "--"})
+            name = curve.name if len(units) == 1 else f"{curve.name} [{unit_label(curve.unit)}]"
+            ax.plot(curve.vg[keep], np.abs(curve.i_d[keep]), color=TRAP_COLORS[k % len(TRAP_COLORS)], label=name, **style)
+            drawn = True
+        if not drawn:
+            _empty(ax)
+            return
+        ax.set_yscale("log")
+        ax.set_xlabel("$V_g$ (V)")
+        ax.set_ylabel(f"$|I_d|$ ({', '.join(unit_label(unit) for unit in units)})")
+        ax.grid(True, **GRID)
+        ax.legend(loc="lower left", bbox_to_anchor=(0.0, 1.02, 1.0, 0.2), mode="expand", ncols=TRAP_LEGEND_COLUMNS,
+                  borderaxespad=0.0, **LEGEND)
 
     return _render(draw)
