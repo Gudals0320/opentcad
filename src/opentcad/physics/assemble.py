@@ -84,6 +84,7 @@ class DeviceSpec:
     interfaces: tuple[InterfaceSpec, ...] = ()
     temperature: float = 300.0
     overrides: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    coordinates: str = "cartesian"  # 구조 파일 coordinates: "cartesian" | "cylindrical"(models.check R12)
 
 
 class PhysicsError(ValueError):
@@ -97,7 +98,7 @@ class PhysicsError(ValueError):
 def check(spec: DeviceSpec) -> None:
     """명세가 조립 가능한지 본다. 문제가 있으면 모두 모아 PhysicsError로 낸다."""
     issues = [
-        f"models{'[' + suffix + ']' if suffix else ''}: {reason}" for suffix, reason in models.check(spec.models, spec.dimension)
+        f"models{'[' + suffix + ']' if suffix else ''}: {reason}" for suffix, reason in models.check(spec.models, spec.dimension, spec.coordinates)
     ]
     classes: dict[str, str | None] = {}
     for region in spec.regions:

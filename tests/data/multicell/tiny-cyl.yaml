@@ -1,4 +1,4 @@
-# 멀티셀 M1 할 일 1: 작은 원통 셀(수직 gate, body 없음). 질화막 자리(nit)는 이 단계에서 SiO2다.
+# 멀티셀 M1 할 일 1: 작은 원통 셀(수직 gate, body 없음). 질화막(nit)은 할 일 3부터 Si3N4다.
 # 축(x = 0)에 core 산화막, 그 바깥에 Si 채널·터널 산화막·질화막 자리·차단 산화막 순이다. gate는 바깥면 x = 44 nm.
 name: tiny-cyl
 dimension: 2
@@ -30,7 +30,7 @@ regions:
   - {name: core, material: SiO2, x: [0 nm, 15 nm],  y: [0 nm, 200 nm]}
   - {name: ch,   material: Si,   x: [15 nm, 25 nm], y: [0 nm, 200 nm]}
   - {name: tox,  material: SiO2, x: [25 nm, 30 nm], y: [0 nm, 200 nm]}
-  - {name: nit,  material: SiO2, x: [30 nm, 36 nm], y: [0 nm, 200 nm]}
+  - {name: nit,  material: Si3N4, x: [30 nm, 36 nm], y: [0 nm, 200 nm]}
   - {name: box,  material: SiO2, x: [36 nm, 44 nm], y: [0 nm, 200 nm]}
 
 doping:
