@@ -1,6 +1,7 @@
 """원통 수직 gate 셀 실행의 run.json·점 번호(멀티셀 M1 할 일 5, format.md "device"·"단자 전류 단위"·"점 번호와 고정 바이어스").
 
 tiny-cyl-qm1e19(원통, 수직 gate, body 없음, 질화막 고정 전하, gate from ≠ 0) 실행 하나를 세션 fixture로 공유한다.
+기본 묶음 예산(할 일 13a)으로 gate 스윕만 50 mV인 시험 전용 사본 tiny-cyl-qm1e19-50mv.yaml을 돈다.
 (a) 단위 A·coordinates·W = 2π·r·geometry_check, (b) H-10b 재조립 시작의 점 번호(점 0 = 0 V, 점 1 = from)와 V_th,
 (c) 수직 gate 셀 body null과 스택 직렬 C_ox, (d) 카드 단계가 x_j 없는 소자에서 예외 없이 해석식 카드를 해당 없음으로 둔다.
 기대값은 구조 파일과 run.json parameters에서 format.md의 식으로 다시 계산한다.
@@ -21,7 +22,7 @@ from opentcad.run.runner import run_structure
 from opentcad.structure import load_structure
 from opentcad.verify.cards_mosfet import run_cards_mosfet
 
-QM1E19 = Path(__file__).resolve().parent / "data" / "multicell" / "tiny-cyl-qm1e19.yaml"
+QM1E19 = Path(__file__).resolve().parent / "data" / "multicell" / "tiny-cyl-qm1e19-50mv.yaml"
 
 
 @pytest.fixture(scope="session")
