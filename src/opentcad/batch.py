@@ -13,6 +13,8 @@
 배치 카드를 S5-1…S5-4(``run_cards_width``)로 바꾼다.
 나노 배치(``nano``가 있는 목록, 6단계)는 배치 추출을 ``write_nano_extraction``(batch-extract.json ``nano``),
 배치 카드를 S6-1…S6-4(``run_cards_nano``)로 바꾼다.
+갇힌 전하 배치(``trap``이 있는 목록, 멀티셀 M1)는 배치 추출을 ``write_trap_extraction``(batch-extract.json ``trap``),
+배치 카드를 SM1(``verify.cards_multicell``의 ``run_cards_trap``)로 바꾼다.
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 작업은 큰 것부터 띄우고(LPT) ``threads``를 주지 않으면 돌고 있는 자식의 스레드 수를 띄울 때·끝날 때마다 공유 값으로 다시 나눠
@@ -56,10 +58,16 @@ from opentcad.results import (
     write_batch_meta,
     write_comparison_extraction,
 )
-from opentcad.results.batch import LENGTH_RTOL, load_batch_meta, write_nano_extraction, write_width_extraction
+from opentcad.results.batch import (
+    LENGTH_RTOL,
+    load_batch_meta,
+    write_nano_extraction,
+    write_trap_extraction,
+    write_width_extraction,
+)
 from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
-from opentcad.structure.batch import _RESERVED_LABELS, NanoEntry, WidthEntry
+from opentcad.structure.batch import _RESERVED_LABELS, TRAP_CONFLICT, NanoEntry, TrapEntry, WidthEntry
 from opentcad.structure.geometry import region_node_counts
 from opentcad.structure.mesh import TOLERANCE
 from opentcad.structure.schema import MeshLine, RunName
@@ -94,6 +102,9 @@ NOT_REGISTERED = "기준 실패로 등록 안 함"
 #   element 계수는 6a devsim_3dmos(element 전자·정공, Klaassen) cubit01 35,244 노드 6.51 GiB와 cubit02 68,845 노드
 #   extended 13.23 GiB(double 8.19)가 어림 이하가 되는 가장 작은 둥근 값(필요 1.89·1.94) 2.0이다.
 #   늘이기 3D(상자 모드가 아닌 3D)는 이 계수를 쓰지 않아 예전 어림 그대로다.
+# 원통 좌표이거나 고정 전하(charges)가 있는 2D 구조(멀티셀 절연체 스택 셀)는 N = 모든 영역 노드 수의 합이다(``_semiconductor_nodes``):
+#   core·터널·질화막·차단 절연체가 스택 노드의 큰 몹이라 반도체만 세면 모자란다. 계획 mc-m1 실측 cell-long 31,439 노드 최대
+#   개인 메모리 1.17 GiB(.omo/records/mc-m1/README.md) 이상으로 어림한다(tests/test_batch_trap.py).
 MEMORY_BASE_GIB = 1.55
 MEMORY_PER_KNODE_GIB = 0.055
 MEMORY_ELEMENT_PER_KNODE_GIB = 0.05
@@ -217,6 +228,7 @@ def _axis_region_nodes(lines: Sequence[MeshLine], span: tuple[float, float], mes
 
 def _semiconductor_nodes(structure: Structure, mesh: str) -> int:
     """1D·2D·3D 실행의 반도체 영역 노드 수를 축별로 센다. 3D는 x–y 단면 노드 × z 노드 층(``n_layers`` + 1)이다.
+    원통이거나 charges가 있는 2D 구조는 모든 영역 노드 수의 합이다(절연체 스택 셀, 메모리 상수 주석).
 
     3D 상자 모드는 box_mesh 영역 노드 수의 합(반도체 + 절연체, 계면 노드는 영역마다 센다)이다. 상자 구조는
     산화막이 채널을 두르고 절연체 노드가 적지 않아 반도체만 세면 모자라므로, 메모리 어림(``task_memory_gib``)은 전체 노드로 잰다.
@@ -226,6 +238,12 @@ def _semiconductor_nodes(structure: Structure, mesh: str) -> int:
     if structure.dimension == 1:
         # 1D 조립은 첫째·마지막 메쉬 선을 영역의 양 끝으로 쓴다.
         return sum(1 for _ in _axis_positions(structure.mesh.x))
+    if structure.coordinates == "cylindrical" or structure.charges:
+        # 절연체 스택 셀: 모든 영역 노드(계면 노드는 영역마다)를 센다(위 상수 주석).
+        return sum(
+            _axis_region_nodes(structure.mesh.x, r.x, mesh) * _axis_region_nodes(structure.mesh.y, r.y, mesh)
+            for r in structure.regions
+        )
     region = next(r for r in structure.regions if MATERIAL_CLASS.get(r.material) == "semiconductor")
     nodes = _axis_region_nodes(structure.mesh.x, region.x, mesh) * _axis_region_nodes(structure.mesh.y, region.y, mesh)
     return nodes * (structure.z.n_layers + 1) if structure.dimension == 3 else nodes
@@ -515,6 +533,15 @@ def diagnostics_children(batch_dir: Path, children: Sequence[dict]) -> list[dict
     return rows
 
 
+def _trap_cards(batch_dir: Path) -> list[Card]:
+    """갇힌 전하 배치 카드(SM1)를 만들고 verify.json을 쓴다. 카드 모듈은 계획 mc-m1 할 일 9가 채우므로 여기서 가져온다."""
+    from opentcad.verify.cards_multicell import run_cards_trap, write_verify_trap
+
+    cards = run_cards_trap(batch_dir)
+    write_verify_trap(batch_dir, cards)
+    return cards
+
+
 def run_batch(
     children: Sequence[BatchChild],
     out_dir: str | Path,
@@ -529,6 +556,7 @@ def run_batch(
     diagnostic: Sequence[str] = (),
     width_compare: Sequence[WidthEntry] = (),
     nano: NanoEntry | None = None,
+    trap: TrapEntry | None = None,
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
@@ -546,6 +574,8 @@ def run_batch(
     ``nano``(``BatchSpec``의 같은 이름 필드)가 있으면 나노 배치다: batch.json에 ``nano: {long: {off, dg} | null, short: [{lin, sat}]}``를 남기고
     배치 추출·카드는 나노 쪽(``write_nano_extraction``, S6-1…S6-4)이다. 종료 코드 규칙은 같다(경고 카드 S6-4는 넣지 않는다).
     모델 비교·폭 비교 키와 함께 주면 ValueError다.
+    ``trap``(``BatchSpec``의 같은 이름 필드)이 있으면 갇힌 전하 배치다: batch.json에 ``trap: {pairs: [{reference, charged}], planar_limit}``을 남기고
+    배치 추출·카드는 trap 쪽(``write_trap_extraction``, SM1 카드)이다. 다른 비교 키와 함께 주면 ValueError다.
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
@@ -555,6 +585,8 @@ def run_batch(
         raise ValueError("width_compare는 compare·reference·diagnostic과 함께 쓸 수 없다")
     if nano is not None and (comparing or width_compare):
         raise ValueError("nano는 compare·reference·diagnostic·width_compare와 함께 쓸 수 없다")
+    if trap is not None and (comparing or width_compare or nano is not None):
+        raise ValueError(TRAP_CONFLICT)
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
         raise ValueError("mesh_check는 dimension 2 MOSFET 자식이 있어야 한다")
@@ -620,6 +652,9 @@ def run_batch(
     if nano is not None:
         meta["nano"] = {"long": None if nano.long is None else dict(zip(("off", "dg"), nano.long, strict=True)),
                         "short": [{"lin": lin, "sat": sat} for lin, sat in nano.short]}
+    if trap is not None:
+        meta["trap"] = {"pairs": [{"reference": ref, "charged": charged} for ref, charged in trap.pairs],
+                        "planar_limit": trap.planar_limit}
     write_batch_meta(batch_dir, meta)
     try:
         _run_pool(schedule, jobs, None if dynamic else threads)
@@ -653,6 +688,9 @@ def run_batch(
             write_nano_extraction(batch_dir)
             cards = run_cards_nano(batch_dir)
             write_verify_nano(batch_dir, cards)
+        elif trap is not None:
+            write_trap_extraction(batch_dir)
+            cards = _trap_cards(batch_dir)
         else:
             write_batch_extraction(batch_dir)
             cards = run_cards_batch(batch_dir)

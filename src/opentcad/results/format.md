@@ -473,6 +473,47 @@ batch.json에 `width_compare`가 없거나 비어 있으면 `ResultsError`다. �
 | S6-3 | ΔV_th > 0이고 7–63 mV. 세부에 E_1/q(`estimate_subband_shift`, long.dg 자식 input.yaml의 채널 Si 상자 단면)와 비 ΔV_th/(E_1/q) |
 | S6-4 | 진단(warning, 종료 코드에 들지 않는다): `n_ratio` < 1이고 봉우리 깊이(dg) > 봉우리 깊이(off)면 통과 표시 |
 
+### 갇힌 전하(trap)
+
+갇힌 전하 배치는 수직 gate 얼은 막 셀(원통 또는 직교)에서 전하 없는 기준과 전하 상자를 넣은 자식의 V_th 차를
+fixed_charge.md 식 4–6의 해석식과 견준다. 목록 파일에 `trap: {pairs: [{reference: <레이블>, charged: <레이블>}, …], planar_limit: <bool, 기본 false>}`을
+쓴다. 같은 reference를 여러 쌍이 써도 된다. batch.json에는 `trap: {"pairs": [{"reference", "charged"}], "planar_limit": bool}`이 남는다.
+
+`load_batch`의 검사(위치 `trap`, `trap.pairs.<i>[.reference|.charged]`, `trap.planar_limit`):
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `trap은 compare·reference·diagnostic·width_compare·nano와 함께 쓸 수 없다` | 다른 비교 키와 함께 썼다 |
+| `없는 자식 레이블이다: '<이름>'` | 목록의 자식에 없는 레이블이다 |
+| `reference와 charged에 같은 레이블을 쓸 수 없다` | 쌍의 두 레이블이 같다 |
+| `MOSFET gate 스윕 하나여야 한다` | 자식이 MOSFET이 아니거나 스윕 전극이 gate가 아니다 |
+| `charges·name·스윕 격자(from/to/step/segments) 외에 두 자식 구조가 다르다: <키 경로>` | 두 구조 dump에서 `name`·`charges`와 스윕 `from`·`to`·`step`·`segments`를 뺀 표가 다르다 |
+| `planar_limit은 직교 쌍 하나와 원통 쌍 둘 이상이어야 한다(직교 <n>, 원통 <m>)` | `planar_limit`인데 쌍의 좌표계 수가 맞지 않는다 |
+| `원통 쌍의 스택이 직교 쌍과 다르다(반도체 바깥면 기준): <차이>` | 반도체와 그 바깥 영역의 x(반도체 x 위끝 기준)·y·재료, 0이 아닌 전하 상자의 x·y·conc가 직교 charged와 다르다(길이 허용 1e-9 × 스택 바깥 x) |
+
+`write_trap_extraction`이 `extract_trap`의 결과를 같은 이름의 `batch-extract.json`에 원자적으로 쓴다.
+
+```
+{"schema_version": 1, "kind": "trap",
+ "pairs": [{"reference", "charged", "coordinates": "cartesian" | "cylindrical" | null, "vth_ref", "vth", "dvth", "dvth_analytic", "ratio",
+            "i_crit": {"reference", "charged"}, "premises": [str], "errors": [str]}],
+ "planar_limit": {"cartesian": int | null, "cylindrical": [{"pair", "r0", "ratio_sim", "ratio_analytic"}], "errors": [str]} | null}
+```
+
+`vth_ref`·`vth`는 두 자식 `extract.json`의 유일한 게이트 스윕 V_th(§0.8 정전류법, V), `dvth` = V_th(charged) − V_th(reference),
+`dvth_analytic`은 charged run.json에서 `verify.analytic.trap_inputs`로 읽은 인자의 `dvth_cylindrical`(원통, 식 4–5) 또는 `dvth_planar`(직교, 식 6),
+`ratio` = `dvth`/`dvth_analytic`다. `coordinates`는 run.json `device.coordinates`(없으면 cartesian)이고 charged를 못 읽으면 reference에서 읽는다.
+`i_crit`는 두 자식 extract.json의 I_crit(A)이고, `premises`는 `analytic.premises`(Q1 긴 게이트, Q2 같은 I_crit, Q3 전하가 게이트 아래)의
+위반 목록이다(빈 목록이면 모두 만족). 못 구한 값은 null이고 까닭은 `errors`에 `<역할> <레이블>: <까닭>`으로 든다.
+
+`planar_limit`(목록의 `planar_limit`이 true일 때만, 아니면 null): `cartesian`은 직교 쌍 번호, 원통 쌍마다 `r0` = 반도체 영역 x 아래끝(cm,
+채널 안쪽 반지름), `ratio_sim` = ΔV_th(원통)/ΔV_th(직교), `ratio_analytic` = 해석식끼리의 같은 비다. 직교 쌍이 하나가 아니면
+`cartesian`과 비가 null이고 까닭이 `errors`에 있다. batch.json의 `trap`이 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다.
+
+배치 카드는 `opentcad.verify.cards_multicell`의 `run_cards_trap`·`write_verify_trap`(SM1)이다.
+메모리 어림(`parallel.memory_jobs`)에서 원통이거나 `charges`가 있는 2D 자식은 N이 모든 영역 노드 수의 합(계면 노드는 영역마다)이다.
+절연체 스택이 노드의 큰 몹이라 반도체만 세면 모자라고, 이 N으로 cell-long(실측 최대 개인 메모리 1.17 GiB) 어림이 실측 이상이다.
+
 ## 확장 방침
 
 2D·3D는 같은 형식을 쓴다. `coords`가 (N, dim)이고 영역마다 키가 따로 있으며 edge 연결이 들어 있으므로, 새 키를 더하되

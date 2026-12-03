@@ -310,6 +310,11 @@ def _check(args: argparse.Namespace) -> int:
                 print(f"  nano.long: off {spec.nano.long[0]} dg {spec.nano.long[1]}")
             for lin, sat in spec.nano.short:
                 print(f"  nano.short: lin {lin} sat {sat}")
+        if spec.trap is not None:
+            for reference, charged in spec.trap.pairs:
+                print(f"  trap: reference {reference} charged {charged}")
+            if spec.trap.planar_limit:
+                print("  trap.planar_limit: true")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -392,7 +397,7 @@ def _batch(args: argparse.Namespace) -> int:
                 spec.children, Path(args.out), name=spec.name, jobs=args.jobs, threads=args.threads,
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
-                width_compare=spec.width_compare, nano=spec.nano,
+                width_compare=spec.width_compare, nano=spec.nano, trap=spec.trap,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)

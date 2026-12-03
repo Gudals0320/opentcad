@@ -2,7 +2,8 @@
 
 목록 파일은 구조 파일 경로의 목록이다(``batch_version: 1``, ``name``, ``children``). 모델 비교 목록에는
 ``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 폭 비교 목록에는 ``width_compare``(3D·2D 자식 레이블 쌍)를, 6단계 나노 판정
-목록에는 ``nano``(장채널 DG 끔·켬 쌍 ``long``과 단채널 lin·sat 쌍 목록 ``short``)를 쓴다. 목록 파일 읽기(``load_batch``)가
+목록에는 ``nano``(장채널 DG 끔·켬 쌍 ``long``과 단채널 lin·sat 쌍 목록 ``short``)를, 갇힌 전하 목록에는 ``trap``(기준·전하 자식
+레이블 쌍 목록 ``pairs``와 선택 ``planar_limit``)을 쓴다. 목록 파일 읽기(``load_batch``)가
 각 구조 파일을 검사하고, solve 항목 하나마다 자식 하나로 나눈다. 자식 원문은 그 solve 하나만 가진 완전한 구조 파일이라
 목록 파일 없이 다시 돌릴 수 있다. 거부는 구조 파일과 같은 ``StructureError``이고 줄마다 ``<파일>: <위치>: <까닭>``이다.
 
@@ -20,6 +21,7 @@ import yaml
 from pydantic import Field, StrictBool, ValidationError, field_validator
 
 from opentcad.physics import models
+from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.structure.geometry import LENGTH_REL_TOL, mosfet_geometry
 from opentcad.structure.schema import RunName, Structure, Sweep, _Strict
 from opentcad.structure.validate import (
@@ -75,6 +77,14 @@ class NanoEntry:
 
 
 @dataclass(frozen=True)
+class TrapEntry:
+    """trap 블록(갇힌 전하 SM1 카드): (기준, 전하) 자식 레이블 쌍 목록과 평면 극한 비교 여부."""
+
+    pairs: tuple[tuple[str, str], ...]
+    planar_limit: bool = False
+
+
+@dataclass(frozen=True)
 class ReferenceDir:
     """목록에 쓴 기준 폴더 경로와 목록 파일 폴더에서 푼 절대 경로."""
 
@@ -94,6 +104,7 @@ class BatchSpec:
     diagnostic: tuple[str, ...] = ()
     width_compare: tuple[WidthEntry, ...] = ()
     nano: NanoEntry | None = None
+    trap: TrapEntry | None = None
 
 
 class _CompareFileEntry(_Strict):
@@ -123,6 +134,16 @@ class _NanoFile(_Strict):
     short: list[_NanoShortFile] = Field(default_factory=list)
 
 
+class _TrapPairFile(_Strict):
+    reference: str
+    charged: str
+
+
+class _TrapFile(_Strict):
+    pairs: list[_TrapPairFile] = Field(min_length=1)
+    planar_limit: StrictBool = False
+
+
 class _BatchFile(_Strict):
     batch_version: Literal[1]
     name: RunName
@@ -132,6 +153,7 @@ class _BatchFile(_Strict):
     diagnostic: list[str] = Field(default_factory=list)
     width_compare: list[_WidthFileEntry] = Field(default_factory=list)
     nano: _NanoFile | None = None
+    trap: _TrapFile | None = None
 
     @field_validator("batch_version", mode="before")
     @classmethod
@@ -171,7 +193,7 @@ def _list_issue(err: dict) -> Issue:
         base = _schema_issue(err)
         key = f"{loc[2]}: " if len(loc) > 2 else ""
         return Issue(f"{loc[0]}.{loc[1]}", key + base.message)
-    if loc[:1] == ("nano",) and err["type"] == "extra_forbidden":
+    if loc[:1] in (("nano",), ("trap",)) and err["type"] == "extra_forbidden":
         return Issue(".".join(str(p) for p in loc[:-1]), f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
     if err["type"] == "extra_forbidden":
         return Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
@@ -523,6 +545,95 @@ def _nano_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[Na
     return entry, issues
 
 
+# trap 블록(갇힌 전하 SM1 카드, 계획 mc-m1 할 일 8)
+TRAP_CONFLICT = "trap은 compare·reference·diagnostic·width_compare·nano와 함께 쓸 수 없다"
+_SWEEP_GRID_KEYS = ("start", "stop", "step", "segments")
+
+
+def _trap_view(structure: Structure) -> dict:
+    """trap 쌍에서 같아야 하는 표: 구조 dump에서 name·charges와 스윕의 from/to/step/segments를 뺀 것."""
+    dump = structure.model_dump(exclude={"name", "charges"})
+    for key in _SWEEP_GRID_KEYS:
+        dump["solve"][0]["sweep"].pop(key, None)
+    return dump
+
+
+def _trap_gate_problem(structure: Structure) -> str | None:
+    device = structure.device
+    if device is None or device.kind != "mosfet" or structure.solve[0].sweep.contact != device.gate:
+        return "MOSFET gate 스윕 하나여야 한다"
+    return None
+
+
+def _outer_stack(structure: Structure) -> list[tuple]:
+    """반도체 바깥면(x 위끝) 기준의 스택: 반도체와 그 바깥 영역 (x 아래, x 위, y 아래, y 위, 재료)과 전하 상자
+    (x 아래, x 위, y 아래, y 위, conc). 평면 극한 쌍들은 이 표가 같아야 한다(원통은 R0만큼 옮긴 사본)."""
+    semi = next(r for r in structure.regions if MATERIAL_CLASS.get(r.material) == "semiconductor")
+    top = semi.x[1]
+    layers = sorted((r.x[0] - top, r.x[1] - top, *r.y, r.material) for r in structure.regions if r.x[0] >= semi.x[0])
+    charges = sorted((c.x[0] - top, c.x[1] - top, *c.y, c.conc) for c in structure.charges or [] if c.conc != 0)
+    return [*layers, "charges", *charges]
+
+
+def _stack_difference(a: list[tuple], b: list[tuple], tol: float) -> str | None:
+    if len(a) != len(b):
+        return "영역·전하 상자 수가 다르다"
+    for x, y in zip(a, b, strict=True):
+        if isinstance(x, str) or isinstance(y, str):
+            same = x == y
+        else:
+            same = all(isclose(p, q, abs_tol=tol) for p, q in zip(x[:4], y[:4], strict=True)) and (
+                x[4] == y[4] if isinstance(x[4], str) else isclose(x[4], y[4], rel_tol=1e-12))
+        if not same:
+            return f"{x} 대 {y}"
+    return None
+
+
+def _trap_planar_issues(pairs: tuple[tuple[str, str], ...], children: dict[str, Structure]) -> list[Issue]:
+    charged = [children[c] for _, c in pairs]
+    cartesian = [i for i, s in enumerate(charged) if s.coordinates == "cartesian"]
+    cylindrical = [i for i, s in enumerate(charged) if s.coordinates == "cylindrical"]
+    if len(cartesian) != 1 or len(cylindrical) < 2:
+        return [Issue("trap.planar_limit", f"planar_limit은 직교 쌍 하나와 원통 쌍 둘 이상이어야 한다(직교 {len(cartesian)}, 원통 {len(cylindrical)})")]
+    base = _outer_stack(charged[cartesian[0]])
+    issues = []
+    for i in cylindrical:
+        structure = charged[i]
+        tol = LENGTH_REL_TOL * max(r.x[1] for r in structure.regions)
+        if (diff := _stack_difference(_outer_stack(structure), base, tol)) is not None:
+            issues.append(Issue(f"trap.pairs.{i}", f"원통 쌍의 스택이 직교 쌍과 다르다(반도체 바깥면 기준): {diff}"))
+    return issues
+
+
+def _trap_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[TrapEntry | None, list[Issue]]:
+    """trap 블록을 검사한다. 위치는 ``trap``(다른 비교 키와 함께 씀), ``trap.pairs.<i>[.reference|.charged]``, ``trap.planar_limit``다."""
+    if batch.trap is None:
+        return None, []
+    entry = TrapEntry(tuple((p.reference, p.charged) for p in batch.trap.pairs), batch.trap.planar_limit)
+    if batch.compare or batch.reference or batch.diagnostic or batch.width_compare or batch.nano is not None:
+        return entry, [Issue("trap", TRAP_CONFLICT)]
+    issues: list[Issue] = []
+    for i, labels in enumerate(entry.pairs):
+        loc = f"trap.pairs.{i}"
+        unknown = [Issue(f"{loc}.{role}", f"없는 자식 레이블이다: {label!r}")
+                   for role, label in zip(("reference", "charged"), labels, strict=True) if label not in children]
+        if unknown:
+            issues.extend(unknown)
+            continue
+        if labels[0] == labels[1]:
+            issues.append(Issue(loc, "reference와 charged에 같은 레이블을 쓸 수 없다"))
+            continue
+        gate = [Issue(f"{loc}.{role}", problem) for role, label in zip(("reference", "charged"), labels, strict=True)
+                if (problem := _trap_gate_problem(children[label])) is not None]
+        if gate:
+            issues.extend(gate)
+        elif (diff := _first_difference(*(_trap_view(children[label]) for label in labels))) is not None:
+            issues.append(Issue(loc, f"charges·name·스윕 격자(from/to/step/segments) 외에 두 자식 구조가 다르다: {diff}"))
+    if entry.planar_limit and not issues:
+        issues.extend(_trap_planar_issues(entry.pairs, children))
+    return entry, issues
+
+
 def load_batch(path: str | Path) -> BatchSpec:
     """목록 파일을 읽어 자식으로 나눈다. 거부하면 ``StructureError``(위치 ``children.<i>``는 목록의 i번째 구조 파일)."""
     source = str(path)
@@ -570,6 +681,9 @@ def load_batch(path: str | Path) -> BatchSpec:
         raise StructureError(source, issues)
     assert batch is not None
     structures = {child.label: child.structure for child in children}
+    trap, issues = _trap_options(batch, structures)
+    if issues:
+        raise StructureError(source, issues)
     width_compare, issues = _width_options(batch, structures)
     if issues:
         raise StructureError(source, issues)
@@ -579,4 +693,4 @@ def load_batch(path: str | Path) -> BatchSpec:
     compare, reference, diagnostic, issues = _compare_options(batch, structures, Path(path).parent)
     if issues:
         raise StructureError(source, issues)
-    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare, nano)
+    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare, nano, trap)
