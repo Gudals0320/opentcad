@@ -508,8 +508,10 @@ def _geometry_2d(raw: dict, dimension: int = 2) -> list[Issue]:
         semiconductors = [r for r, c in zip(regions, classes) if c == "semiconductor"]
         if len(semiconductors) != 1:
             issues.append(Issue("regions", f"{dimension}D 실행은 반도체 영역은 하나여야 한다(지금 {len(semiconductors)}개)"))
+        # 2D 내장 메셔는 절연체 사슬(반도체에 맞닿은 절연체에서 절연체끼리 변 공유로 이어진 것)을 받는다(절연체-절연체 계면).
+        chained = _insulator_chain(regions, classes, eps) if dimension == 2 and _mesher(raw) in (None, "devsim") else set()
         for r, c in zip(regions, classes):
-            if c == "insulator" and not any(shares_edge(r[3], s[3], eps) or boxes_overlap(r[3], s[3], eps) for s in semiconductors):
+            if c == "insulator" and r[0] not in chained and not any(shares_edge(r[3], s[3], eps) or boxes_overlap(r[3], s[3], eps) for s in semiconductors):
                 issues.append(Issue(f"regions.{r[0]}", f"절연체 영역 '{r[1]}'이 반도체 영역과 맞닿지 않는다(빈틈)"))
 
     # 도핑 상자는 그 영역 상자 안, 절연체 영역에는 도핑이 없다
@@ -559,7 +561,7 @@ def _geometry_2d(raw: dict, dimension: int = 2) -> list[Issue]:
     # 모든 끝점은 복제 노드 위(D-5)
     if node_axes is not None and extent is not None:
         entries = [(f"regions.{i}", {"x": b[0], "y": b[1]}) for i, _, _, b in regions]
-        for section in ("doping", "contacts"):
+        for section in ("doping", "contacts", "charges"):
             for i, d in _items(raw, section):
                 entries.append((f"{section}.{i}", {axis: _lenient(_extent, d.get(axis)) for axis in ("x", "y")}))
         for loc, values in entries:
@@ -580,6 +582,21 @@ def _geometry_2d(raw: dict, dimension: int = 2) -> list[Issue]:
                     break
             claimed.append((name, mine))
     return issues
+
+
+def _insulator_chain(regions: list[tuple[int, str | None, object, Box]], classes: list[str | None], eps: float) -> set[int]:
+    """반도체와 변을 공유하거나 겹치는 절연체에서 시작해 절연체끼리 변 공유로 이어지는 절연체의 영역 번호(너비 우선)."""
+    semiconductors = [r[3] for r, c in zip(regions, classes) if c == "semiconductor"]
+    insulators = [r for r, c in zip(regions, classes) if c == "insulator"]
+    queue = [r for r in insulators if any(shares_edge(r[3], s, eps) or boxes_overlap(r[3], s, eps) for s in semiconductors)]
+    reached = {r[0] for r in queue}
+    while queue:
+        current = queue.pop(0)
+        for r in insulators:
+            if r[0] not in reached and shares_edge(current[3], r[3], eps):
+                reached.add(r[0])
+                queue.append(r)
+    return reached
 
 
 def _box3(d: object) -> Box3 | None:
@@ -1035,13 +1052,92 @@ def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     issues.extend(_device_issues(raw, dimension, misplaced, box))
     issues.extend(_solve_issues(raw, dimension))
     issues.extend(_model_issues(raw, dimension))
+    issues.extend(_coordinate_issues(raw, dimension))
+    issues.extend(_charge_issues(raw, dimension))
     device = raw.get("device")
-    gate = device.get("gate") if dimension == 3 and isinstance(device, dict) else None
+    gate = device.get("gate") if dimension in (2, 3) and isinstance(device, dict) else None
+    # H-10b(멀티셀 M1, 사람 결정 Q1 = A, 2026-12-03): 2D 원통·전하 구조의 gate 스윕은 from ≠ 0을 받는다(runner가 스윕 시작 전에 열평형을 gate = from에서 다시 푼다, 떠 있는 몸체 축적 회피)
+    gate_restart = dimension == 2 and _gate_restart(raw, gate)
     for i, sweep, start, *_ in _sweeps(raw):
+        on_gate = gate is not None and sweep.get("contact") == gate
         # H-10: 3D gate 스윕만 음의 시작을 받는다(runner가 열평형에서 from까지 ramp한다). 1D·2D와 다른 전극은 그대로다.
-        negative_gate = start is not None and start < 0 and gate is not None and sweep.get("contact") == gate
-        if start is not None and start != 0 and not negative_gate:
+        negative_gate = start is not None and start < 0 and dimension == 3 and on_gate
+        if start is not None and start != 0 and not negative_gate and not (gate_restart and on_gate):
             issues.append(Issue(f"solve.{i}.sweep.from", f"스윕은 from 0 V만(열평형에서 시작) 받는다: {_alias(sweep, 'from', 'start')!r}"))
+    return issues
+
+
+def _gate_restart(raw: dict, gate: object) -> bool:
+    """H-10b 조건: gate 전극 type이 oxide이고 구조가 원통 좌표이거나 charges가 비지 않았다."""
+    contact = next((d for _, d in _items(raw, "contacts") if gate is not None and d.get("name") == gate), None)
+    charged = isinstance(raw.get("charges"), list) and len(raw["charges"]) > 0
+    return contact is not None and contact.get("type") == "oxide" and (raw.get("coordinates") == "cylindrical" or charged)
+
+
+def _box_eps(raw: dict) -> float:
+    """읽을 수 있는 2D 영역 상자의 길이 허용치(``_geometry_2d``와 같은 소자 길이 상대값). 영역이 없으면 0."""
+    boxes = [r[3] for r in _region_boxes(raw)]
+    if not boxes:
+        return 0.0
+    return _LENGTH_REL_TOL * max(max(b[a][1] for b in boxes) - min(b[a][0] for b in boxes) for a in (0, 1))
+
+
+def _coordinate_issues(raw: dict, dimension: object) -> list[Issue]:
+    """원통 좌표(``coordinates: cylindrical``): 2D, DEVSIM 내장 메셔, x ≥ 0(반지름), 축 위 전극 없음."""
+    if raw.get("coordinates") != "cylindrical":
+        return []
+    issues: list[Issue] = []
+    if dimension != 2:
+        issues.append(Issue("coordinates", "원통 좌표는 dimension 2에서만 쓴다"))
+    if _mesher(raw) == "gmsh":
+        issues.append(Issue("mesh.mesher", "원통 좌표는 DEVSIM 내장 메셔만 쓴다(mesh.mesher를 빼라)"))
+    eps = _box_eps(raw)
+    for section in ("regions", "doping", "charges", "contacts"):
+        for i, d in _items(raw, section):
+            x = _lenient(_extent, d.get("x"))
+            if x is None:
+                continue
+            start = x[0] if isinstance(x, tuple) else x
+            if start < -eps:
+                issues.append(Issue(f"{section}.{i}.x", "원통 좌표에서 x는 반지름이다: 0 이상이어야 한다(축은 x = 0)"))
+            elif section == "contacts" and not isinstance(x, tuple) and abs(x) <= eps:
+                issues.append(Issue(f"contacts.{i}.x", "축(x = 0) 위 전극은 넓이가 0이다"))
+    return issues
+
+
+def _charge_issues(raw: dict, dimension: object) -> list[Issue]:
+    """고정 전하(``charges``): 2D, DEVSIM 내장 메셔, 있는 절연체 영역, 그 영역 상자 안. 겹치는 상자는 더한다.
+
+    끝점이 메쉬 노드 위에 있는지는 ``_geometry_2d``가 도핑과 같은 규칙(D-5)으로 본다.
+    """
+    if raw.get("charges") is None:
+        return []
+    if dimension != 2:
+        return [Issue("charges", "charges는 2D에서만 쓴다")]
+    issues: list[Issue] = []
+    if _mesher(raw) == "gmsh":
+        issues.append(Issue("charges", "charges는 DEVSIM 내장 메셔에서만 쓴다"))
+    names = {_name(d) for _, d in _items(raw, "regions")}
+    owners = {name: (box, _material_class(material)) for _, name, material, box in _region_boxes(raw)}
+    eps = _box_eps(raw)
+    for i, d in _items(raw, "charges"):
+        region = d.get("region")
+        if not isinstance(region, str):
+            continue
+        if region not in names:
+            issues.append(Issue(f"charges.{i}.region", f"없는 영역 '{region}'을 가리킨다"))
+            continue
+        if region not in owners:
+            continue
+        box, kind = owners[region]
+        if kind not in (None, "insulator"):
+            issues.append(Issue(f"charges.{i}.region", f"고정 전하는 절연체 영역에만 둔다: '{region}'"))
+        for a, axis in enumerate(("x", "y")):
+            interval = _lenient(_interval, d.get(axis))
+            if interval is not None and (interval[0] < box[a][0] - eps or interval[1] > box[a][1] + eps):
+                issues.append(
+                    Issue(f"charges.{i}.{axis}", f"전하 구간 {_span(interval)}이 영역 '{region}' 밖으로 나간다(영역 {_span(box[a])})")
+                )
     return issues
 
 
@@ -1091,7 +1187,8 @@ def _z_layer_count(z: dict) -> int | float | None:
 def _device_issues(raw: dict, dimension: object, misplaced: set[int], box: bool = False) -> list[Issue]:
     """``device``(소자 종류와 전극 역할) 규칙. 기하가 필요한 규칙(채널 길이, gate 덮음)은 ``_mosfet_issues``다.
 
-    3D 상자 모드(``box``)에서는 body를 생략할 수 있다(V1).
+    3D 상자 모드(``box``)에서는 body를 생략할 수 있다(V1). 2D에서 gate가 수직 선분(x가 값, y가 구간)인
+    얇은 막 셀도 body를 생략할 수 있다(몸체 접촉이 없다).
     """
     device = raw.get("device")
     if dimension not in (1, 2, 3) or (device is not None and not isinstance(device, dict)):
@@ -1122,11 +1219,13 @@ def _device_issues(raw: dict, dimension: object, misplaced: set[int], box: bool 
     for i, d in _items(raw, "contacts"):
         if _name(d) is not None:
             contacts.setdefault(d["name"], (i, d))
+    gate = contacts.get(device["gate"]) if isinstance(device.get("gate"), str) else None
+    thin_film = dimension == 2 and gate is not None and _vertical_segment(gate[1])
     roles: dict[str, str] = {}
     for role in _ROLES:
         name = device.get(role)
         if name is None:
-            if not (box and role == "body"):
+            if not ((box or thin_film) and role == "body"):
                 issues.append(Issue(f"device.{role}", f"mosfet은 {role} 전극 이름이 필요하다"))
         elif isinstance(name, str) and name not in contacts:
             issues.append(Issue(f"device.{role}", f"없는 전극 '{name}'을 가리킨다"))
@@ -1147,6 +1246,12 @@ def _device_issues(raw: dict, dimension: object, misplaced: set[int], box: bool 
         elif index in misplaced:
             issues.append(Issue(f"device.{role}", f"{role} 전극은 반도체 영역의 ohmic 전극이어야 한다: 전극 '{name}'(contacts.{index})은 반도체 영역 경계에 없다"))
     return issues
+
+
+def _vertical_segment(contact: dict) -> bool:
+    """전극이 수직 선분(x가 값, y가 구간)이다."""
+    segment = segment_of(_lenient(_extent, contact.get("x")), _lenient(_extent, contact.get("y")))
+    return segment is not None and segment[0] == 0
 
 
 def _mosfet_issues(structure: Structure) -> list[Issue]:
@@ -1236,9 +1341,11 @@ def _model_issues(raw: dict, dimension: object) -> list[Issue]:
     if not (isinstance(models, list) and all(isinstance(m, str) for m in models)):
         return []  # 형이 틀린 목록은 스키마가 이미 말했다
     # 차원은 그대로 넘긴다(R7). 스키마가 이미 거부한 차원 값이면 2D 기준으로 이름·조합만 본다.
+    # 좌표계는 읽은 값이 cylindrical일 때만 그 값(R12), 아니면 cartesian이다.
+    coordinates = "cylindrical" if raw.get("coordinates") == "cylindrical" else "cartesian"
     issues = [
         Issue(f"physics.models.{suffix}" if suffix else "physics.models", message)
-        for suffix, message in check(models, dimension if dimension in (1, 2, 3) else 2)
+        for suffix, message in check(models, dimension if dimension in (1, 2, 3) else 2, coordinates)
     ]
     if dimension in (1, 2, 3):
         if "continuity" not in models:

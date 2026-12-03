@@ -186,7 +186,7 @@ def _summary_2d(structure: Structure) -> list[str]:
         *(f"  {r.name}: 재료 {r.material}, x {_span(r.x)}, y {_span(r.y)}" for r in structure.regions),
         "도핑:",
         *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, x {_span(d.x)}, y {_span(d.y)}" for d in structure.doping),
-        f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, body {device.body}",
+        f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, body {device.body or '-'}",
         f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, W = {width}",
         *mesh,
         "계면: " + ", ".join(f"{name}({semi}\u2013{insulator})" for name, semi, insulator in interfaces(structure)),
@@ -306,6 +306,9 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_INPUT
     if args.mesh_check and not (structure.dimension == 2 and structure.device is not None and structure.device.kind == "mosfet"):
         print("sim run: --mesh-check는 dimension 2 MOSFET에만 쓴다", file=sys.stderr)
+        return EXIT_USAGE
+    if args.mesh_check and structure.coordinates == "cylindrical":
+        print("sim run: --mesh-check는 원통 좌표 구조에 쓰지 않는다(직교 2D MOSFET에만)", file=sys.stderr)
         return EXIT_USAGE
     out_dir = Path(args.out) / structure.name
     try:

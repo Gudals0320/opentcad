@@ -166,6 +166,8 @@ BOLTZMANN_ONLY: frozenset[str] = frozenset({FERMI_DIRAC, BANDGAP_NARROWING})  # 
 ELEMENT_CURRENT = "continuity.electron_element"
 HOLE_ELEMENT_CURRENT = "continuity.hole_element"
 ELEMENT_CURRENTS: dict[str, str] = {ELEMENT_CURRENT: "요소 전자 전류", HOLE_ELEMENT_CURRENT: "요소 정공 전류"}  # R8이 보는 이름과 문구
+# R12: 원통 좌표(구조 coordinates: cylindrical)에서 검증한 모델(멀티셀 M1 기본 넷).
+CYLINDRICAL_MODELS: frozenset[str] = frozenset({"poisson", "continuity", "srh", "mobility.constant"})
 
 # 접촉·계면 종류(DeviceSpec이 고른다) → 조립 함수("모듈:함수").
 CONTACT_TYPES: dict[str, str] = {
@@ -175,6 +177,7 @@ CONTACT_TYPES: dict[str, str] = {
 INTERFACE_TYPES: dict[str, str] = {
     "semiconductor_insulator": f"{_P}.interfaces:create_potential_continuity",
     "semiconductor_semiconductor": f"{_P}.interfaces:create_carrier_continuity",
+    "insulator_insulator": f"{_P}.interfaces:create_potential_continuity",
 }
 
 
@@ -197,8 +200,11 @@ def entry(name: str) -> Callable | None:
     return getattr(importlib.import_module(module), function)
 
 
-def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
-    """모델 조합을 규칙 R1–R9로 검사한다(R10은 구조 검사가 본다). 돌려주는 값: [(위치 접미사, 까닭)].
+def check(models: Sequence[str], dimension: int, coordinates: str = "cartesian") -> list[tuple[str, str]]:
+    """모델 조합을 규칙 R1–R9와 R12로 검사한다(R10은 구조 검사가 본다). 돌려주는 값: [(위치 접미사, 까닭)].
+
+    R12: ``coordinates``가 cylindrical이면 이 차원에서 쓸 수 있는(R7이 말하지 않은) 모델 가운데
+    ``CYLINDRICAL_MODELS`` 밖의 것마다 거부한다(원통 좌표에서 검증하지 않았다).
 
     접미사는 ``physics.models`` 뒤에 붙는 목록 번호이고, 목록 전체의 문제는 빈 문자열이다.
     같은 문제를 두 번 말하지 않는다: 모르는 이름과 중복은 다른 규칙에서 빼고, 이 차원에서 쓸 수 없는
@@ -237,6 +243,16 @@ def check(models: Sequence[str], dimension: int) -> list[tuple[str, str]]:
         if dimension not in spec.dimensions:
             only = "·".join(f"{d}D" for d in sorted(spec.dimensions))
             issues.append((f"{i}", f"'{spec.name}'는 {only}에서만 쓴다"))
+    if coordinates == "cylindrical":  # R12
+        for i, spec in known:
+            if dimension in spec.dimensions and spec.name not in CYLINDRICAL_MODELS:
+                issues.append(
+                    (
+                        f"{i}",
+                        f"'{spec.name}'는 원통 좌표에서 검증하지 않았다"
+                        "(원통에서는 poisson·continuity·srh·mobility.constant만 쓴다)",
+                    )
+                )
     position = {spec.name: i for i, spec in known}
     usable = {name for name in position if dimension in MODELS[name].dimensions}  # 못 쓰는 모델은 R7이 이미 말했다
     for element, label in ELEMENT_CURRENTS.items():  # R8

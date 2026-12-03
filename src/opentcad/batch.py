@@ -333,12 +333,13 @@ def _check_parallel(jobs: int, threads: int | None) -> None:
 def mesh_targets(children: Sequence[BatchChild]) -> list[str]:
     """``--mesh-check`` 대상: L이 가장 짧은(상대 1e-9로 같은) dimension 2 MOSFET 자식들의 레이블(목록 순서).
 
-    3D 자식은 반분 메쉬가 메모리 한도를 넘어 대상에서 뺀다. dimension 2 MOSFET이 없으면 빈 목록.
+    3D 자식은 반분 메쉬가 메모리 한도를 넘어, 원통 좌표 자식은 반분 비교를 검증하지 않아 대상에서 뺀다.
+    직교 dimension 2 MOSFET이 없으면 빈 목록.
     """
     lengths = {
         child.label: mosfet_geometry(child.structure).L
         for child in children
-        if is_mosfet(child) and child.structure.dimension == 2
+        if is_mosfet(child) and child.structure.dimension == 2 and child.structure.coordinates == "cartesian"
     }
     if not lengths:
         return []

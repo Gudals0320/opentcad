@@ -237,6 +237,18 @@ class Doping(_Strict):
         return v
 
 
+class Charge(_Strict):
+    """절연체 영역의 고정 전하 상자(2D, DEVSIM 내장 메셔). 겹치는 상자는 더한다(validate.py가 영역·축을 본다).
+
+    ``conc``는 부호 있는 elementary charge 농도(cm^-3)다: 전하 밀도 ρ = q·conc이고 0도 받는다.
+    """
+
+    region: Name
+    x: Interval
+    y: Interval
+    conc: float = Field(allow_inf_nan=False)
+
+
 class Contact(_Strict):
     name: Name
     type: Literal["ohmic", "oxide"]
@@ -344,6 +356,8 @@ class Structure(_Strict):
     name: RunName
     dimension: Literal[1, 2, 3]
     temperature: Temperature = 300.0
+    # 좌표계: cylindrical은 2D x를 반지름(축 x = 0), y를 축 방향으로 읽는다(validate.py가 차원·메셔·x ≥ 0을 본다).
+    coordinates: Literal["cartesian", "cylindrical"] = "cartesian"
     device: Device | None = None
     # dimension 3의 z 방향(폭·층). 1D·2D에는 쓰지 않는다(validate.py가 거른다).
     z: ZBlock | None = None
@@ -351,6 +365,7 @@ class Structure(_Strict):
     regions: list[Region] = Field(min_length=1)
     doping: list[Doping] = Field(default_factory=list)
     contacts: list[Contact] = Field(min_length=1)
+    charges: list[Charge] | None = Field(None, min_length=1)
     physics: Physics
     solve: list[SolveStep] = Field(default_factory=list)
     solver: Solver = Field(default_factory=Solver)
@@ -379,6 +394,9 @@ class Structure(_Strict):
         )
 
     @model_serializer(mode="wrap")
-    def _omit_default_z(self, handler):
-        # 생략한 z는 dump에서 빼서 기존 run.json의 structure dump가 바뀌지 않게 한다.
-        return _omit_none(handler(self), self, ("z",))
+    def _omit_defaults(self, handler):
+        # 생략한 z·charges와 기본 좌표계(cartesian)는 dump에서 빼서 기존 run.json의 structure dump가 바뀌지 않게 한다.
+        data = _omit_none(handler(self), self, ("z", "charges"))
+        if self.coordinates == "cartesian":
+            data.pop("coordinates", None)
+        return data
