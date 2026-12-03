@@ -40,7 +40,14 @@ from opentcad.structure import (
     load_structure,
     mosfet_geometry,
 )
-from opentcad.structure.geometry import LENGTH_REL_TOL, contact_faces, region_boxes, region_node_counts
+from opentcad.structure.charge import charge_totals
+from opentcad.structure.geometry import (
+    LENGTH_REL_TOL,
+    contact_faces,
+    insulator_interfaces,
+    region_boxes,
+    region_node_counts,
+)
 from opentcad.structure.mesh import AxisStats, axis_stats, snap
 from opentcad.structure.mesh import axis_nodes as line_nodes
 from opentcad.units import format_length
@@ -158,7 +165,8 @@ def _summary_box(structure: Structure) -> list[str]:
 def _summary_2d(structure: Structure) -> list[str]:
     """2D·3D MOSFET 요약. 3D는 x·y 단면 줄에 z 메쉬·메셔·3D 노드 수를 더하고 W는 z 폭이다.
 
-    3D 상자 모드는 ``_summary_box``다.
+    3D 상자 모드는 ``_summary_box``다. 원통은 첫 줄에 좌표를, 수직 gate 셀(x_j 없음)은 body 없음과(원통이면) W_eff를,
+    절연체-절연체 계면과 고정 전하 상자는 있을 때만 보인다(직교·수평 gate·전하 없는 구조의 출력은 그대로).
     """
     if structure.box3d:
         return _summary_box(structure)
@@ -172,6 +180,8 @@ def _summary_2d(structure: Structure) -> list[str]:
             f"메쉬 {axis}: 선 {len(getattr(structure.mesh, axis))}개, 노드 {len(nodes[axis])}개, "
             f"최소 간격 {found.min_spacing * 1e7:.4g} nm, 최대 이웃비 {found.max_ratio:.4g}"
         )
+    cylindrical = structure.coordinates == "cylindrical"
+    vertical = geometry.x_j is None
     width = f"{geometry.W:g} cm"
     if structure.dimension == 3:
         layers = structure.z.n_layers
@@ -181,15 +191,32 @@ def _summary_2d(structure: Structure) -> list[str]:
         mesh.append("메셔: gmsh")
     if structure.dimension == 3:
         mesh.append(f"3D 노드: {stats['x'].n_nodes * stats['y'].n_nodes * (layers + 1)}개")
+    width_text = f"W_eff = 2π·r = {format_length(geometry.W)}" if cylindrical else f"W = {width}"
+    charges = []
+    if structure.charges:
+        totals, unit = charge_totals(structure), "C" if cylindrical else "C/cm"
+        charges = [
+            "고정 전하:",
+            *(
+                f"  {c.region}: {c.conc:.4g} cm^-3, x {_span(c.x)}, y {_span(c.y)}, 총 {totals[f'charges.{i}']:.4g} {unit}"
+                for i, c in enumerate(structure.charges)
+            ),
+        ]
     return [
+        *(["좌표: 원통(축 x = 0, x = r, y = z)"] if cylindrical else []),
         "영역:",
         *(f"  {r.name}: 재료 {r.material}, x {_span(r.x)}, y {_span(r.y)}" for r in structure.regions),
         "도핑:",
         *(f"  {d.region}: {d.species} {d.profile} {d.conc:.4g} cm^-3, x {_span(d.x)}, y {_span(d.y)}" for d in structure.doping),
-        f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, body {device.body or '-'}",
-        f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, W = {width}",
+        *charges,
+        f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, "
+        f"body {device.body or ('없음' if vertical else '-')}",
+        f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, {width_text}",
         *mesh,
-        "계면: " + ", ".join(f"{name}({semi}\u2013{insulator})" for name, semi, insulator in interfaces(structure)),
+        "계면: "
+        + ", ".join(
+            f"{name}({a}\u2013{b})" for name, a, b in (*interfaces(structure), *insulator_interfaces(structure))
+        ),
         "전극:",
         *(f"  {c.name}: {c.type}, {_position('x', c.x)}, {_position('y', c.y)}" for c in structure.contacts),
     ]

@@ -52,10 +52,14 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
 | `children` | `[{label, path, role}]` |
 | `diagnostics` | 자유 dict(선택, 예: 참조 솔버 edge_spread) |
+| `geometry_check` | 원통 좌표이거나 고정 전하(`structure.charges`)가 있는 실행에만 있는 키(그 밖의 run.json에는 없다). 소자 조립 뒤 기하 검사 값이라 run.json을 닫을 때 쓴다. 원통: `region_volume`·`contact_area`·`interface_area`(이름마다 해석 회전체 값 대비 상대 오차), `node_volume_max`(노드별 Pappus 대 중점 상자 최대 상대 차), `max_rel`(전체 최댓값), physics/cylindrical.md. 전하: `charge_total`(상자마다 총전하 항등식의 상대 오차, physics/fixed_charge.md 식 3) |
 | `provenance` | `{created, wall_time_s, host, versions: {opentcad, devsim\|null, python, numpy, scipy, matplotlib}, engine: {...}\|null}`. `created`·`wall_time_s`는 writer가 채운다 |
 
 `failure`(스윕이 실패한 경우, 아니면 null): `{target_bias, last_converged_bias, last_step, attempts, reason}`,
 `reason`은 `"min_step"`, `"max_retries"`, `"exception: <내용>"` 중 하나.
+H-10b 재시작(아래 "점 번호와 고정 바이어스")이 수렴하지 않으면 `reason`이 `"equilibrium-at-gate"`, `target_bias`가 from이고
+`details: {gate, from, hint}`를 더한다(`hint`는 from을 V_th 쪽으로 옮겨 보라는 안내). 그 스윕만 실패하고 다음 스윕은 나머지와 같이 푼다.
+재시작은 수렴했지만 점 1에 닿기 전 고정 바이어스 ramp가 실패하면 `reason`은 그대로(`min_step`·`max_retries`)이고 같은 `details`를 더한다.
 
 ## `<sweep>.iv.csv`
 
@@ -133,6 +137,7 @@ DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
 
 `units.terminal_current`는 1D가 `A/cm^2`, 2D가 `A/cm`(소자 폭 W = 1 cm당 전류), 3D가 `A`(z 폭 W인 소자 전체 전류)다.
 같은 단면이면 3D 전류는 W × 2D 전류다. `units.edge_current_density`는 모두 `A/cm^2`다.
+원통 좌표 2D(`structure.coordinates: cylindrical`)는 `A`다: 축대칭 적분이 한 바퀴(2π) 전체 전류를 준다(physics/cylindrical.md).
 
 ## 산화막 전극
 
@@ -148,6 +153,13 @@ DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
 `n_requested` = 격자 점 수 + 1. runner는 고정 바이어스를 올린 뒤 스윕 램프를 0 V에서 시작해 from까지 간다.
 그 사이 반분 중간 점은 iv.csv·필드에 쓰지 않고 solver_log에 `point` 빈 칸으로만 남는다. 고정 바이어스 램프의 시도도
 모두 빈 칸이고(점 1은 from에 닿는 시도다), 0 V와 from 사이의 iv.csv 행은 없다.
+
+2D gate 스윕은 원통 좌표이거나 고정 전하가 있고 gate가 oxide이면 from ≠ 0을 받는다(H-10b, 떠 있는 몸체의 축적 회피).
+점 0은 그대로 모든 전극 0 V 열평형이다. 그 뒤 runner는 소자를 다시 조립해 열평형을 gate = from(다른 전극 0 V)에서
+다시 푼다(전위만 -> 켠 모델의 연속 단계 -> 드리프트-확산). 이 시도들은 solver_log에 그 스윕 이름, `point` 빈 칸,
+`contact` = gate, `bias` = from 행으로 남는다. 그다음 고정 바이어스를 0 V에서 올리고, 점 1은 "(고정 바이어스를 모두 건 뒤) gate = from"이며
+격자의 둘째 점부터 점 2, 3, …이다(`bias`가 없어도 점 1은 from, `n_requested` = 격자 점 수 + 1). 다음 스윕은 지금처럼
+0 V 열평형 해에서 점 0부터 푼다. 3D의 H-10 경로는 그대로다.
 
 ## 스윕 선언의 bias·segments·field_points
 
@@ -178,6 +190,17 @@ DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
 - `geometry`: `"box"`. verify의 MOSFET 카드는 이 값이면 전제 P6(평면 벌크 소자) 위반으로 S3-1·2·6·7을 해당 없음으로 둔다.
 - `center`: 채널 가운데 점 `[x, y, z]`(cm). x는 두 n+ 상자 사이 가운데, y·z는 그 x의 Si 상자 가운데다. 리포트의 x–y
   단면은 이 z, 채널 가로(y–z) 단면은 이 x에 가장 가까운 노드 층에서 자른다.
+
+원통 좌표 실행은 `coordinates: "cylindrical"`을 더한다(x = r, y = z, 축 x = 0. 직교 run.json에는 없다).
+2D 수직 gate 셀(gate가 반도체 바깥 절연체 스택의 바깥면 x = 값인 수직 선분, source·drain이 반도체 y 끝면)은 키가 같고 뜻이 아래와 같다.
+- `L`: source·drain n+ 상자 사이 y 간격.
+- `t_ox`: gate x − 반도체 x 위끝 r_s(절연체 스택 전체 두께).
+- `W`: 원통은 W_eff = 2π·r_s(단자 전류 A, S3-3 I_min이 쓴다), 직교는 1.0 cm.
+- `C_ox`: gate 선분 가운데 높이에서 r_s와 gate 사이 절연체 층 k(반지름 r_k → r_{k+1}, 유전율 ε_k)의 직렬 용량/넓이.
+  원통 1/(r_s Σ_k ln(r_{k+1}/r_k)/ε_k)(넓이는 채널 표면 r_s 기준), 직교 1/Σ_k (t_k/ε_k)(한 층이면 ε/t_ox).
+- `roles.body`·`x_j`: null(body 전극과 평면 접합 깊이가 없다). verify의 MOSFET 카드는 x_j가 null이면 전제 P1(Brews L_min)을
+  "x_j 없음(수직 gate 셀)"로 어긴 것으로 보고 S3-1·2·6·7을 해당 없음으로 둔다.
+- `n_a`: 채널 가운데 점의 acceptor 농도 합.
 
 ## mesh-half 하위 실행
 

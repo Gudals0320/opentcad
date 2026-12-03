@@ -62,6 +62,8 @@ PREMISE_IDS = ("P1", "P2", "P3", "P4", "P5")
 # (상자가 아닌 소자의 premises 출력은 P1…P5 그대로다).
 BOX_PREMISE = "P6"
 BOX_VIOLATION = "평면 벌크 소자가 아니다(3D 상자 구조)"
+# 2D 수직 gate 셀(run.json device.x_j null): P1(Brews L_min)을 계산할 수 없어 P1 위반으로 둔다
+X_J_MISSING = "x_j 없음(수직 gate 셀)"
 MESH_HALF = "mesh-half"
 
 
@@ -97,6 +99,8 @@ def brews_l_min(run: Run) -> float:
 
 
 def _p1(run: Run) -> str | None:
+    if run.device["x_j"] is None:  # Brews L_min이 정의되지 않는다(전제 P7은 할 일 9)
+        return X_J_MISSING
     length = run.device["L"] * 1e4
     try:
         l_min = brews_l_min(run)

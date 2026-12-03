@@ -6,7 +6,8 @@
 고정 바이어스(``bias``)가 있으면 선언 순서대로 전극마다 ``ramp``로 올려 점 1로 저장(D-9, D-10) ->
 ``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). 3D gate 스윕의 from이 음이면(H-10) 스윕 ``ramp``는
 0 V(고정 바이어스를 건 해)에서 시작해 from에 닿는 점을 점 1로 저장하고, 그 사이 반분 중간 점은 solver_log에만 남긴다
-(고정 바이어스 ramp의 시도도 모두 point 빈 칸, 점 번호는 ``leading_points``). DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
+(고정 바이어스 ramp의 시도도 모두 point 빈 칸, 점 번호는 ``leading_points``). 2D gate 스윕의 from ≠ 0(H-10b, 원통·전하 구조)은
+점 0을 저장한 뒤 소자를 새로 조립해 열평형을 gate = from에서 다시 풀고(``_restart_at``) 거기서 고정 바이어스·스윕을 2D 규칙으로 잇는다. DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
 3D는 2D와 같은 필드 점 규칙을 따른다. 3D(그리고 2D ``mesh.mesher: gmsh``)는 메쉬를 결과 폴더의 ``mesh.msh``로 쓰고 읽는다.
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import platform
 import shutil
 import types
@@ -51,8 +53,13 @@ EQUILIBRIUM_MAX_ITERATIONS = 50
 EQUILIBRIUM = "equilibrium"
 
 # D-12: 단자 전류는 1D가 단위 넓이당, 2D가 단위 폭당(W = 1 cm), 3D가 소자 전체(W = z 폭)다.
+# 원통 2D는 축대칭 적분이 한 바퀴(2π) 전류를 주므로 A다(physics/cylindrical.md).
 _TERMINAL_CURRENT = {1: "A/cm^2", 2: "A/cm", 3: "A"}
+CYLINDRICAL_TERMINAL_CURRENT = "A"
 MSH_FILE = "mesh.msh"
+# H-10b: gate = from 열평형 재시작이 수렴하지 않은 스윕의 failure reason
+EQUILIBRIUM_AT_GATE = "equilibrium-at-gate"
+RESTART_HINT = "from을 V_th 쪽으로 옮겨 보라(gate = from이 떠 있는 몸체 쪽이면 열평형·고정 바이어스가 수렴하지 않는다)"
 
 
 def run_structure(
@@ -172,6 +179,7 @@ class _Run:
         mosfet = structure.device is not None and structure.device.kind == "mosfet"
         self.geometry = mosfet_geometry(structure) if mosfet else None
         self.info: DeviceInfo
+        self.geometry_check: dict | None = None  # build 뒤에 정해지고 run.json 닫기에서 쓴다(원통·전하 실행만)
         self.state: dict | None = None
         self.writer: RunWriter
         self.failed = False
@@ -192,7 +200,9 @@ class _Run:
             for entry in self.structure.solve:
                 if entry.name not in self._finished:
                     self._finish(entry.name, "failed", _failure(reason))
-            self.writer.close("failed", diagnostics={**self.diagnostics, "failure": {"reason": reason}})
+            self.writer.close(
+                "failed", diagnostics={**self.diagnostics, "failure": {"reason": reason}}, geometry_check=self.geometry_check
+            )
             raise
 
     def _device_meta(self) -> dict:
@@ -200,12 +210,17 @@ class _Run:
 
         3D 상자 모드는 ``W``가 W_eff, ``roles.body``·``x_j``가 null이고 ``geometry: "box"``와 채널 가운데 ``center``(cm)를 더한다.
         새 두 키는 상자 모드에서만 쓴다(늘이기·1D·2D run.json은 바이트 그대로).
+        2D 수직 gate 셀(``x_j`` None)은 ``C_ox``가 절연체 스택 직렬 용량/넓이(``_stack_c_ox``)이고, 원통이면 ``coordinates``를 더한다.
         """
         if self.geometry is None:
             return {"kind": "diode"}
         device, g = self.structure.device, self.geometry
-        gate_material = next(r.material for r in self.structure.regions if r.name == g.gate_region)
-        eps_ox = self.resolved[gate_material]["eps_r"].value * CONSTANTS["eps_0"].value
+        vertical = self.structure.dimension == 2 and g.x_j is None
+        if vertical:
+            c_ox = self._stack_c_ox()
+        else:
+            gate_material = next(r.material for r in self.structure.regions if r.name == g.gate_region)
+            c_ox = self.resolved[gate_material]["eps_r"].value * CONSTANTS["eps_0"].value / g.t_ox
         meta = {
             "kind": "mosfet",
             "channel": device.channel,
@@ -213,7 +228,7 @@ class _Run:
             "L": g.L,
             "t_ox": g.t_ox,
             "W": g.W,
-            "C_ox": eps_ox / g.t_ox,
+            "C_ox": c_ox,
             "x_j": g.x_j,
             "n_a": g.n_a,
             "n_d": g.n_d,
@@ -223,7 +238,30 @@ class _Run:
         if self.structure.box3d:
             meta["geometry"] = "box"
             meta["center"] = list(g.center)
+        if self.structure.coordinates == "cylindrical":
+            meta["coordinates"] = "cylindrical"
         return meta
+
+    def _stack_c_ox(self) -> float:
+        """수직 gate 셀의 C_ox(F/cm^2): gate 선분 가운데 높이에서 반도체 바깥면(r_s)과 gate 사이 절연체 층의 직렬 용량/넓이.
+
+        원통 1/(r_s Σ_k ln(r_{k+1}/r_k)/ε_k)(채널 표면 r_s 기준 넓이), 직교 1/Σ_k (t_k/ε_k). 한 층 직교면 ε/t_ox와 같다(format.md "device").
+        층은 구조 검사(절연체 사슬)가 빈틈 없이 잇는다고 보장한 영역이다.
+        """
+        structure, g = self.structure, self.geometry
+        gate = next(c for c in structure.contacts if c.name == structure.device.gate)
+        radius = next(r.x[1] for r in structure.regions if r.name == g.semiconductor_region)
+        z_mid = 0.5 * (gate.y[0] + gate.y[1])
+        tol = 1e-9 * gate.x
+        series = 0.0
+        for r in structure.regions:
+            if r.x[0] >= radius - tol and r.x[1] <= gate.x + tol and r.y[0] <= z_mid <= r.y[1]:
+                eps = self.resolved[r.material]["eps_r"].value * CONSTANTS["eps_0"].value
+                if structure.coordinates == "cylindrical":
+                    series += radius * math.log(r.x[1] / r.x[0]) / eps
+                else:
+                    series += (r.x[1] - r.x[0]) / eps
+        return 1.0 / series
 
     def _meta(self) -> dict:
         s = self.solver
@@ -270,7 +308,9 @@ class _Run:
                 "potential": "V",
                 "concentration": "cm^-3",
                 "edge_current_density": "A/cm^2",
-                "terminal_current": _TERMINAL_CURRENT[self.structure.dimension],
+                "terminal_current": CYLINDRICAL_TERMINAL_CURRENT
+                if self.structure.coordinates == "cylindrical"
+                else _TERMINAL_CURRENT[self.structure.dimension],
             },
             "current_method": "contact_current",
             "precision": {name: True for name in EXTENDED_PARAMETERS},
@@ -304,19 +344,25 @@ class _Run:
                 self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
         if not usable:
             self.diagnostics["failure"] = {"reason": EQUILIBRIUM}
-        self.writer.close("failed" if self.failed else "ok", diagnostics=self.diagnostics or None)
+        self.writer.close(
+            "failed" if self.failed else "ok", diagnostics=self.diagnostics or None, geometry_check=self.geometry_check
+        )
 
     # 열평형 ---------------------------------------------------------------
 
-    def _equilibrate(self) -> dict | None:
+    def _equilibrate(self, sweep: str = EQUILIBRIUM, contact: str | None = None, bias: float = 0.0) -> dict | None:
         """전위만 -> (켠 모델의 연속 단계) -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None.
 
         연속 단계(B-10, ``assemble.continuation``)가 있으면 전위 전용 solve 뒤 그 모델을 조립하고 단계마다 파라미터를 넣어 풀며
         solver_log에 `equilibrium` 행(contact = 단계 이름, bias = 인자)으로 남긴다. 한 단계라도 수렴하지 않으면 열평형 실패다.
         목록이 비면 이전과 같은 호출만 한다.
+        ``contact``가 있으면(H-10b ``_restart_at``) 그 전극을 ``bias``에 두고 풀며 전위·드리프트-확산 행을 ``sweep`` 이름,
+        점 번호 없이 contact = 그 전극, bias = 그 값으로 남긴다.
         """
         s = self.solver
         assemble.potential_only(self.ds, self.spec)
+        if contact is not None:
+            set_bias(self.ds, self.info.device, contact, bias)
         outcome = self._guarded(
             lambda: extract.dc_solve(
                 self.ds,
@@ -325,7 +371,7 @@ class _Run:
                 maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
             )
         )
-        self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
+        self._record(sweep, None, contact, bias, None, outcome)
         if not outcome.converged:
             return None
         steps = assemble.continuation(self.spec)
@@ -336,27 +382,41 @@ class _Run:
                     for name, value in values.items():
                         self.ds.set_parameter(device=self.spec.device, region=region, name=name, value=value)
                 outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
-                self._record(EQUILIBRIUM, None, step["label"], step["factor"], None, outcome)
+                self._record(sweep, None, step["label"], step["factor"], None, outcome)
                 if not outcome.converged:
                     return None
         assemble.drift_diffusion(self.ds, self.spec)
         outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
-        self._record(EQUILIBRIUM, None, None, 0.0, None, outcome)
+        self._record(sweep, None, contact, bias, None, outcome)
         return extract.solution_values(self.ds, self.info) if outcome.converged else None
 
     def _rebuild(self) -> None:
         """소자를 새로 만들고 열평형을 다시 푼다(``self.state``가 None이면 실패)."""
+        self._fresh_device()
+        self.state = self._equilibrate()
+
+    def _restart_at(self, sweep: str, gate: str, value: float) -> bool:
+        """H-10b: 소자를 새로 만들고 열평형을 gate = ``value``(다른 전극 0 V)에서 푼다. 수렴하면 True.
+
+        ``self.state``(0 V 열평형 해)는 바꾸지 않는다. 다음 스윕은 지금처럼 그 해로 점 0부터 푼다.
+        """
+        self._fresh_device()
+        return self._equilibrate(sweep, gate, value) is not None
+
+    def _fresh_device(self) -> None:
+        """DEVSIM을 초기화하고 실행 시작과 같은 정밀도·스레드 설정으로 소자를 다시 조립한다."""
         self.ds.reset_devsim()
         set_precision(self.ds, True)
         # MKL 스레드(3D)는 시작 값 그대로 두고 threads_available만 지금 값으로 돌린다(B-20).
         configure_threads(self.ds, self.start_threads, dimension=self.structure.dimension)
         self.ds.set_parameter(name="threads_available", value=self.threads)
         self.info = self._build()
-        self.state = self._equilibrate()
 
     def _build(self) -> DeviceInfo:
         msh_path = self.out_dir / MSH_FILE if uses_gmsh(self.structure) else None
-        return build_device(self.ds, self.structure, self.spec, mesh=self.mesh, msh_path=msh_path)
+        info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh, msh_path=msh_path)
+        self.geometry_check = info.geometry_check
+        return info
 
     # 스윕 -----------------------------------------------------------------
 
@@ -367,8 +427,10 @@ class _Run:
         bias = dict(entry.bias) if entry.bias else {}
         offset = leading_points(bias, points[0])
         # H-10: from ≠ 0(3D gate)이면 점 0은 0 V 열평형이고, 스윕 ramp가 0 V에서 시작해 from에 닿는 시도가 점 1이다.
-        negative = points[0] != 0
-        zero = 0.0 if negative else points[0]
+        # H-10b: 2D gate 스윕의 from ≠ 0(원통·전하 구조, 구조 검사가 보장)은 점 0 뒤 gate = from에서 열평형을 다시 푼다.
+        restart = points[0] != 0 and self.structure.dimension == 2 and sweep.contact == self.structure.device.gate
+        negative = points[0] != 0 and not restart
+        zero = 0.0 if points[0] != 0 else points[0]
         fields = _FieldPoints(self, entry.name, points, offset, entry.extract_vth_ss)
 
         def store(point: int, value: float, fixed: bool) -> None:
@@ -390,12 +452,21 @@ class _Run:
                     self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
                     return False
             store(0, zero, fixed=False)
+            details = {"gate": sweep.contact, "from": points[0], "hint": RESTART_HINT}
+            if restart and not self._restart_at(entry.name, sweep.contact, points[0]):
+                failure = {**_failure(EQUILIBRIUM_AT_GATE), "target_bias": points[0], "details": details}
+                self._fail_sweep(entry.name, failure)
+                self._rebuild()  # 다음 스윕이 쓸 소자(0 V 열평형)를 되살린다
+                return self.state is not None
 
             result = self._ramp_bias(entry.name, bias, labeled=not negative)
+            if result is not None and restart:
+                # 점 1에 닿기 전 고정 바이어스 ramp 실패: gate = from이 떠 있는 몸체 쪽이면 여기서 멈춘다(같은 안내)
+                result.failure = {**result.failure, "details": details}
             if result is None:
                 if not negative:
                     start, grid, first = points[0], points[1:], offset + 1
-                    if bias:
+                    if offset:  # 고정 바이어스(D-9) 또는 H-10b 재시작: 점 1 = (from, 고정 바이어스)
                         store(1, points[0], fixed=True)
                 else:  # H-10: 0 V에서 from까지의 반분 중간 점은 solver_log에만 남고, from이 점 1이다.
                     start, grid, first = 0.0, points, offset

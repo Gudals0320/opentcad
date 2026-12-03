@@ -132,6 +132,7 @@ class RunWriter:
         self._meta["provenance"].setdefault("created", datetime.now(timezone.utc).isoformat())
         self._status = "running"
         self._diagnostics = meta.get("diagnostics")
+        self._geometry_check: dict | None = None
         self._children: list[dict] = []
         self._mesh_meta: dict | None = None
         self._contacts: list[str] = []
@@ -195,6 +196,8 @@ class RunWriter:
             "diagnostics": self._diagnostics,
             "provenance": m["provenance"],
         }
+        if self._geometry_check is not None:  # 원통·전하 실행만(그 밖의 run.json은 키 추가 전과 같다)
+            doc["geometry_check"] = self._geometry_check
         tmp = self.path / "run.json.tmp"
         with tmp.open("w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=False, allow_nan=False, indent=2, default=_json_default)
@@ -388,11 +391,14 @@ class RunWriter:
         self._children.append({"label": label, "path": Path(path).as_posix(), "role": role})
         self._flush_meta()
 
-    def close(self, status: str, diagnostics: dict | None = None) -> None:
+    def close(self, status: str, diagnostics: dict | None = None, geometry_check: dict | None = None) -> None:
+        """실행을 닫는다. ``geometry_check``(소자 조립 뒤 기하 검사 값)가 있으면 run.json 끝에 같은 이름의 키로 쓴다."""
         if status not in ("ok", "failed"):
             raise ValueError(f"실행 status는 ok 또는 failed여야 한다: {status!r}")
         self._status = status
         if diagnostics is not None:
             self._diagnostics = diagnostics
+        if geometry_check is not None:
+            self._geometry_check = geometry_check
         self._meta["provenance"]["wall_time_s"] = time.perf_counter() - self._t0
         self._flush_meta()
