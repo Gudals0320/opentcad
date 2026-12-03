@@ -49,4 +49,4 @@ physics:
 solve:
   - name: idvg
     bias: {drain: 0.05 V}
-    sweep: {contact: gate, from: 0 V, to: 1 V, step: 10 mV}
+    sweep: {contact: gate, from: 0 V, to: 1 V, step: 50 mV}
