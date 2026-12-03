@@ -7,7 +7,9 @@
 ``ramp``로 스윕 격자를 따라가며 수렴한 요청 점마다 기록). 3D gate 스윕의 from이 음이면(H-10) 스윕 ``ramp``는
 0 V(고정 바이어스를 건 해)에서 시작해 from에 닿는 점을 점 1로 저장하고, 그 사이 반분 중간 점은 solver_log에만 남긴다
 (고정 바이어스 ramp의 시도도 모두 point 빈 칸, 점 번호는 ``leading_points``). 2D gate 스윕의 from ≠ 0(H-10b, 원통·전하 구조)은
-점 0을 저장한 뒤 소자를 새로 조립해 열평형을 gate = from에서 다시 풀고(``_restart_at``) 거기서 고정 바이어스·스윕을 2D 규칙으로 잇는다. DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
+점 0을 저장한 뒤 소자를 새로 조립해 열평형을 gate = from에서 다시 풀고(``_restart_at``) 거기서 고정 바이어스·스윕을 2D 규칙으로 잇는다.
+고정 바이어스에 oxide 전극(스트링 통과 WL)이 있으면 그 재시작의 전위만 단계에서 그 전극들을 목표의 1/4씩 네 계단으로 올리고(B′)
+뒤의 고정 바이어스 ramp는 나머지(ohmic) 전극만 올린다. DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
 3D는 2D와 같은 필드 점 규칙을 따른다. 3D(그리고 2D ``mesh.mesher: gmsh``)는 메쉬를 결과 폴더의 ``mesh.msh``로 쓰고 읽는다.
@@ -46,6 +48,7 @@ from opentcad.run import extract
 from opentcad.run.device import DeviceInfo, build_device, structure_spec, uses_gmsh
 from opentcad.run.sweep import SolveOutcome, grid, leading_points, ramp
 from opentcad.structure import Structure, mosfet_geometry
+from opentcad.structure.geometry import word_lines
 
 # 두 열평형 solve와 0 V 복원 solve의 반복 상한. 전위만 푸는 단계가 11회 반복하므로(lib-check)
 # 스윕용 ``solver.max_iterations``를 작게 줘도 열평형은 풀린다.
@@ -60,6 +63,17 @@ MSH_FILE = "mesh.msh"
 # H-10b: gate = from 열평형 재시작이 수렴하지 않은 스윕의 failure reason
 EQUILIBRIUM_AT_GATE = "equilibrium-at-gate"
 RESTART_HINT = "from을 V_th 쪽으로 옮겨 보라(gate = from이 떠 있는 몸체 쪽이면 열평형·고정 바이어스가 수렴하지 않는다)"
+# B′: H-10b 재시작의 통과 WL 계단 수와 solver_log contact 칸(전극 이름은 영문자로 시작하므로 겹치지 않는다)
+PASS_STEPS = 4
+PASS_CONTACT = "@pass"
+
+
+class _PassStepFailed(Exception):
+    """B′ 통과 WL 계단 하나가 수렴하지 않았다. ``fraction``은 그 계단의 목표 비율 k/4다."""
+
+    def __init__(self, fraction: float) -> None:
+        super().__init__(fraction)
+        self.fraction = fraction
 
 
 def run_structure(
@@ -240,6 +254,10 @@ class _Run:
             meta["center"] = list(g.center)
         if self.structure.coordinates == "cylindrical":
             meta["coordinates"] = "cylindrical"
+        if g.cell is not None:  # 스트링만: 선택 WL과 WL 이름(y 아래끝 오름차순)
+            contacts = {c.name: c for c in self.structure.contacts}
+            meta["cell"] = g.cell
+            meta["cells"] = sorted(word_lines(self.structure), key=lambda name: contacts[name].y[0])
         return meta
 
     def _stack_c_ox(self) -> float:
@@ -350,7 +368,13 @@ class _Run:
 
     # 열평형 ---------------------------------------------------------------
 
-    def _equilibrate(self, sweep: str = EQUILIBRIUM, contact: str | None = None, bias: float = 0.0) -> dict | None:
+    def _equilibrate(
+        self,
+        sweep: str = EQUILIBRIUM,
+        contact: str | None = None,
+        bias: float = 0.0,
+        passes: dict[str, float] | None = None,
+    ) -> dict | None:
         """전위만 -> (켠 모델의 연속 단계) -> 드리프트-확산 순서로 열평형을 풀고 해를 돌려준다. 수렴하지 않으면 None.
 
         연속 단계(B-10, ``assemble.continuation``)가 있으면 전위 전용 solve 뒤 그 모델을 조립하고 단계마다 파라미터를 넣어 풀며
@@ -358,22 +382,36 @@ class _Run:
         목록이 비면 이전과 같은 호출만 한다.
         ``contact``가 있으면(H-10b ``_restart_at``) 그 전극을 ``bias``에 두고 풀며 전위·드리프트-확산 행을 ``sweep`` 이름,
         점 번호 없이 contact = 그 전극, bias = 그 값으로 남긴다.
+        ``passes``(B′, 통과 WL 전극 → 목표 V)가 있으면 그 전위만 solve 뒤 k = 1..4마다 모든 통과 WL을 목표·k/4에 두고 전위만 다시 풀며
+        solver_log에 contact = ``@pass``, bias = k/4 행으로 남긴다. 한 계단이라도 수렴하지 않으면 ``_PassStepFailed``를 낸다.
         """
         s = self.solver
+
+        def potential() -> SolveOutcome:
+            return self._guarded(
+                lambda: extract.dc_solve(
+                    self.ds,
+                    absolute_error=s.potential_absolute_error,
+                    relative_error=s.relative_error,
+                    maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
+                )
+            )
+
         assemble.potential_only(self.ds, self.spec)
         if contact is not None:
             set_bias(self.ds, self.info.device, contact, bias)
-        outcome = self._guarded(
-            lambda: extract.dc_solve(
-                self.ds,
-                absolute_error=s.potential_absolute_error,
-                relative_error=s.relative_error,
-                maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
-            )
-        )
+        outcome = potential()
         self._record(sweep, None, contact, bias, None, outcome)
         if not outcome.converged:
             return None
+        for k in range(1, PASS_STEPS + 1) if passes else ():
+            fraction = k / PASS_STEPS
+            for name, value in passes.items():
+                set_bias(self.ds, self.info.device, name, value * fraction)
+            outcome = potential()
+            self._record(sweep, None, PASS_CONTACT, fraction, None, outcome)
+            if not outcome.converged:
+                raise _PassStepFailed(fraction)
         steps = assemble.continuation(self.spec)
         if steps:
             assemble.quantum_potential_only(self.ds, self.spec)
@@ -395,13 +433,21 @@ class _Run:
         self._fresh_device()
         self.state = self._equilibrate()
 
-    def _restart_at(self, sweep: str, gate: str, value: float) -> bool:
-        """H-10b: 소자를 새로 만들고 열평형을 gate = ``value``(다른 전극 0 V)에서 푼다. 수렴하면 True.
+    def _restart_at(self, sweep: str, gate: str, value: float, passes: dict[str, float] | None = None) -> dict | None:
+        """H-10b: 소자를 새로 만들고 열평형을 gate = ``value``(다른 전극 0 V, B′면 통과 WL = ``passes``)에서 푼다.
 
+        수렴하면 None, 아니면 failure ``details``에 더할 키(통과 WL 계단 실패면 ``stage``·``fraction``, 그 밖은 빈 dict)다.
         ``self.state``(0 V 열평형 해)는 바꾸지 않는다. 다음 스윕은 지금처럼 그 해로 점 0부터 푼다.
         """
         self._fresh_device()
-        return self._equilibrate(sweep, gate, value) is not None
+        try:
+            return None if self._equilibrate(sweep, gate, value, passes) is not None else {}
+        except _PassStepFailed as failed:
+            return {"stage": "pass-step", "fraction": failed.fraction}
+
+    def _restart_passes(self, bias: dict[str, float]) -> dict[str, float]:
+        """B′: 고정 바이어스 가운데 oxide 전극(스트링 통과 WL)만. 전류가 없어 재시작 열평형에서 곧바로 목표에 둔다."""
+        return {c: v for c, v in bias.items() if self.info.contact_types[c] == "oxide"}
 
     def _fresh_device(self) -> None:
         """DEVSIM을 초기화하고 실행 시작과 같은 정밀도·스레드 설정으로 소자를 다시 조립한다."""
@@ -453,13 +499,18 @@ class _Run:
                     return False
             store(0, zero, fixed=False)
             details = {"gate": sweep.contact, "from": points[0], "hint": RESTART_HINT}
-            if restart and not self._restart_at(entry.name, sweep.contact, points[0]):
+            # B′: 재시작이 통과 WL을 목표에 두므로 뒤의 ramp는 나머지 전극만 올린다(passes가 비면 지금 경로 그대로)
+            passes = self._restart_passes(bias) if restart else {}
+            stage = self._restart_at(entry.name, sweep.contact, points[0], passes) if restart else None
+            if stage is not None:
+                details = {"gate": sweep.contact, "from": points[0], **stage, "hint": RESTART_HINT}
                 failure = {**_failure(EQUILIBRIUM_AT_GATE), "target_bias": points[0], "details": details}
                 self._fail_sweep(entry.name, failure)
                 self._rebuild()  # 다음 스윕이 쓸 소자(0 V 열평형)를 되살린다
                 return self.state is not None
 
-            result = self._ramp_bias(entry.name, bias, labeled=not negative)
+            ramped = {c: v for c, v in bias.items() if c not in passes}
+            result = self._ramp_bias(entry.name, ramped, labeled=not negative)
             if result is not None and restart:
                 # 점 1에 닿기 전 고정 바이어스 ramp 실패: gate = from이 떠 있는 몸체 쪽이면 여기서 멈춘다(같은 안내)
                 result.failure = {**result.failure, "details": details}

@@ -364,7 +364,8 @@ def extract_run(run: Run) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": KIND,
-        "device": {key: device[key] for key in ("kind", "channel", "L", "t_ox", "W", "C_ox")},
+        # cell은 스트링 실행(run.json device에 cell이 있을 때)만
+        "device": {key: device[key] for key in ("kind", "channel", "L", "t_ox", "W", "C_ox", "cell") if key in device},
         "i_crit": i_crit,
         "i_floor": i_floor,
         "i_leak": i_leak,
