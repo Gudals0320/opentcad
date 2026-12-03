@@ -4,6 +4,7 @@
 <img>로 넣고, JS·외부 링크·외부 파일이 없다. 동적 문장은 모두 html.escape를 거친다. 카드 값은 유효숫자 4자리 지수 표기(.3e)다.
 소자 종류(run.json device)가 MOSFET이면 그림 묶음·추출값 표·경고 표시를 더하고, 다이오드 출력은 그대로다.
 3D MOSFET(dimension 3)은 채널 가로 단면 맵 둘과 요약의 W·z 층을 더하고 전류 단위(A)는 run.json units에서 읽는다.
+원통 MOSFET(device.coordinates cylindrical)은 단면 맵 축이 r·z이고 W는 W_eff = 2π·r(전류 A)이며, 고정 전하 영역이 있으면 고정 전하 맵을 더한다.
 """
 
 from __future__ import annotations
@@ -321,8 +322,12 @@ def _extraction_section(run: Run, data: MosfetFigureData, cards: list[dict]) -> 
 
     s1, s2, s6 = details("S3-1"), details("S3-2"), details("S3-6")
     device, extract = run.device, data.extract or {}
-    width_note = (f"W = z 폭: 3D 전류는 {data.unit}" if run.meta["dimension"] == 3
-                  else "W = 1 cm: 2D 전류는 폭 1 cm당(A/cm)이다")
+    if run.meta["dimension"] == 3:
+        width_note = f"W = z 폭: 3D 전류는 {data.unit}"
+    elif device.get("coordinates") == "cylindrical":
+        width_note = f"W_eff = 2π·r(반도체 바깥면 둘레): 원통 전류는 한 바퀴 전체({data.unit})다"
+    else:
+        width_note = "W = 1 cm: 2D 전류는 폭 1 cm당(A/cm)이다"
 
     def get(key: str, field: str = "value") -> float | int | None:
         entry = data.entry(key)
@@ -374,7 +379,10 @@ def build_report(run_dir: Path) -> Path:
                          f"(지원: {VERIFY_SCHEMA_VERSION})")
     cards = verify["cards"]
     if run.device["kind"] == "mosfet":
-        data, (figures, captions) = MosfetFigureData.from_run(run), mosfet_figures(run.meta["dimension"])
+        data = MosfetFigureData.from_run(run)
+        figures, captions = mosfet_figures(
+            run.meta["dimension"], fixed_charge=any(r.fixed_charge is not None for r in run.mesh.regions.values()),
+            cylindrical=run.device.get("coordinates") == "cylindrical")
         notes, css, extraction = data.notes, CSS + MOSFET_CSS, _extraction_section(run, data, cards)
     else:
         data, figures, captions = FigureData.from_run(run), FIGURES, CAPTIONS

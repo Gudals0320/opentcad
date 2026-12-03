@@ -215,6 +215,24 @@ def interfaces(structure: Structure) -> list[tuple[str, str, str]]:
     return found
 
 
+def insulator_interfaces(structure: Structure) -> list[tuple[str, str, str]]:
+    """변을 공유하는 (절연체, 절연체) 쌍: (이름 ``<앞 영역>_<뒤 영역>``, 앞 영역, 뒤 영역), 구조 파일 순서.
+
+    2D DEVSIM 내장 메셔(``mesh.mesher`` 기본)에서만 만든다(절연체 사슬은 그 경우만 검사가 받는다). 그 밖은 빈 목록.
+    """
+    if structure.dimension != 2 or structure.mesh.mesher not in (None, "devsim"):
+        return []
+    boxes = _boxes(structure)
+    eps = _eps(boxes)
+    regions = structure.regions
+    return [
+        (f"{regions[a].name}_{regions[b].name}", regions[a].name, regions[b].name)
+        for a in range(len(regions))
+        for b in range(a + 1, len(regions))
+        if _class(structure, a) == "insulator" and _class(structure, b) == "insulator" and shares_edge(boxes[a], boxes[b], eps)
+    ]
+
+
 def contact_region(structure: Structure, contact: Contact) -> str:
     """전극이 놓인 영역 이름(ohmic은 반도체, oxide는 절연체 쪽을 먼저 고른다).
 
@@ -348,14 +366,109 @@ def _mosfet_geometry_box(structure: Structure) -> MosfetGeometry:
     )
 
 
+def _vertical_cell(structure: Structure) -> bool:
+    """2D 수직 gate 셀: gate가 수직 선분(x가 값)이고 source·drain이 서로 다른 y의 수평 선분이다.
+
+    평면 소자(source·drain이 같은 윗면)는 gate가 수직이어도 수평 gate 경로가 거부한다(기존 문구).
+    """
+    device = structure.device
+    if structure.dimension != 2 or device is None:
+        return False
+    contacts = {c.name: c for c in structure.contacts}
+    gate, source, drain = (
+        segment_of(contacts[name].x, contacts[name].y) if name in contacts else None
+        for name in (device.gate, device.source, device.drain)
+    )
+    return (
+        gate is not None
+        and gate[0] == 0
+        and source is not None
+        and drain is not None
+        and source[0] == drain[0] == 1
+        and source[1] != drain[1]
+    )
+
+
+def _mosfet_geometry_vertical(structure: Structure) -> MosfetGeometry:
+    """수직 gate 셀(직교·원통 공용) MOSFET 기하: 채널이 y 방향이고 gate는 반도체 바깥 스택의 바깥면에 있다.
+
+    - source·drain: 반도체 영역 y 끝면의 수평 선분. n+ 상자는 수평 gate 경로와 같은 방법으로 고른다.
+    - L: 두 n+ 상자 사이 y 간격. gate 수직 선분은 채널을 덮어야 한다.
+    - t_ox: gate x − 반도체 x 위끝(절연체 스택 전체 두께). W: 원통은 2π·(반도체 x 위끝), 직교는 단위 폭 1 cm.
+    - x_j: None(평면 접합 깊이가 없다), n_a: 채널 가운데 점의 acceptor 합, n_d: source donor 농도.
+    """
+    device = structure.device
+    boxes = _boxes(structure)
+    eps = _eps(boxes)
+    contacts = {c.name: c for c in structure.contacts}
+    semiconductors = [k for k in range(len(boxes)) if _class(structure, k) == "semiconductor"]
+    if device.kind != "mosfet" or len(semiconductors) != 1:
+        raise GeometryError("device", "mosfet 역할과 반도체 영역 하나가 필요하다")
+    semiconductor = structure.regions[semiconductors[0]]
+
+    def n_plus(role: str):
+        contact = contacts[getattr(device, role)]
+        segment = segment_of(contact.x, contact.y)
+        if segment is None or segment[0] != 1 or all(abs(segment[1] - end) > eps for end in semiconductor.y):
+            raise GeometryError(f"device.{role}", f"{role}은 반도체 영역 y 끝면의 수평 선분(y가 값, x가 구간)이어야 한다")
+        _, y, span = segment
+        found = [
+            d
+            for d in structure.doping
+            if d.region == semiconductor.name
+            and d.species == "donor"
+            and overlap(span, d.x) > eps
+            and d.y[0] - eps <= y <= d.y[1] + eps
+        ]
+        if len(found) != 1:
+            raise GeometryError(f"device.{role}", f"{role} 전극에 맞는 n+ 상자를 하나로 정할 수 없다(후보 {len(found)}개)")
+        return found[0], y
+
+    source, source_y = n_plus("source")
+    drain, drain_y = n_plus("drain")
+    channel = (source.y[1], drain.y[0]) if source_y < drain_y else (drain.y[1], source.y[0])
+    length = channel[1] - channel[0]
+    if length <= eps:
+        raise GeometryError("device", f"채널 길이 L이 0 이하다: source n+ 상자와 drain n+ 상자 사이가 {length:.6g} cm")
+
+    gate = contacts[device.gate]
+    _, gate_x, gate_span = segment_of(gate.x, gate.y)
+    radius = semiconductor.x[1]
+    if gate_x <= radius + eps or gate_span[0] > channel[0] + eps or gate_span[1] < channel[1] - eps:
+        raise GeometryError("device.gate", "수직 gate는 채널을 덮는 바깥면의 선분(x가 값)이어야 한다")
+
+    center = (0.5 * (semiconductor.x[0] + semiconductor.x[1]), 0.5 * (channel[0] + channel[1]))
+    n_a = sum(
+        d.conc
+        for d in structure.doping
+        if d.region == semiconductor.name
+        and d.species == "acceptor"
+        and all(span[0] <= c < span[1] for span, c in zip((d.x, d.y), center, strict=True))
+    )
+    return MosfetGeometry(
+        L=length,
+        t_ox=gate_x - radius,
+        W=2 * np.pi * radius if structure.coordinates == "cylindrical" else 1.0,
+        x_j=None,
+        n_a=n_a,
+        n_d=source.conc,
+        gate_region=contact_region(structure, gate),
+        semiconductor_region=semiconductor.name,
+        source_box=(source.x, source.y),
+        drain_box=(drain.x, drain.y),
+    )
+
+
 def mosfet_geometry(structure: Structure) -> MosfetGeometry:
     """채널 길이 L, 산화막 두께 t_ox, 접합 깊이 x_j, 도핑 n_a·n_d를 구조에서 정한다(D-13).
 
     정할 수 없으면(모호하거나 L ≤ 0이거나 t_ox ≤ 0이거나 gate가 채널을 덮지 않으면) ``GeometryError``다.
-    3D 상자 모드는 ``_mosfet_geometry_box``다.
+    3D 상자 모드는 ``_mosfet_geometry_box``, 2D 수직 gate 셀은 ``_mosfet_geometry_vertical``이다.
     """
     if structure.box3d:
         return _mosfet_geometry_box(structure)
+    if _vertical_cell(structure):
+        return _mosfet_geometry_vertical(structure)
     device = structure.device
     boxes = _boxes(structure)
     eps = _eps(boxes)

@@ -11,6 +11,9 @@ Liu 참고값(ΔV_th·DIBL)만 카드와 같은 함수(`verify.analytic.liu_inpu
 전극별 S5-1, V_th·SS 표, S5-4 표)을 쓴다. 전류 단위는 A다(2D 자식 전류 A/cm에 3D 자식 W(cm)를 곱한다).
 나노 배치(kind `nano`, 6단계)는 같은 머리·카드·자식 절에 추출 표(V_th, SS, DIBL, Ion, Ioff, Ion/Ioff, W_eff), 단채널 소자마다
 겹친 lin·sat I_d–V_g(로그), 양자 보정 켬·끔 비교(겹친 I_d–V_g, ΔV_th와 E_1/q, 채널 가운데 n(y) 두 곡선, S6-4)를 쓴다.
+갇힌 전하 배치(kind `trap`, 멀티셀 M1)는 같은 머리·카드·자식 절에 trap 절(쌍마다 conc·V_th·ΔV_th·해석식·ratio·SM1-1·SM1-1d 표,
+planar_limit이면 R0별 ratio_sim·ratio_analytic 표, 쌍의 기준·전하 자식 겹친 I_d–V_g 하나)을 쓴다.
+전류 단위 글자는 자식 run.json `units.terminal_current`에서 읽는다(2D 직교 A/cm, 1D A/cm^2, 원통·3D A).
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -30,7 +33,7 @@ import numpy as np
 from opentcad.physics.impact_ionization import hu_body_current_ratio
 from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.report import figures_batch, figures_compare
-from opentcad.report.figures_batch import LengthPoint, blank, gate_curve
+from opentcad.report.figures_batch import GateCurve, LengthPoint, blank, gate_curve, unit_label
 from opentcad.report.figures_compare import Curve, PointCounts
 from opentcad.report.html import (
     CSS,
@@ -42,13 +45,14 @@ from opentcad.report.html import (
     _card_row,
     _esc,
     _figure,
+    _is_warning,
     _num,
 )
 from opentcad.results import ResultsError, Run, load_batch_meta, load_run
-from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND, NANO_KIND, WIDTH_COMPARE_KIND
+from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND, NANO_KIND, TRAP_KIND, WIDTH_COMPARE_KIND
 from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fixed_bias_rows
 from opentcad.structure import load_structure
-from opentcad.verify.analytic import liu_inputs, liu_reference
+from opentcad.verify.analytic import liu_inputs, liu_reference, trap_inputs
 from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VS_FULLJAC, VTH_L0P50_LIN
 from opentcad.verify.cards_width import S5_1_LIMIT
 from opentcad.verify.compare import compare_currents
@@ -103,7 +107,7 @@ _PAGE_LENGTHS = """<section id="lengths">
 <h2>L 표</h2>
 <div style="overflow-x:auto">
 <table class="wide xwide">
-<thead><tr><th>L (µm)</th><th>V_th(0.05 V) (V)</th><th>V_th(V_DD) (V)</th><th>ΔV_th (mV)</th><th>Liu ΔV_th (mV)</th><th>DIBL (mV/V)</th><th>Liu DIBL (mV/V)</th><th>Ion (A/cm)</th><th>Ioff (A/cm)</th><th>Ion/Ioff</th></tr></thead>
+<thead><tr><th>L (µm)</th><th>V_th(0.05 V) (V)</th><th>V_th(V_DD) (V)</th><th>ΔV_th (mV)</th><th>Liu ΔV_th (mV)</th><th>DIBL (mV/V)</th><th>Liu DIBL (mV/V)</th><th>Ion ($unit)</th><th>Ioff ($unit)</th><th>Ion/Ioff</th></tr></thead>
 <tbody>
 $lengths
 </tbody>
@@ -186,6 +190,16 @@ def _finite(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if math.isfinite(value) else None
+
+
+def _current_unit(batch_dir: Path, children: Iterable[dict]) -> str:
+    """자식 run.json `units.terminal_current`(읽히는 첫 자식). 읽을 자식이 없으면 "-"다."""
+    for child in children:
+        try:
+            return _read_json(batch_dir / child["path"] / "run.json")["units"]["terminal_current"]
+        except (ResultsError, KeyError, TypeError):
+            continue
+    return "-"
 
 
 # Liu 참고값 ----------------------------------------------------------------------------------
@@ -493,34 +507,35 @@ class _FigureSpec:
     """쌓 그림 하나: 자식 한쪽에서 곡선을 읽는 함수와 그리는 함수, HTML alt·설명."""
 
     getter: Callable[[Run, str], Curve]
-    draw: Callable[[Curve | None, Curve | None], bytes]
+    draw: Callable[..., bytes]
+    ylabel: str  # `{unit}` 자리에 자식 run.json units.terminal_current가 들어간다(전류 축만 쓴다)
     alt: str
     caption: str
 
 
 _ID_VG_LIN = _FigureSpec(
     partial(_sweep_curve, role="drain"),
-    partial(figures_compare.overlay, xlabel="$V_g$ (V)", ylabel="$I_d$ (A/cm)", title="Id-Vg (linear)"),
+    partial(figures_compare.overlay, xlabel="$V_g$ (V)", title="Id-Vg (linear)"), "$I_d$ ({unit})",
     "I_d–V_g 켜·끈 겹친 그래프", "I_d–V_g(선형 축).")
 _ID_VG_LOG = _FigureSpec(
     partial(_sweep_curve, role="drain"),
-    partial(figures_compare.overlay, xlabel="$V_g$ (V)", ylabel="$|I_d|$ (A/cm)", title="Id-Vg (log)", log_y=True),
+    partial(figures_compare.overlay, xlabel="$V_g$ (V)", title="Id-Vg (log)", log_y=True), "$|I_d|$ ({unit})",
     "|I_d|–V_g 켜·끈 겹친 로그 그래프", "|I_d|–V_g(로그 축).")
 _IBODY_VG = _FigureSpec(
     partial(_sweep_curve, role="body"),
-    partial(figures_compare.overlay, xlabel="$V_g$ (V)", ylabel="$|I_{body}|$ (A/cm)", title="Ibody-Vg (log)", log_y=True),
+    partial(figures_compare.overlay, xlabel="$V_g$ (V)", title="Ibody-Vg (log)", log_y=True), "$|I_{body}|$ ({unit})",
     "|I_body|–V_g 켜·끈 겹친 로그 그래프", "|I_body|–V_g(로그 축).")
 _IV_LOG = _FigureSpec(
     _sweep_curve,
-    partial(figures_compare.overlay, xlabel="$V$ (V)", ylabel="$|I|$ (A/cm$^2$)", title="I-V (log)", log_y=True),
+    partial(figures_compare.overlay, xlabel="$V$ (V)", title="I-V (log)", log_y=True), "$|I|$ ({unit})",
     "|I|–V 켜·끈 겹친 로그 그래프", "스윕 전극 전류 |I|–V(로그 축).")
 _PSI_X = _FigureSpec(
     _equilibrium_potential,
-    partial(figures_compare.overlay, xlabel="$x$ ($\\mu$m)", ylabel="$\\psi$ (V)", title="equilibrium"),
+    partial(figures_compare.overlay, xlabel="$x$ ($\\mu$m)", title="equilibrium"), "$\\psi$ (V)",
     "열평형 전위 켜·끈 겹친 그래프", "열평형 전위 ψ(x). x는 µm.")
 _INTERFACE_N = _FigureSpec(
     _interface_profile,
-    partial(figures_compare.overlay, xlabel="$y$ (nm)", ylabel="$n$ (cm$^{-3}$)", title="n(y) at interface column", log_y=True),
+    partial(figures_compare.overlay, xlabel="$y$ (nm)", title="n(y) at interface column", log_y=True), "$n$ (cm$^{-3}$)",
     "계면 근처 n(y) 켜·끈 겹친 로그 그래프",
     f"마지막 점에서 계면 채널 가운데 노드 열의 n(y)(계면에서 {INTERFACE_WINDOW_CM * NM_PER_CM:g} nm 까지, 로그 축).")
 
@@ -568,6 +583,8 @@ def _entry_figures(runs: dict[str, tuple[Run | None, str | None]], solves: dict[
     """compare 항목 하나의 겹친 곡선 그림. 못 읽은 쪽은 그리지 않고 그 까닭을 그림 아래에 적는다(둘 다 없으면 그림이 빈다)."""
     figures = []
     bias = _bias_text(runs, solves)
+    # 두 자식은 같은 구조라 단위가 같다. 둘 다 못 읽으면 그림이 비어 라벨을 쓰지 않는다.
+    unit = next((run.meta["units"]["terminal_current"] for run, _ in runs.values() if run is not None), "")
     for spec in FIGURE_SPECS.get((entry["model"], bool(entry.get("invariant"))), ()):
         curves: dict[str, Curve | None] = {}
         reasons = []
@@ -582,7 +599,8 @@ def _entry_figures(runs: dict[str, tuple[Run | None, str | None]], solves: dict[
             if why:
                 reasons.append(why)
         caption = f"{entry['off']} → {entry['on']}: {spec.caption}{bias} 끈 점·실선, 켬 x·파선."
-        figures.append(_figure(spec.draw(curves["off"], curves["on"]), (spec.alt, caption), "; ".join(reasons)))
+        svg = spec.draw(curves["off"], curves["on"], ylabel=spec.ylabel.replace("{unit}", unit_label(unit)))
+        figures.append(_figure(svg, (spec.alt, caption), "; ".join(reasons)))
     return figures
 
 
@@ -1214,6 +1232,155 @@ def _nano_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) ->
     )
 
 
+# 갇힌 전하(멀티셀 M1) ----------------------------------------------------------------------
+
+TRAP_PAGE = Template(_PAGE_HEAD + "$trap\n" + _PAGE_CHILDREN)
+# 12열 쌍 표: 좁은 열에서 한글 낱말이 글자마다 꺾이지 않게 하고 가로로 민다(BATCH_CSS와 같은 overflow-x 상자 안). trap 페이지에만 더한다.
+TRAP_CSS = "table.trap{min-width:68rem}\ntable.trap th,table.trap td{word-break:keep-all}\n"
+MISSING = "값 없음"
+TRAP_VALUES = ("vth_ref", "vth", "dvth", "dvth_analytic", "ratio")  # batch-extract.json 쌍 행에서 표에 싣는 값(열 순서)
+COORDINATES = {"cartesian": "직교", "cylindrical": "원통"}
+
+
+def _value_cell(value: object) -> str:
+    """숫자 칸. 값이 없으면 "값 없음" 배지다(까닭은 그 행의 까닭 칸)."""
+    number = _finite(value)
+    return _cell(number) if number is not None else f'<td>{_badge("na", MISSING)}</td>'
+
+
+def _trap_conc(batch_dir: Path, children: dict[str, dict], label: str) -> tuple[float | None, str | None]:
+    """전하 자식 run.json의 전하 상자 농도(cm^-3)와 못 읽은 까닭. 추출·카드와 같은 `analytic.trap_inputs`로 읽는다."""
+    child = children.get(label)
+    if child is None:
+        return None, f"{label}: 자식이 없다"
+    try:
+        inputs = trap_inputs(_read_json(batch_dir / child["path"] / "run.json"))
+    except ResultsError as exc:
+        return None, f"{label}: {exc.reason}"
+    if "error" in inputs:
+        return None, f"{label}: {inputs['error']}"
+    return inputs["conc"], None
+
+
+def _trap_judge(cards: dict[str, dict], card_id: str) -> str:
+    """쌍 행의 SM1-1·SM1-1d 칸: verify.json 카드의 판정 배지와 값 |ratio − 1|. 까닭은 카드 절이 보인다."""
+    card = cards.get(card_id)
+    if card is None:
+        return f'<td>{_badge("na", "해당 없음")}<small>verify.json에 이 카드가 없다</small></td>'
+    kind, label = STATUS_LABEL[card["passed"]]
+    if card["passed"] is False and _is_warning(card):
+        kind, label = "warn", "경고"
+    value = _finite(card.get("value"))
+    return f'<td>{_badge(kind, label)}{"" if value is None else f"<small>|ratio − 1| = {_num(value)}</small>"}</td>'
+
+
+def _trap_missing(row: dict) -> list[str]:
+    """쌍 행에서 값이 없는 표 열의 키."""
+    return [key for key in TRAP_VALUES if _finite(row.get(key)) is None]
+
+
+def _trap_row(batch_dir: Path, children: dict[str, dict], row: dict, cards: dict[str, dict]) -> str:
+    """쌍 하나의 표 행. 값은 batch-extract.json 쌍 행에서 읽기만 하고, 없는 값은 "값 없음"과 까닭 칸이다.
+
+    '까닭' 칸은 값 없음·판정 못 함의 까닭만 보인다. 값이 다 있는 쌍의 추출 경고(예: SS 창)는 `_trap_notes`가 보인다.
+    """
+    charged = str(row.get("charged"))
+    conc, conc_why = _trap_conc(batch_dir, children, charged)
+    missing = _trap_missing(row)
+    reasons = [*(row.get("errors") or [] if missing else []), *(f"전제 밖: {premise}" for premise in row.get("premises") or [])]
+    if missing:
+        reasons.append("batch-extract.json에 값이 없다: " + ", ".join(missing))
+    conc_cell = _cell(conc) if conc is not None else f'<td>{_badge("na", MISSING)}<small>{_esc(conc_why)}</small></td>'
+    return (f'<tr><th scope="row">{_esc(charged)}</th><td>{_esc(row.get("reference"))}</td>'
+            f'<td>{COORDINATES.get(row.get("coordinates"), "-")}</td>{conc_cell}'
+            + "".join(_value_cell(row.get(key)) for key in TRAP_VALUES)
+            + f'{_trap_judge(cards, f"SM1-1/{charged}")}{_trap_judge(cards, f"SM1-1d/{charged}")}'
+            f'<td>{_esc("; ".join(reasons) or "-")}</td></tr>')
+
+
+def _trap_notes(rows: list[dict]) -> str:
+    """값이 다 있는 쌍의 추출 경고를 쌍 레이블과 문구로 보이는 '추출 참고' 목록(없으면 빈 글)."""
+    items = [f"<li>{_esc(row.get('charged'))}: {_esc(error)}</li>" for row in rows if not _trap_missing(row) for error in row.get("errors") or []]
+    return "<h3>추출 참고</h3>\n<ul>\n" + "\n".join(items) + "\n</ul>" if items else ""
+
+
+def _trap_planar(block: dict, rows: list[dict]) -> str:
+    """평면 극한 소절: 원통 쌍마다 R0(nm)·ratio_sim·ratio_analytic과 그 둘의 상대차(SM1-3 값의 항)."""
+
+    def label(index: object) -> str:
+        known = isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(rows)
+        return str(rows[index].get("charged")) if known else f"쌍 {index}"
+
+    body = []
+    for entry in block.get("cylindrical") or []:
+        sim, analytic = _finite(entry.get("ratio_sim")), _finite(entry.get("ratio_analytic"))
+        gap = None if sim is None or not analytic else sim / analytic - 1.0
+        body.append(f'<tr><th scope="row">{_esc(label(entry.get("pair")))}</th>{_value_cell(_scaled(entry.get("r0"), NM_PER_CM))}'
+                    f"{_value_cell(sim)}{_value_cell(analytic)}{_value_cell(gap)}</tr>")
+    base = block.get("cartesian")
+    base_text = "직교 기준 쌍이 없다" if base is None else f"직교 기준 쌍: {label(base)}"
+    notes = "".join(f'\n<p class="note">{_esc(error)}</p>' for error in block.get("errors") or [])
+    head = _headers("원통 쌍(전하 자식)", "R0 (nm)", "ratio_sim", "ratio_analytic", "ratio_sim/ratio_analytic − 1")
+    return ("<h3>평면 극한(SM1-3)</h3>\n"
+            '<p class="sub">ratio_sim = ΔV_th(원통)/ΔV_th(직교), ratio_analytic = 해석식끼리의 같은 비. R0는 채널 안쪽 반지름. '
+            f"{_esc(base_text)}.</p>\n"
+            + _table(head, "\n".join(body) or '<tr><td colspan="5">원통 쌍이 없다</td></tr>') + notes)
+
+
+def _legend_name(label: str) -> str:
+    """그림 범례에 쓸 자식 이름: 그림 안 글자는 ASCII뿐이고 `$`는 mathtext를 열지 않게 막는다."""
+    return label.encode("ascii", "replace").decode("ascii").replace("$", "\\$")
+
+
+def _trap_figure(batch_dir: Path, children: dict[str, dict], rows: list[dict]) -> str:
+    """쌍의 기준·전하 자식 겹친 |I_d|–V_g 하나. 여러 쌍이 같이 쓰는 자식은 한 번만 그리고, 못 그린 자식은 까닭을 적는다."""
+    roles: dict[str, bool] = {}  # 레이블 -> 기준 자식인가(처음 나온 역할)
+    for row in rows:
+        for key, reference in (("reference", True), ("charged", False)):
+            roles.setdefault(str(row.get(key)), reference)
+    curves, reasons = [], []
+    for label, reference in roles.items():
+        run, why = _compare_run(batch_dir, children, label)
+        if run is not None:
+            try:
+                curve = _sweep_curve(run, children[label]["solve"], role="drain")
+                curves.append(GateCurve(_legend_name(label), curve.x, curve.y, run.meta["units"]["terminal_current"], reference))
+            except _READ_ERRORS as exc:
+                why = f"{label}: {_read_reason(exc)}"
+        if why:
+            reasons.append(why)
+    units = ", ".join(dict.fromkeys(curve.unit for curve in curves)) or "-"
+    caption = f"쌍의 기준·전하 자식 |I_d|–V_g(로그 축, {units}). 기준(전하 없는) 자식 점·실선, 전하 자식 x·파선."
+    return _figure(figures_batch.id_vg_trap(curves), ("갇힌 전하 쌍 기준·전하 |I_d|–V_g 겹친 로그 그래프", caption), "; ".join(reasons))
+
+
+def _trap_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) -> str:
+    children = {c["label"]: c for c in meta["children"]}
+    rows = [row for row in extract.get("pairs") or [] if isinstance(row, dict)]
+    by_id = {c["id"]: c for c in cards}
+    block = extract.get("planar_limit")
+    head = _headers("전하 자식", "기준 자식", "좌표계", "conc (cm⁻³)", "V_th 기준 (V)", "V_th (V)", "ΔV_th (V)", "해석식 ΔV_th (V)",
+                    "ratio", "SM1-1", "SM1-1d", "까닭")
+    body = "\n".join(_trap_row(batch_dir, children, row, by_id) for row in rows) or '<tr><td colspan="12">쌍이 없다</td></tr>'
+    parts = [
+        '<section id="trap">', "<h2>갇힌 전하 ΔV_th</h2>",
+        '<p class="sub">ΔV_th = V_th(전하 자식) − V_th(기준 자식)(정전류법), ratio = ΔV_th / 해석식 ΔV_th'
+        "(fixed_charge.md 식 4–6). conc는 전하 상자의 고정 전하 농도(부호 있음).</p>",
+        _table(head, body, "wide xwide trap"),
+        _trap_notes(rows),
+        *([_trap_planar(block, rows)] if isinstance(block, dict) else []),
+        "<h3>겹친 I_d–V_g</h3>", f'<div class="figs">\n{_trap_figure(batch_dir, children, rows)}\n</div>',
+        "</section>",
+    ]
+    stats, _ = _summary(meta, cards)
+    return TRAP_PAGE.substitute(
+        title=_esc(meta["name"]), css=CSS + MOSFET_CSS + BATCH_CSS + COMPARE_CSS + TRAP_CSS,
+        subtitle=f"갇힌 전하 배치 · 쌍 {len(rows)}개 · 평면 극한 {'있음' if isinstance(block, dict) else '없음'}", stats=stats,
+        cards="\n".join(_card_row(c) for c in cards), trap="\n".join(parts),
+        children="\n".join(_child_row(batch_dir, c, {}) for c in meta["children"]),
+    )
+
+
 def _write_report(batch_dir: Path, page: str) -> Path:
     path = batch_dir / "report.html"
     with path.open("w", encoding="utf-8", newline="\n") as fh:
@@ -1237,6 +1404,8 @@ def build_batch_report(batch_dir: Path) -> Path:
         return _write_report(batch_dir, _width_page(batch_dir, meta, extract, cards))
     if extract.get("kind") == NANO_KIND:
         return _write_report(batch_dir, _nano_page(batch_dir, meta, extract, cards))
+    if extract.get("kind") == TRAP_KIND:
+        return _write_report(batch_dir, _trap_page(batch_dir, meta, extract, cards))
     children = {c["label"]: c for c in meta["children"]}
     points, liu_why = _points(batch_dir, children, extract)
     v_dd = _finite(extract.get("v_dd"))
@@ -1253,7 +1422,7 @@ def build_batch_report(batch_dir: Path) -> Path:
         cards="\n".join(_card_row(c) for c in cards),
         lengths="\n".join(_length_row(r, p, liu_why[r["L"]]) for r, p in zip(extract["table"], points, strict=True))
         or '<tr><td colspan="10">L 표가 비었다</td></tr>',
-        problems=problems, figures="\n".join(figures),
+        problems=problems, figures="\n".join(figures), unit=_esc(_current_unit(batch_dir, meta["children"])),
         idvg="\n".join(_idvg_figure(batch_dir, children, extract, r, v_dd) for r in extract["table"])
         or '<p class="note">그림 없음: L 표가 비었다</p>',
         children="\n".join(_child_row(batch_dir, c, extract_rows) for c in meta["children"]),

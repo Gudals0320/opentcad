@@ -8,7 +8,10 @@
 (pos, ps = 다음 간격, ns = 앞 간격)으로 넘겨 DEVSIM이 그 좌표를 그대로 만들게 한다(반분 메쉬는 이 좌표를 이분한 것).
 소자를 두께 ``AIR``의 공기 영역으로 두르고 전극을 영역과 공기 사이 선에 둔다(격자 바깥 경계 선의 전극은 만들어지지
 않는다, ``tests/libs/test_devsim_2d.py``). DEVSIM은 전극을 못 만들어도 오류를 내지 않으므로 소자를 만든 뒤 영역·전극의
-노드 수를 축 노드에서 계산한 예측과 대조한다.
+노드 수를 축 노드에서 계산한 예측과 대조한다. 맞닿은 절연체 쌍(``insulator_interfaces``)에도 전위 연속 계면을 만든다.
+원통 좌표(``coordinates: cylindrical``)는 그 뒤 ``physics.cylindrical.apply``로 축대칭 적분을 걸고 ``_check_cylindrical``이
+회전체 부피·회전면 넓이 항등식을 검사한다(cylindrical.md 식 1–4). 절연체 고정 전하(``charges``)는 전하 영역마다 노드 해
+``FixedCharge``를 넣고 상자마다 총전하 항등식을 검사한다(``_set_fixed_charge``, fixed_charge.md 식 3).
 
 Gmsh 경로(3D, 또는 2D의 ``mesh.mesher: gmsh``): 같은 축 노드로 ``structure.gmsh_mesh.write_msh``가 msh 2.2를 쓰고(3D는 z 폭
 ``z.width``를 ``z.n_layers``층으로 쌓은 Kuhn 사면체) DEVSIM ``create_gmsh_mesh``로 읽는다. 공기 영역은 없다(전극은 msh의
@@ -25,16 +28,17 @@ from __future__ import annotations
 
 import math
 import types
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
-from opentcad.physics import assemble
+from opentcad.physics import assemble, cylindrical, poisson
 from opentcad.physics.assemble import ContactSpec, DeviceSpec, InterfaceSpec, RegionSpec
-from opentcad.physics.params import MATERIAL_CLASS, parse_overrides
-from opentcad.structure import Structure, axis_nodes, gmsh_mesh, interfaces, net_doping
+from opentcad.physics.params import CONSTANTS, MATERIAL_CLASS, parse_overrides
+from opentcad.structure import Structure, axis_nodes, gmsh_mesh, insulator_interfaces, interfaces, net_doping
 from opentcad.structure.box_mesh import BoxMesh
+from opentcad.structure.charge import charge_totals, charged_regions, node_charge_by_box
 from opentcad.structure.geometry import LENGTH_REL_TOL, contact_faces, contact_region, region_boxes
 from opentcad.structure.mesh import bisect, explicit_lines, snap
 
@@ -61,6 +65,12 @@ class DeviceInfo:
     contacts: list[str]
     contact_regions: dict[str, str]
     contact_types: dict[str, str]
+    coordinates: str = "cartesian"
+    # 기하 검사 값. 원통(``_check_cylindrical``): region_volume·contact_area·interface_area(상대 오차), node_volume_max, max_rel.
+    # 고정 전하가 있으면(직교도) charge_total(``_set_fixed_charge``). 둘 다 없으면 None이다.
+    geometry_check: dict | None = None
+    # 0이 아닌 conc 전하 상자가 있는 영역: mesh.npz가 FixedCharge를 쓴다(format.md)
+    fixed_charge_regions: tuple[str, ...] = ()
 
 
 def structure_spec(structure: Structure) -> DeviceSpec:
@@ -83,9 +93,14 @@ def structure_spec(structure: Structure) -> DeviceSpec:
         models=tuple(structure.physics.models),
         regions=tuple(RegionSpec(r.name, r.material) for r in structure.regions),
         contacts=tuple(ContactSpec(c.name, contact_region(structure, c), c.type) for c in structure.contacts),
-        interfaces=tuple(InterfaceSpec(name, "semiconductor_insulator") for name, _, _ in interfaces(structure)),
+        interfaces=(
+            *(InterfaceSpec(name, "semiconductor_insulator") for name, _, _ in interfaces(structure)),
+            *(InterfaceSpec(name, "insulator_insulator") for name, _, _ in insulator_interfaces(structure)),
+        ),
         temperature=structure.temperature,
         overrides=overrides,
+        coordinates=structure.coordinates,
+        charged_regions=charged_regions(structure),
     )
 
 
@@ -201,19 +216,24 @@ def _build_2d(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh
                 lo = hi = grid.snap(axis, value)
             bounds[f"{axis}l"], bounds[f"{axis}h"] = lo, hi
         ds.add_2d_contact(mesh=MESH, name=c.name, region=contact_regions[c.name], material="metal", **bounds)
-    for name, semiconductor, insulator in interfaces(structure):
-        ds.add_2d_interface(mesh=MESH, name=name, region0=semiconductor, region1=insulator)
+    for name, region0, region1 in (*interfaces(structure), *insulator_interfaces(structure)):
+        ds.add_2d_interface(mesh=MESH, name=name, region0=region0, region1=region1)
     ds.finalize_mesh(mesh=MESH)
     ds.create_device(mesh=MESH, device=DEVICE)
 
     _check_nodes(ds, structure, grid, contact_regions)
-    return _finish(ds, structure, spec, contact_regions)
+    if structure.coordinates != "cylindrical":
+        return _finish(ds, structure, spec, contact_regions)
+    cylindrical.apply(ds, DEVICE, [r.name for r in structure.regions])
+    geometry = _check_cylindrical(ds, structure, grid, contact_regions)
+    info = _finish(ds, structure, spec, contact_regions)
+    return replace(info, geometry_check={**geometry, **(info.geometry_check or {})})
 
 
 def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contact_regions: dict[str, str]) -> DeviceInfo:
-    """2D·3D 공통: 반도체 영역의 노드 좌표로 도핑을 넣고 재료 파라미터를 넣는다.
+    """2D·3D 공통: 반도체 영역의 노드 좌표로 도핑을, 전하 영역에 고정 전하를 넣고 재료 파라미터를 넣는다.
 
-    3D는 z도 넘긴다(상자 모드만 쓴다, 늘이기는 z 무관).
+    3D는 z도 넘긴다(상자 모드만 쓴다, 늘이기는 z 무관). 전하가 있으면 ``geometry_check``에 charge_total만 담는다.
     """
     semiconductors = [r.name for r in structure.regions if MATERIAL_CLASS.get(r.material) == assemble.SEMICONDUCTOR]
     axes = (*_AXES, "z") if structure.dimension == 3 else _AXES
@@ -221,6 +241,7 @@ def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contac
         coords = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in axes)
         donors, acceptors = net_doping(structure, region, *coords)
         assemble.set_doping(ds, DEVICE, region, donors, acceptors)
+    charge_total = _set_fixed_charge(ds, structure)
     assemble.set_parameters(ds, spec)
     return DeviceInfo(
         DEVICE,
@@ -229,7 +250,43 @@ def _finish(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, contac
         [c.name for c in structure.contacts],
         contact_regions,
         {c.name: c.type for c in structure.contacts},
+        structure.coordinates,
+        {"charge_total": charge_total} if charge_total else None,
+        tuple(dict.fromkeys(c.region for c in structure.charges or () if c.conc != 0.0)),
     )
+
+
+def _set_fixed_charge(ds: types.ModuleType, structure: Structure) -> dict[str, float]:
+    """전하 영역마다 노드 해 ``FixedCharge``(cm^-3, conc 0이면 0 배열)를 넣고 상자마다 총전하 항등식을 본다(fixed_charge.md 식 3).
+
+    값은 상자마다 Σ q·N_i·V_i / (q·conc·V_상자) − 1(V_i는 실제 적분에 쓰는 노드 부피: 원통 Pappus, 직교 NodeVolume),
+    conc 0 상자는 |Σ q·N_i·V_i|다. 상대 ``GEOMETRY_REL_TOL``을 넘거나 conc 0 상자의 합이 0이 아니면 RuntimeError. 전하가 없으면 빈 dict.
+    """
+    q = CONSTANTS["q"].value
+    expected = charge_totals(structure)
+    volume_model = cylindrical.NODE_VOLUME if structure.coordinates == "cylindrical" else "NodeVolume"
+    out: dict[str, float] = {}
+    for region in charged_regions(structure):
+        x, y = (np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in _AXES)
+        by_box = node_charge_by_box(structure, region, x, y)
+        values = sum(by_box.values(), np.zeros(len(x)))
+        ds.node_solution(device=DEVICE, region=region, name=poisson.FIXED_CHARGE)
+        ds.set_node_values(device=DEVICE, region=region, name=poisson.FIXED_CHARGE, values=[float(v) for v in values])
+        volume = np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=volume_model))
+        for key, conc in by_box.items():
+            total = q * float(np.sum(conc * volume))
+            if expected[key] == 0.0:
+                rel, holds = abs(total), total == 0.0
+            else:
+                rel = total / expected[key] - 1.0
+                holds = abs(rel) <= GEOMETRY_REL_TOL
+            if not holds:
+                raise RuntimeError(
+                    f"전하 상자 '{key}'(영역 '{region}')의 Σ q·N_i·V_i {total!r}이 q·conc·V_상자 {expected[key]!r}와 다르다: "
+                    "fixed_charge.md 식 3을 본다"
+                )
+            out[key] = rel
+    return out
 
 
 def _build_gmsh(ds: types.ModuleType, structure: Structure, spec: DeviceSpec, mesh: str, msh_path: Path) -> DeviceInfo:
@@ -412,3 +469,78 @@ def _check_nodes(ds: types.ModuleType, structure: Structure, grid: _Grid, contac
                 reason = f"{axis} 범위 [{lo!r}, {hi!r}]가 구조 파일 구간 [{interval[0]!r}, {interval[1]!r}]와 다르다"
         if reason is not None:
             raise RuntimeError(f"전극 '{c.name}'가 메쉬 노드를 잡지 못했다: {reason}")
+
+
+def _geometry_rel(where: str, measure: str, value: float, expected: float, equation: str) -> float:
+    """원통 기하 항등식 하나: 상대 오차 value/expected − 1. 절댓값이 ``GEOMETRY_REL_TOL``을 넘으면 RuntimeError(위치·값)."""
+    ratio = value / expected
+    if not abs(ratio - 1.0) <= GEOMETRY_REL_TOL:
+        raise RuntimeError(
+            f"{where}의 {measure} {value!r}이 기대값 {expected!r}와 다르다(비 {ratio!r}): cylindrical.md {equation}를 본다"
+        )
+    return ratio - 1.0
+
+
+def _check_cylindrical(ds: types.ModuleType, structure: Structure, grid: _Grid, contact_regions: dict[str, str]) -> dict:
+    """원통 소자 기하 검사(SM1-2, cylindrical.md 식 1–4). 값은 영역 파라미터(node_volume_model 등)가 가리키는 모델에서 읽는다.
+
+    - 영역마다 Σ 노드 부피 = 회전체 부피(식 1·2), 노드마다 중점 사각형 회전체 부피와의 최대 상대 차(식 2),
+      EdgeCouple 유한·음수 없음(식 3).
+    - 전극마다 Σ SurfaceArea(그 전극 요소 노드) = 회전면 넓이(수평 π(r₂ − r₁)(r₂ + r₁), 수직 2π·r·Δz, 식 4).
+    - 계면마다 양쪽 영역에서 Σ SurfaceArea(그 계면 요소 노드) = 그 노드 구간의 회전면 넓이(식 4: 전극 모서리 노드는
+      계면에서 빠진다).
+    어기면 RuntimeError, 아니면 상대 오차 표를 돌려준다.
+    """
+
+    def values(region: str, parameter: str) -> np.ndarray:
+        model = ds.get_parameter(device=DEVICE, region=region, name=parameter)
+        read = ds.get_edge_model_values if parameter == "edge_couple_model" else ds.get_node_model_values
+        return np.asarray(read(device=DEVICE, region=region, name=model))
+
+    def coords(region: str) -> tuple[np.ndarray, np.ndarray]:
+        return tuple(np.asarray(ds.get_node_model_values(device=DEVICE, region=region, name=a)) for a in _AXES)
+
+    def nodes_of(region: str, **where: str) -> list[int]:
+        return sorted({n for element in ds.get_element_node_list(device=DEVICE, region=region, **where) for n in element})
+
+    out: dict = {"region_volume": {}, "contact_area": {}, "interface_area": {}}
+    node_max = 0.0
+    for r in structure.regions:
+        volume = values(r.name, "node_volume_model")
+        expected = cylindrical.revolved_volume(grid.span("x", r.x), grid.span("y", r.y))
+        out["region_volume"][r.name] = _geometry_rel(f"영역 '{r.name}'", "Σ 노드 부피", float(volume.sum()), expected, "식 2")
+        node_max = max(node_max, float(np.max(np.abs(volume / cylindrical.midpoint_box_volume(*coords(r.name)) - 1.0))))
+        couple = values(r.name, "edge_couple_model")
+        if not (np.all(np.isfinite(couple)) and np.all(couple >= 0.0)):
+            bad = couple[~(np.isfinite(couple) & (couple >= 0.0))]
+            raise RuntimeError(
+                f"영역 '{r.name}'의 EdgeCouple에 유한하지 않거나 음수인 값이 있다({len(bad)}개, 첫 값 {float(bad[0])!r}): cylindrical.md 식 3을 본다"
+            )
+    if not node_max <= GEOMETRY_REL_TOL:
+        raise RuntimeError(f"노드 부피가 중점 사각형 회전체 부피와 최대 상대 {node_max!r} 다르다: cylindrical.md 식 2를 본다")
+    for c in structure.contacts:
+        region = contact_regions[c.name]
+        found = nodes_of(region, contact=c.name)
+        if isinstance(c.x, tuple):
+            expected = cylindrical.annulus_area(grid.span("x", c.x))
+        else:
+            expected = cylindrical.cylinder_area(grid.snap("x", c.x), grid.span("y", c.y))
+        area = float(values(region, "surface_area_model")[found].sum())
+        out["contact_area"][c.name] = _geometry_rel(f"전극 '{c.name}'", "Σ SurfaceArea", area, expected, "식 4")
+    for name, region0, region1 in (*interfaces(structure), *insulator_interfaces(structure)):
+        for region in (region0, region1):
+            found = nodes_of(region, interface=name)
+            x, y = (axis[found] for axis in coords(region))
+            if np.ptp(x) <= grid.tol:  # 수직 계면(r 고정)
+                expected = cylindrical.cylinder_area(float(x[0]), (float(y.min()), float(y.max())))
+            else:
+                expected = cylindrical.annulus_area((float(x.min()), float(x.max())))
+            area = float(values(region, "surface_area_model")[found].sum())
+            out["interface_area"][f"{name}@{region}"] = _geometry_rel(
+                f"계면 '{name}'의 영역 '{region}' 쪽", "Σ SurfaceArea", area, expected, "식 4"
+            )
+    out["node_volume_max"] = node_max
+    out["max_rel"] = max(
+        node_max, *(abs(v) for key in ("region_volume", "contact_area", "interface_area") for v in out[key].values())
+    )
+    return out

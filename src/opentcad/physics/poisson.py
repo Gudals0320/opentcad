@@ -6,7 +6,8 @@ Copyright 2013 DEVSIM LLC, Apache-2.0.
 고친 점: 식·이름은 그대로, 함수가 ds를 첫 인자로 받고 모듈 수준 devsim import가 없다. 함수 이름은 snake_case.
 CreateSiliconPotentialOnly의 "Creating Node Solution Potential" 출력과 CreateOxidePotentialOnly의 같은 출력은 뺐다
 (해가 없으면 만드는 동작은 그대로).
-유도 노트: poisson.md
+절연체 고정 부피 전하(``create_insulator(fixed_charge=True)``)는 원본에 없는 이 저장소의 추가다(fixed_charge.md 식 2).
+유도 노트: poisson.md, fixed_charge.md
 """
 
 from __future__ import annotations
@@ -21,6 +22,9 @@ from opentcad.physics.model_create import (
     create_solution,
     in_node_model_list,
 )
+
+# 절연체 고정 전하 농도(cm^-3) 노드 해 이름. 값은 run/device.py가 structure.charge.node_charge로 넣는다(fixed_charge.md 식 3).
+FIXED_CHARGE = "FixedCharge"
 
 
 def create_potential_only(ds: ModuleType, device: str, region: str) -> None:
@@ -90,8 +94,13 @@ def create_dd_charge(ds: ModuleType, device: str, region: str) -> None:
     )
 
 
-def create_insulator(ds: ModuleType, device: str, region: str, variable_update: str = "default") -> None:
-    """절연체(산화막) 영역의 전계와 Poisson 방정식을 만든다(식 5). 전위 해가 없으면 만든다."""
+def create_insulator(
+    ds: ModuleType, device: str, region: str, variable_update: str = "default", *, fixed_charge: bool = False
+) -> None:
+    """절연체(산화막) 영역의 전계와 Poisson 방정식을 만든다(식 5). 전위 해가 없으면 만든다.
+
+    ``fixed_charge``이면 노드 해 ``FixedCharge``(미리 넣어 둔다)로 노드 항 −q·N_t를 더한다(식 5b, fixed_charge.md 식 2).
+    """
     if not in_node_model_list(ds, device, region, "Potential"):
         create_solution(ds, device, region, "Potential")
 
@@ -101,11 +110,19 @@ def create_insulator(ds: ModuleType, device: str, region: str, variable_update: 
     dfield = "Permittivity*ElectricField"
     create_edge_model(ds, device, region, "PotentialEdgeFlux", dfield)
     create_edge_model_derivatives(ds, device, region, "PotentialEdgeFlux", dfield, "Potential")
+    node_model = ""  # DEVSIM equation의 기본값(노드 항 없음)
+    if fixed_charge:
+        # (식 5b) 고정 부피 전하 노드 항: 반도체 PotentialNodeCharge와 같은 부호(−q·전하 농도), Potential 도함수 0
+        node_model = "PotentialFixedCharge"
+        charge = f"-ElectronCharge*{FIXED_CHARGE}"
+        create_node_model(ds, device, region, node_model, charge)
+        create_node_model_derivative(ds, device, region, node_model, charge, "Potential")
     ds.equation(
         device=device,
         region=region,
         name="PotentialEquation",
         variable_name="Potential",
+        node_model=node_model,
         edge_model="PotentialEdgeFlux",
         variable_update=variable_update,
     )

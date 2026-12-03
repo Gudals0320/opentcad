@@ -1,0 +1,13 @@
+# 긴 게이트 셀 갇힌 전하 목록(SM1-1·SM1-2·SM1-4): 기준 q0과 전하 셋(-2e19, -1e19, +5e18). 실행은 할 일 12(sim batch).
+batch_version: 1
+name: trap-long
+children:
+  - cell-long-q0.yaml
+  - cell-long-qm2e19.yaml
+  - cell-long-qm1e19.yaml
+  - cell-long-qp5e18.yaml
+trap:
+  pairs:
+    - {reference: cell-long-q0.idvg, charged: cell-long-qm2e19.idvg}
+    - {reference: cell-long-q0.idvg, charged: cell-long-qm1e19.idvg}
+    - {reference: cell-long-q0.idvg, charged: cell-long-qp5e18.idvg}

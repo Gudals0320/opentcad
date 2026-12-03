@@ -1,0 +1,11 @@
+# 현실 셀 갇힌 전하 목록(WL 30 nm): 기준 q0과 전하 둘(-1e19, -2e19). SM1-1은 Q1 위반이라 해당 없고 비율만 본다.
+batch_version: 1
+name: trap-short
+children:
+  - cell-short-q0.yaml
+  - cell-short-qm1e19.yaml
+  - cell-short-qm2e19.yaml
+trap:
+  pairs:
+    - {reference: cell-short-q0.idvg, charged: cell-short-qm1e19.idvg}
+    - {reference: cell-short-q0.idvg, charged: cell-short-qm2e19.idvg}

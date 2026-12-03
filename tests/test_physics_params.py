@@ -312,9 +312,19 @@ def test_SiO2는_비유전율만_갖고_DEVSIM_두_이름으로_사상된다():
     r = resolve_material("SiO2")
     assert set(r) == {"eps_r"} and r["eps_r"].value == 3.9
     assert devsim_parameters("SiO2", r, 300.0) == {"Permittivity": 3.9 * 8.85e-14, "ElectronCharge": 1.6e-19}
-    assert MATERIAL_CLASS == {"Si": "semiconductor", "SiO2": "insulator"}
+    assert (MATERIAL_CLASS["Si"], MATERIAL_CLASS["SiO2"]) == ("semiconductor", "insulator")
     overrides, issues = parse_overrides({"SiO2": {"eps_r": 4.2}})
     assert issues == [] and overrides == {"SiO2": {"eps_r": 4.2}}
+
+
+def test_Si3N4는_절연체로_SiO2와_같은_두_DEVSIM_이름에_사상된다():
+    r = resolve_material("Si3N4")
+    assert set(r) == {"eps_r"} and r["eps_r"].value == 7.5 and "Sze" in r["eps_r"].source
+    assert MATERIAL_CLASS["Si3N4"] == "insulator"
+    eps_0, q = CONSTANTS["eps_0"].value, CONSTANTS["q"].value
+    assert devsim_parameters("Si3N4", r, 300.0) == {"Permittivity": r["eps_r"].value * eps_0, "ElectronCharge": q}
+    overrides, issues = parse_overrides({"Si3N4": {"eps_r": -1}})
+    assert overrides == {"Si3N4": {}} and [loc for loc, _ in issues] == ["physics.params.Si3N4.eps_r"]
 
 
 def test_모르는_재료는_devsim_parameters가_거부한다():

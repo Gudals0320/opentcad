@@ -31,6 +31,8 @@ REGION_KEYS = (
     "coords", "edges", "elements", "NodeVolume", "EdgeCouple", "EdgeLength",
     "NetDoping", "Donors", "Acceptors",
 )
+# 있을 때만 쓰는 영역 노드 배열: 절연체 고정 전하 농도(0이 아닌 conc 전하 상자가 있는 영역). 없으면 mesh.npz 바이트 불변이다.
+OPTIONAL_REGION_KEYS = ("FixedCharge",)
 NODE_FIELDS = ("Potential", "Electrons", "Holes", "USRH", "Le")  # Le: density gradient를 켠 영역에만 있다(B-10)
 EDGE_FIELDS = ("ElectronCurrent", "HoleCurrent", "ElectricField")
 
@@ -130,6 +132,7 @@ class RunWriter:
         self._meta["provenance"].setdefault("created", datetime.now(timezone.utc).isoformat())
         self._status = "running"
         self._diagnostics = meta.get("diagnostics")
+        self._geometry_check: dict | None = None
         self._children: list[dict] = []
         self._mesh_meta: dict | None = None
         self._contacts: list[str] = []
@@ -193,6 +196,8 @@ class RunWriter:
             "diagnostics": self._diagnostics,
             "provenance": m["provenance"],
         }
+        if self._geometry_check is not None:  # 원통·전하 실행만(그 밖의 run.json에는 geometry_check 키가 없다)
+            doc["geometry_check"] = self._geometry_check
         tmp = self.path / "run.json.tmp"
         with tmp.open("w", encoding="utf-8") as fh:
             json.dump(doc, fh, ensure_ascii=False, allow_nan=False, indent=2, default=_json_default)
@@ -217,8 +222,8 @@ class RunWriter:
         region_meta = []
         for rname, data in regions.items():
             _check_name("영역", rname)
-            if set(data) != set(REGION_KEYS):
-                raise ValueError(f"영역 {rname}의 배열 키가 {sorted(REGION_KEYS)}와 다르다: {sorted(data)}")
+            if set(data) - set(OPTIONAL_REGION_KEYS) != set(REGION_KEYS):
+                raise ValueError(f"영역 {rname}의 배열 키가 {sorted(REGION_KEYS)}(+선택 {OPTIONAL_REGION_KEYS})와 다르다: {sorted(data)}")
             coords = _as_array(f"{rname}/coords", data["coords"])
             if coords.ndim != 2:
                 raise ValueError(f"{rname}/coords는 (N, dim) 배열이어야 한다")
@@ -227,7 +232,8 @@ class RunWriter:
                 raise ValueError(f"{rname}/edges는 (E, 2) 배열이어야 한다")
             n_nodes, n_edges = coords.shape[0], edges.shape[0]
             expected = {"NodeVolume": n_nodes, "NetDoping": n_nodes, "Donors": n_nodes,
-                        "Acceptors": n_nodes, "EdgeCouple": n_edges, "EdgeLength": n_edges}
+                        "Acceptors": n_nodes, "EdgeCouple": n_edges, "EdgeLength": n_edges,
+                        **{key: n_nodes for key in OPTIONAL_REGION_KEYS if key in data}}
             for key, length in expected.items():
                 arr = _as_array(f"{rname}/{key}", data[key])
                 if arr.shape != (length,):
@@ -385,11 +391,14 @@ class RunWriter:
         self._children.append({"label": label, "path": Path(path).as_posix(), "role": role})
         self._flush_meta()
 
-    def close(self, status: str, diagnostics: dict | None = None) -> None:
+    def close(self, status: str, diagnostics: dict | None = None, geometry_check: dict | None = None) -> None:
+        """실행을 닫는다. ``geometry_check``(소자 조립 뒤 기하 검사 값)가 있으면 run.json 끝에 같은 이름의 키로 쓴다."""
         if status not in ("ok", "failed"):
             raise ValueError(f"실행 status는 ok 또는 failed여야 한다: {status!r}")
         self._status = status
         if diagnostics is not None:
             self._diagnostics = diagnostics
+        if geometry_check is not None:
+            self._geometry_check = geometry_check
         self._meta["provenance"]["wall_time_s"] = time.perf_counter() - self._t0
         self._flush_meta()

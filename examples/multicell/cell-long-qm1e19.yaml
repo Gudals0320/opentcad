@@ -1,0 +1,63 @@
+# M1 멀티셀 긴 게이트 셀(D2, L 0.5 µm)의 원통 축대칭 구조. 좌표: x = r(축 x = 0), y = z(아래로 +). 길이 nm.
+# 기하(D1): core SiO2 r 0-15, 채널 Si 15-25, 터널 SiO2 25-30, 질화막 Si3N4 30-36, 차단 SiO2 36-44 nm.
+# 게이트는 r = 44 nm 바깥면의 z [100, 600] nm, 채널 고리 z 끝면(0, 700 nm)은 ohmic, n+ 1e20이 양끝 100 nm다.
+# 전하 상자: 질화막 x [30, 36] nm, y [100, 600] nm, conc -1e19. q0은 모델만 두고 값은 0이다.
+# 스윕(H-10b): from = round(V_th0 + ΔV_analytic − 여유, 2), to = from + 여유 + 0.15 V, step 10 mV, 드레인 0.05 V.
+#   V_th0 = 0.477 V(records/mc-m1/dvth_table.json, 전하 0), ΔV_analytic = records/mc-m1/analytic.py dvth_cyl, 여유 0.3 V(할 일 6 탐침).
+# 메쉬: records/mc-m1/cell-long.yaml과 같은 선·간격이고 y 0 nm 선 간격만 5 nm에서 2 nm로 바꿨다(99.98 nm 간격 조각 거부, D-4, D-W5-1).
+# 노드 수(sim check): x 145 × y 240. 전류: A(원통 2D, W = 2π·r).
+name: cell-long-qm1e19
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm, spacing: 1 nm}
+    - {at: 15 nm, spacing: 0.2 nm}
+    - {at: 20 nm, spacing: 0.5 nm}
+    - {at: 25 nm, spacing: 0.1 nm}
+    - {at: 30 nm, spacing: 0.25 nm}
+    - {at: 36 nm, spacing: 0.25 nm}
+    - {at: 44 nm, spacing: 0.5 nm}
+  y:
+    - {at: 0 nm, spacing: 2 nm}
+    - {at: 100 nm, spacing: 1 nm}
+    - {at: 350 nm, spacing: 10 nm}
+    - {at: 600 nm, spacing: 1 nm}
+    - {at: 700 nm, spacing: 5 nm}
+
+regions:
+  - {name: core, material: SiO2, x: [0 nm, 15 nm], y: [0 nm, 700 nm]}
+  - {name: ch, material: Si, x: [15 nm, 25 nm], y: [0 nm, 700 nm]}
+  - {name: tox, material: SiO2, x: [25 nm, 30 nm], y: [0 nm, 700 nm]}
+  - {name: nit, material: Si3N4, x: [30 nm, 36 nm], y: [0 nm, 700 nm]}
+  - {name: box, material: SiO2, x: [36 nm, 44 nm], y: [0 nm, 700 nm]}
+
+doping:
+  - {region: ch, species: acceptor, profile: uniform, conc: 1e17, x: [15 nm, 25 nm], y: [0 nm, 700 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [0 nm, 100 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [600 nm, 700 nm]}
+
+charges:
+  - {region: nit, x: [30 nm, 36 nm], y: [100 nm, 600 nm], conc: -1e19}
+
+contacts:
+  - {name: gate, type: oxide, x: 44 nm, y: [100 nm, 600 nm]}
+  - {name: source, type: ohmic, x: [15 nm, 25 nm], y: 0 nm}
+  - {name: drain, type: ohmic, x: [15 nm, 25 nm], y: 700 nm}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 2.43 V, to: 2.88 V, step: 10 mV}

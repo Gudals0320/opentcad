@@ -1,7 +1,9 @@
-"""배치 결과 형식: `batch.json`과 L별·모델 비교·폭 비교·나노 `batch-extract.json`(format.md "배치"·"모델 비교"·"폭 비교"·"나노").
+"""배치 결과 형식: `batch.json`과 L별·모델 비교·폭 비교·나노·갇힌 전하 `batch-extract.json`
+(format.md "배치"·"모델 비교"·"폭 비교"·"나노"·"갇힌 전하(trap)").
 
 L별 추출은 자식 `extract.json`과 I–V를 읽는다. 모델 비교는 `load_run`으로 읽은 자식 결과와 호출자가 넘긴
-다이오드 범위를 쓴다. devsim·verify·report는 가져오지 않는다.
+다이오드 범위를 쓴다. devsim·report는 가져오지 않는다. verify는 갇힌 전하 추출이 해석식 모듈 `verify.analytic`(순수 수식)만
+함수 안에서 가져온다(verify 패키지가 results를 가져오므로 모듈 머리에서 가져오면 순환이다).
 
 batch-extract.json에는 시각·호스트·절대 경로를 넣지 않는다(같은 입력이면 폴더 위치와 병렬 설정이 달라도 바이트가 같다, E-4).
 전압 V, 길이 cm, DIBL mV/V, 전류 A/cm(내부 단위)다.
@@ -38,6 +40,7 @@ BATCH_EXTRACT_KIND = "opentcad.batch-extraction"
 MODEL_COMPARE_KIND = "model_compare"
 WIDTH_COMPARE_KIND = "width_compare"
 NANO_KIND = "nano"
+TRAP_KIND = "trap"
 
 # 기준 길이 2 µm(testing 4단계 ΔV_th(L) = V_th(L) − V_th(2 µm))와 L을 같은 값으로 묶는 상대 허용치
 REFERENCE_LENGTH = 2.0e-4
@@ -855,3 +858,109 @@ def extract_nano(batch_dir: str | Path) -> dict:
 def write_nano_extraction(batch_dir: str | Path) -> Path:
     """나노 batch-extract.json을 원자적으로 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
     return _write_json(Path(batch_dir) / "batch-extract.json", extract_nano(batch_dir))
+
+
+# 갇힌 전하(trap, SM1 카드) ----------------------------------------------------------------
+
+_TRAP_ROLES = ("reference", "charged")
+
+
+def _ratio(numerator: float | None, denominator: float | None) -> float | None:
+    """둘 다 값이고 분모가 0이 아니면 비, 아니면 None."""
+    if numerator is None or denominator is None or denominator == 0.0:
+        return None
+    return numerator / denominator
+
+
+def _trap_block(meta: dict) -> dict:
+    block = meta.get("trap")
+    pairs = block.get("pairs") if isinstance(block, dict) else None
+    if (not isinstance(pairs, list) or not pairs or not isinstance(block.get("planar_limit"), bool)
+            or not all(isinstance(p, dict) and all(isinstance(p.get(k), str) for k in _TRAP_ROLES) for p in pairs)):
+        raise ResultsError("batch.json", 'trap이 {"pairs": [{"reference", "charged"}](하나 이상), "planar_limit": bool} 형식이 아니다')
+    return block
+
+
+def _child_run(batch_dir: Path, children: dict, label: str) -> dict:
+    child = children.get(label)
+    return {} if child is None else _declared_run(batch_dir / child["path"])
+
+
+def _pair_runs(batch_dir: Path, children: dict, entry: dict) -> tuple[dict, dict]:
+    """(charged run.json, 기하를 읽을 run.json). 두 구조는 charges 외에 같으므로(목록 검사) 좌표계·반도체 위치는
+    charged를 못 읽으면 reference에서 읽는다. 해석식은 전하 상자가 있는 charged에서만 읽는다."""
+    charged = _child_run(batch_dir, children, entry["charged"])
+    return charged, charged or _child_run(batch_dir, children, entry["reference"])
+
+
+def _trap_pair(batch_dir: Path, children: dict, entry: dict) -> dict:
+    """쌍 하나: V_th는 두 자식 extract.json, 해석식은 charged run.json에서 `analytic.trap_inputs`(fixed_charge.md 식 4–6)."""
+    from opentcad.verify import analytic  # 모듈 머리 설명: verify 패키지와의 순환을 피한다
+
+    ref, charged = (_width_side(batch_dir, children, entry[role]) for role in _TRAP_ROLES)
+    errors = [f"{role} {entry[role]}: {why}" for role, side in zip(_TRAP_ROLES, (ref, charged), strict=True)
+              for why in side["errors"]]
+    run, geometry = _pair_runs(batch_dir, children, entry)
+    coordinates = _declared_device(geometry).get("coordinates", "cartesian") if geometry else None
+    inputs = analytic.trap_inputs(run)
+    dvth_analytic, premises = None, []
+    if "error" in inputs:
+        errors.append(f"charged {entry['charged']}: 해석식: {inputs['error']}")
+    else:
+        formula = analytic.dvth_cylindrical if coordinates == "cylindrical" else analytic.dvth_planar
+        dvth_analytic = formula(inputs["conc"], inputs["r_a"], inputs["r_b"], inputs["layers"], inputs["r_g"])
+        i_crit = None if ref["i_crit"] is None or charged["i_crit"] is None else (charged["i_crit"], ref["i_crit"])
+        premises = analytic.premises(inputs, i_crit)
+    dvth = None if ref["vth"] is None or charged["vth"] is None else charged["vth"] - ref["vth"]
+    return {
+        "reference": entry["reference"], "charged": entry["charged"], "coordinates": coordinates,
+        "vth_ref": ref["vth"], "vth": charged["vth"], "dvth": dvth, "dvth_analytic": dvth_analytic,
+        "ratio": _ratio(dvth, dvth_analytic), "i_crit": {"reference": ref["i_crit"], "charged": charged["i_crit"]},
+        "premises": premises, "errors": errors,
+    }
+
+
+def _semiconductor_lower(run: dict) -> float | None:
+    """run.json structure의 반도체 영역 x 아래끝(원통이면 채널 안쪽 반지름 R0, cm). 못 읽으면 None."""
+    try:
+        region = _declared_device(run)["semiconductor_region"]
+        return _number(next(r for r in run["structure"]["regions"] if r["name"] == region)["x"][0])
+    except (KeyError, TypeError, IndexError, StopIteration):
+        return None
+
+
+def _trap_planar(batch_dir: Path, children: dict, pairs: list[dict], rows: list[dict]) -> dict:
+    """평면 극한: 원통 쌍마다 ratio_sim = ΔV_cyl/ΔV_cart, ratio_analytic = 해석식끼리의 같은 비, r0 = 반도체 x 아래끝."""
+    cartesian = [i for i, row in enumerate(rows) if row["coordinates"] == "cartesian"]
+    base = rows[cartesian[0]] if len(cartesian) == 1 else None
+    errors = [] if base is not None else [f"직교 쌍이 하나가 아니다({len(cartesian)}개)"]
+    cylindrical = [
+        {"pair": i, "r0": _semiconductor_lower(_pair_runs(batch_dir, children, pairs[i])[1]),
+         "ratio_sim": None if base is None else _ratio(row["dvth"], base["dvth"]),
+         "ratio_analytic": None if base is None else _ratio(row["dvth_analytic"], base["dvth_analytic"])}
+        for i, row in enumerate(rows) if row["coordinates"] == "cylindrical"
+    ]
+    return {"cartesian": cartesian[0] if base is not None else None, "cylindrical": cylindrical, "errors": errors}
+
+
+def extract_trap(batch_dir: str | Path) -> dict:
+    """batch.json `trap` 쌍마다 ΔV_th = V_th(charged) − V_th(reference)와 해석식 비(format.md "갇힌 전하(trap)").
+
+    자식을 못 읽어도 예외 없이 null과 까닭(`errors`)이다. `planar_limit`이면 평면 극한 블록을, 아니면 null을 둔다.
+    batch.json이 없거나 `trap`이 형식에 맞지 않으면 `ResultsError`다.
+    """
+    batch_dir = Path(batch_dir)
+    meta = load_batch_meta(batch_dir)
+    try:
+        block = _trap_block(meta)
+    except ResultsError as exc:
+        raise ResultsError(batch_dir / "batch.json", exc.reason) from None
+    children = {c["label"]: c for c in meta["children"] if isinstance(c, dict) and isinstance(c.get("label"), str)}
+    rows = [_trap_pair(batch_dir, children, pair) for pair in block["pairs"]]
+    return {"schema_version": BATCH_SCHEMA_VERSION, "kind": TRAP_KIND, "pairs": rows,
+            "planar_limit": _trap_planar(batch_dir, children, block["pairs"], rows) if block["planar_limit"] else None}
+
+
+def write_trap_extraction(batch_dir: str | Path) -> Path:
+    """갇힌 전하 batch-extract.json을 원자적으로 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
+    return _write_json(Path(batch_dir) / "batch-extract.json", extract_trap(batch_dir))

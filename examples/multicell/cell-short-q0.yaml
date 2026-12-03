@@ -1,0 +1,62 @@
+# M1 멀티셀 현실 크기 셀(D2 진단, WL 30 nm)의 원통 축대칭 구조. 좌표: x = r(축 x = 0), y = z(아래로 +). 길이 nm.
+# 기하(D1): 긴 셀과 같은 반경 스택. z: n+ 0-40, 게이트 40-70(r = 44 nm 바깥면), n+ 70-110 nm. 질화막은 Si3N4.
+# 전하 상자: 질화막 x [30, 36] nm, y [40, 70] nm, conc 0 (전하 0). q0은 모델만 두고 값은 0이다.
+# 스윕(H-10b): from = round(V_th0 + ΔV_analytic − 여유, 2), to = from + 여유 + 0.15 V, step 10 mV, 드레인 0.05 V.
+#   V_th0 = records/mc-m1/dvth_table.json의 s0 기준, ΔV_analytic = records/mc-m1/analytic.py dvth_cyl, 여유 0.3 V(할 일 6 탐침).
+# 메쉬: records/mc-m1/cell-short.yaml과 같은 선·간격(y 0 nm 간격 2 nm). 전류: A(원통 2D, W = 2π·r).
+# 노드 수(sim check): x 145 × y 117.
+name: cell-short-q0
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm, spacing: 1 nm}
+    - {at: 15 nm, spacing: 0.2 nm}
+    - {at: 20 nm, spacing: 0.5 nm}
+    - {at: 25 nm, spacing: 0.1 nm}
+    - {at: 30 nm, spacing: 0.25 nm}
+    - {at: 36 nm, spacing: 0.25 nm}
+    - {at: 44 nm, spacing: 0.5 nm}
+  y:
+    - {at: 0 nm, spacing: 2 nm}
+    - {at: 40 nm, spacing: 0.5 nm}
+    - {at: 55 nm, spacing: 1 nm}
+    - {at: 70 nm, spacing: 0.5 nm}
+    - {at: 110 nm, spacing: 2 nm}
+
+regions:
+  - {name: core, material: SiO2, x: [0 nm, 15 nm], y: [0 nm, 110 nm]}
+  - {name: ch, material: Si, x: [15 nm, 25 nm], y: [0 nm, 110 nm]}
+  - {name: tox, material: SiO2, x: [25 nm, 30 nm], y: [0 nm, 110 nm]}
+  - {name: nit, material: Si3N4, x: [30 nm, 36 nm], y: [0 nm, 110 nm]}
+  - {name: box, material: SiO2, x: [36 nm, 44 nm], y: [0 nm, 110 nm]}
+
+doping:
+  - {region: ch, species: acceptor, profile: uniform, conc: 1e17, x: [15 nm, 25 nm], y: [0 nm, 110 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [0 nm, 40 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [70 nm, 110 nm]}
+
+charges:
+  - {region: nit, x: [30 nm, 36 nm], y: [40 nm, 70 nm], conc: 0}
+
+contacts:
+  - {name: gate, type: oxide, x: 44 nm, y: [40 nm, 70 nm]}
+  - {name: source, type: ohmic, x: [15 nm, 25 nm], y: 0 nm}
+  - {name: drain, type: ohmic, x: [15 nm, 25 nm], y: 110 nm}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: -0.62 V, to: -0.17 V, step: 10 mV}

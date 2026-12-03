@@ -93,7 +93,7 @@ def test_접촉_계면_종류도_진입_함수로_풀린다():
     import importlib
 
     assert list(CONTACT_TYPES) == ["ohmic", "oxide"]
-    assert list(INTERFACE_TYPES) == ["semiconductor_insulator", "semiconductor_semiconductor"]
+    assert list(INTERFACE_TYPES) == ["semiconductor_insulator", "semiconductor_semiconductor", "insulator_insulator"]
     for target in (*CONTACT_TYPES.values(), *INTERFACE_TYPES.values()):
         module, function = target.split(":")
         assert callable(getattr(importlib.import_module(module), function)), target
@@ -245,6 +245,13 @@ def test_조합_규칙_거부(names, dimension, expected):
 )
 def test_조합_통과(names, dimension):
     assert check(names, dimension) == []
+
+
+def test_R12_원통_좌표는_기본_넷만_받고_density_gradient를_거부한다():
+    base = ["poisson", "continuity", "srh", "mobility.constant"]
+    assert check(base, 2, "cylindrical") == []
+    assert [loc for loc, _ in check([*base, "density_gradient.electron"], 2, "cylindrical")] == ["4"]
+    assert check([*base, "density_gradient.electron"], 2) == []  # 직교는 그대로
 
 
 def test_2D에서는_2D_전용_모델이_통과한다():

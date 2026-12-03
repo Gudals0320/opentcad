@@ -1,0 +1,59 @@
+# M1 평면 극한(SM1-3) 원통 사본: 직교 쌍의 x를 R0 = 1 µm(1000 nm)만큼 옮겼다(r = x + R0, 채널 안쪽 반지름 = R0). coordinates: cylindrical.
+# 기하: 채널 Si 0-10, 터널 SiO2 10-15, 질화막 Si3N4 15-21, 차단 SiO2 21-29 nm(직교 x). 메쉬 y는 긴 셀과 같다(y 0 nm 간격 2 nm, 조각 거부 D-4).
+# 전하 상자: 질화막 x [15, 21] nm(직교 기준), y [100, 600] nm, conc 0 (전하 0). q0은 모델만 두고 값은 0이다.
+# 스윕(H-10b): from = round(V_th0 + ΔV_analytic − 여유, 2), to = from + 여유 + 0.15 V, step 10 mV, 드레인 0.05 V.
+#   V_th0 = records/mc-m1/dvth_table.json(pc0, p01u0, p1u0), ΔV_analytic = 직교 analytic 또는 cylindrical dvth(R0), 여유 0.3 V(할 일 6 탐침).
+# 노드 수(sim check): x 115 × y 240. 전류: 직교면 A/cm, 원통이면 A(W = 2π·r).
+name: planar-r1-q0
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 1000 nm, spacing: 0.2 nm}
+    - {at: 1005 nm, spacing: 0.5 nm}
+    - {at: 1010 nm, spacing: 0.1 nm}
+    - {at: 1015 nm, spacing: 0.25 nm}
+    - {at: 1021 nm, spacing: 0.25 nm}
+    - {at: 1029 nm, spacing: 0.5 nm}
+  y:
+    - {at: 0 nm, spacing: 2 nm}
+    - {at: 100 nm, spacing: 1 nm}
+    - {at: 350 nm, spacing: 10 nm}
+    - {at: 600 nm, spacing: 1 nm}
+    - {at: 700 nm, spacing: 5 nm}
+
+regions:
+  - {name: ch, material: Si, x: [1000 nm, 1010 nm], y: [0 nm, 700 nm]}
+  - {name: tox, material: SiO2, x: [1010 nm, 1015 nm], y: [0 nm, 700 nm]}
+  - {name: nit, material: Si3N4, x: [1015 nm, 1021 nm], y: [0 nm, 700 nm]}
+  - {name: box, material: SiO2, x: [1021 nm, 1029 nm], y: [0 nm, 700 nm]}
+
+doping:
+  - {region: ch, species: acceptor, profile: uniform, conc: 1e17, x: [1000 nm, 1010 nm], y: [0 nm, 700 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [1000 nm, 1010 nm], y: [0 nm, 100 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [1000 nm, 1010 nm], y: [600 nm, 700 nm]}
+
+charges:
+  - {region: nit, x: [1015 nm, 1021 nm], y: [100 nm, 600 nm], conc: 0}
+
+contacts:
+  - {name: gate, type: oxide, x: 1029 nm, y: [100 nm, 600 nm]}
+  - {name: source, type: ohmic, x: [1000 nm, 1010 nm], y: 0 nm}
+  - {name: drain, type: ohmic, x: [1000 nm, 1010 nm], y: 700 nm}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: idvg
+    bias: {drain: 0.05 V}
+    sweep: {contact: gate, from: 0.21 V, to: 0.66 V, step: 10 mV}

@@ -52,10 +52,14 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
 | `children` | `[{label, path, role}]` |
 | `diagnostics` | 자유 dict(선택, 예: 참조 솔버 edge_spread) |
+| `geometry_check` | 원통 좌표이거나 고정 전하(`structure.charges`)가 있는 실행에만 있는 키(그 밖의 run.json에는 없다). 소자 조립 뒤 기하 검사 값이라 run.json을 닫을 때 쓴다. 원통: `region_volume`·`contact_area`·`interface_area`(이름마다 해석 회전체 값 대비 상대 오차), `node_volume_max`(노드별 Pappus 대 중점 상자 최대 상대 차), `max_rel`(전체 최댓값), physics/cylindrical.md. 전하: `charge_total`(상자마다 총전하 항등식의 상대 오차, physics/fixed_charge.md 식 3) |
 | `provenance` | `{created, wall_time_s, host, versions: {opentcad, devsim\|null, python, numpy, scipy, matplotlib}, engine: {...}\|null}`. `created`·`wall_time_s`는 writer가 채운다 |
 
 `failure`(스윕이 실패한 경우, 아니면 null): `{target_bias, last_converged_bias, last_step, attempts, reason}`,
 `reason`은 `"min_step"`, `"max_retries"`, `"exception: <내용>"` 중 하나.
+H-10b 재시작(아래 "점 번호와 고정 바이어스")이 수렴하지 않으면 `reason`이 `"equilibrium-at-gate"`, `target_bias`가 from이고
+`details: {gate, from, hint}`를 더한다(`hint`는 from을 V_th 쪽으로 옮겨 보라는 안내). 그 스윕만 실패하고 다음 스윕은 나머지와 같이 푼다.
+재시작은 수렴했지만 점 1에 닿기 전 고정 바이어스 ramp가 실패하면 `reason`은 그대로(`min_step`·`max_retries`)이고 같은 `details`를 더한다.
 
 ## `<sweep>.iv.csv`
 
@@ -86,6 +90,7 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 | `region/<r>/EdgeCouple` | (E,) | |
 | `region/<r>/EdgeLength` | (E,) | |
 | `region/<r>/NetDoping`, `Donors`, `Acceptors` | (N,) | cm^-3 |
+| `region/<r>/FixedCharge` | (N,) | 절연체 고정 전하 농도 N_t(cm^-3, ρ = q·N_t, physics/fixed_charge.md 식 3). 구조 파일 `charges`에 그 영역의 0이 아닌 conc 상자가 있을 때만 있다(없으면 키 없음) |
 | `contact/<c>/<r>/nodes` | (K,) int64 | 전극이 영역 r에서 차지하는 노드 번호 |
 
 ## `fields/<sweep>/<k:04d>.npz`
@@ -132,6 +137,7 @@ DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
 
 `units.terminal_current`는 1D가 `A/cm^2`, 2D가 `A/cm`(소자 폭 W = 1 cm당 전류), 3D가 `A`(z 폭 W인 소자 전체 전류)다.
 같은 단면이면 3D 전류는 W × 2D 전류다. `units.edge_current_density`는 모두 `A/cm^2`다.
+원통 좌표 2D(`structure.coordinates: cylindrical`)는 `A`다: 축대칭 적분이 한 바퀴(2π) 전체 전류를 준다(physics/cylindrical.md).
 
 ## 산화막 전극
 
@@ -147,6 +153,13 @@ DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
 `n_requested` = 격자 점 수 + 1. runner는 고정 바이어스를 올린 뒤 스윕 램프를 0 V에서 시작해 from까지 간다.
 그 사이 반분 중간 점은 iv.csv·필드에 쓰지 않고 solver_log에 `point` 빈 칸으로만 남는다. 고정 바이어스 램프의 시도도
 모두 빈 칸이고(점 1은 from에 닿는 시도다), 0 V와 from 사이의 iv.csv 행은 없다.
+
+2D gate 스윕은 원통 좌표이거나 고정 전하가 있고 gate가 oxide이면 from ≠ 0을 받는다(H-10b, 떠 있는 몸체의 축적 회피).
+점 0은 그대로 모든 전극 0 V 열평형이다. 그 뒤 runner는 소자를 다시 조립해 열평형을 gate = from(다른 전극 0 V)에서
+다시 푼다(전위만 -> 켠 모델의 연속 단계 -> 드리프트-확산). 이 시도들은 solver_log에 그 스윕 이름, `point` 빈 칸,
+`contact` = gate, `bias` = from 행으로 남는다. 그다음 고정 바이어스를 0 V에서 올리고, 점 1은 "(고정 바이어스를 모두 건 뒤) gate = from"이며
+격자의 둘째 점부터 점 2, 3, …이다(`bias`가 없어도 점 1은 from, `n_requested` = 격자 점 수 + 1). 다음 스윕은 지금처럼
+0 V 열평형 해에서 점 0부터 푼다. 3D의 H-10 경로는 그대로다.
 
 ## 스윕 선언의 bias·segments·field_points
 
@@ -177,6 +190,17 @@ DEVSIM 메셔로 돌린 2D 실행의 파일은 이 키 추가 전과 같다.
 - `geometry`: `"box"`. verify의 MOSFET 카드는 이 값이면 전제 P6(평면 벌크 소자) 위반으로 S3-1·2·6·7을 해당 없음으로 둔다.
 - `center`: 채널 가운데 점 `[x, y, z]`(cm). x는 두 n+ 상자 사이 가운데, y·z는 그 x의 Si 상자 가운데다. 리포트의 x–y
   단면은 이 z, 채널 가로(y–z) 단면은 이 x에 가장 가까운 노드 층에서 자른다.
+
+원통 좌표 실행은 `coordinates: "cylindrical"`을 더한다(x = r, y = z, 축 x = 0. 직교 run.json에는 없다).
+2D 수직 gate 셀(gate가 반도체 바깥 절연체 스택의 바깥면 x = 값인 수직 선분, source·drain이 반도체 y 끝면)은 키가 같고 뜻이 아래와 같다.
+- `L`: source·drain n+ 상자 사이 y 간격.
+- `t_ox`: gate x − 반도체 x 위끝 r_s(절연체 스택 전체 두께).
+- `W`: 원통은 W_eff = 2π·r_s(단자 전류 A, S3-3 I_min이 쓴다), 직교는 1.0 cm.
+- `C_ox`: gate 선분 가운데 높이에서 r_s와 gate 사이 절연체 층 k(반지름 r_k → r_{k+1}, 유전율 ε_k)의 직렬 용량/넓이.
+  원통 1/(r_s Σ_k ln(r_{k+1}/r_k)/ε_k)(넓이는 채널 표면 r_s 기준), 직교 1/Σ_k (t_k/ε_k)(한 층이면 ε/t_ox).
+- `roles.body`·`x_j`: null(body 전극과 평면 접합 깊이가 없다). verify의 MOSFET 카드는 x_j가 null이면 전제 P1(Brews L_min)을
+  "x_j 없음(수직 gate 셀)"로 어긴 것으로 보고 S3-1·2·6·7을 해당 없음으로 둔다.
+- `n_a`: 채널 가운데 점의 acceptor 농도 합.
 
 ## mesh-half 하위 실행
 
@@ -448,6 +472,47 @@ batch.json에 `width_compare`가 없거나 비어 있으면 `ResultsError`다. �
 | S6-2/<lin 구조 이름> | short 항목마다: SS(lin) ≥ 59.3 mV/dec, DIBL ≥ 0, Ion > Ioff. short가 없으면 `S6-2` 하나가 해당 없음 |
 | S6-3 | ΔV_th > 0이고 7–63 mV. 세부에 E_1/q(`estimate_subband_shift`, long.dg 자식 input.yaml의 채널 Si 상자 단면)와 비 ΔV_th/(E_1/q) |
 | S6-4 | 진단(warning, 종료 코드에 들지 않는다): `n_ratio` < 1이고 봉우리 깊이(dg) > 봉우리 깊이(off)면 통과 표시 |
+
+### 갇힌 전하(trap)
+
+갇힌 전하 배치는 수직 gate 얼은 막 셀(원통 또는 직교)에서 전하 없는 기준과 전하 상자를 넣은 자식의 V_th 차를
+fixed_charge.md 식 4–6의 해석식과 견준다. 목록 파일에 `trap: {pairs: [{reference: <레이블>, charged: <레이블>}, …], planar_limit: <bool, 기본 false>}`을
+쓴다. 같은 reference를 여러 쌍이 써도 된다. batch.json에는 `trap: {"pairs": [{"reference", "charged"}], "planar_limit": bool}`이 남는다.
+
+`load_batch`의 검사(위치 `trap`, `trap.pairs.<i>[.reference|.charged]`, `trap.planar_limit`):
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `trap은 compare·reference·diagnostic·width_compare·nano와 함께 쓸 수 없다` | 다른 비교 키와 함께 썼다 |
+| `없는 자식 레이블이다: '<이름>'` | 목록의 자식에 없는 레이블이다 |
+| `reference와 charged에 같은 레이블을 쓸 수 없다` | 쌍의 두 레이블이 같다 |
+| `MOSFET gate 스윕 하나여야 한다` | 자식이 MOSFET이 아니거나 스윕 전극이 gate가 아니다 |
+| `charges·name·스윕 격자(from/to/step/segments) 외에 두 자식 구조가 다르다: <키 경로>` | 두 구조 dump에서 `name`·`charges`와 스윕 `from`·`to`·`step`·`segments`를 뺀 표가 다르다 |
+| `planar_limit은 직교 쌍 하나와 원통 쌍 둘 이상이어야 한다(직교 <n>, 원통 <m>)` | `planar_limit`인데 쌍의 좌표계 수가 맞지 않는다 |
+| `원통 쌍의 스택이 직교 쌍과 다르다(반도체 바깥면 기준): <차이>` | 반도체와 그 바깥 영역의 x(반도체 x 위끝 기준)·y·재료, 0이 아닌 전하 상자의 x·y·conc가 직교 charged와 다르다(길이 허용 1e-9 × 스택 바깥 x) |
+
+`write_trap_extraction`이 `extract_trap`의 결과를 같은 이름의 `batch-extract.json`에 원자적으로 쓴다.
+
+```
+{"schema_version": 1, "kind": "trap",
+ "pairs": [{"reference", "charged", "coordinates": "cartesian" | "cylindrical" | null, "vth_ref", "vth", "dvth", "dvth_analytic", "ratio",
+            "i_crit": {"reference", "charged"}, "premises": [str], "errors": [str]}],
+ "planar_limit": {"cartesian": int | null, "cylindrical": [{"pair", "r0", "ratio_sim", "ratio_analytic"}], "errors": [str]} | null}
+```
+
+`vth_ref`·`vth`는 두 자식 `extract.json`의 유일한 게이트 스윕 V_th(§0.8 정전류법, V), `dvth` = V_th(charged) − V_th(reference),
+`dvth_analytic`은 charged run.json에서 `verify.analytic.trap_inputs`로 읽은 인자의 `dvth_cylindrical`(원통, 식 4–5) 또는 `dvth_planar`(직교, 식 6),
+`ratio` = `dvth`/`dvth_analytic`다. `coordinates`는 run.json `device.coordinates`(없으면 cartesian)이고 charged를 못 읽으면 reference에서 읽는다.
+`i_crit`는 두 자식 extract.json의 I_crit(A)이고, `premises`는 `analytic.premises`(Q1 긴 게이트, Q2 같은 I_crit, Q3 전하가 게이트 아래)의
+위반 목록이다(빈 목록이면 모두 만족). 못 구한 값은 null이고 까닭은 `errors`에 `<역할> <레이블>: <까닭>`으로 든다.
+
+`planar_limit`(목록의 `planar_limit`이 true일 때만, 아니면 null): `cartesian`은 직교 쌍 번호, 원통 쌍마다 `r0` = 반도체 영역 x 아래끝(cm,
+채널 안쪽 반지름), `ratio_sim` = ΔV_th(원통)/ΔV_th(직교), `ratio_analytic` = 해석식끼리의 같은 비다. 직교 쌍이 하나가 아니면
+`cartesian`과 비가 null이고 까닭이 `errors`에 있다. batch.json의 `trap`이 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다.
+
+배치 카드는 `opentcad.verify.cards_multicell`의 `run_cards_trap`·`write_verify_trap`(SM1)이다.
+메모리 어림(`parallel.memory_jobs`)에서 원통이거나 `charges`가 있는 2D 자식은 N이 모든 영역 노드 수의 합(계면 노드는 영역마다)이다.
+절연체 스택이 노드의 큰 몹이라 반도체만 세면 모자라고, 이 N으로 cell-long(실측 최대 개인 메모리 1.17 GiB) 어림이 실측 이상이다.
 
 ## 확장 방침
 

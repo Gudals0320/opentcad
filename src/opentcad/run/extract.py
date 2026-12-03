@@ -11,7 +11,7 @@ import types
 
 import numpy as np
 
-from opentcad.physics import contacts
+from opentcad.physics import contacts, cylindrical, poisson
 from opentcad.results.writer import EDGE_FIELDS, NODE_FIELDS
 from opentcad.run.device import DeviceInfo
 from opentcad.run.sweep import SolveOutcome
@@ -40,9 +40,15 @@ def mesh_arrays(
 ) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, dict[str, np.ndarray]]]:
     """``RunWriter.write_mesh``에 줄 (영역별 배열, 전극별 노드 번호). 1D 요소는 edge, 2D 요소는 삼각형 (M, 3), 3D 요소는 사면체 (M, 4)다.
 
-    절연체 영역의 NetDoping·Donors·Acceptors는 0 배열이다(D-12).
+    절연체 영역의 NetDoping·Donors·Acceptors는 0 배열이다(D-12). 원통 소자는 NodeVolume·EdgeCouple 키에 실제 쓴 원통 값
+    (Pappus 노드 부피·CylindricalEdgeCouple, cylindrical.md 식 2·3)을 넣는다. 0이 아닌 conc 전하 상자가 있는 절연체 영역은
+    노드 고정 전하 농도 ``FixedCharge``(fixed_charge.md 식 3)를 더한다(없으면 키 없음).
     """
     dimension = _dimension(ds, info)
+    if info.coordinates == "cylindrical":
+        node_volume, edge_couple = cylindrical.NODE_VOLUME, cylindrical.EDGE_COUPLE
+    else:
+        node_volume, edge_couple = "NodeVolume", "EdgeCouple"
     regions = {}
     for name in info.regions:
         ds.edge_from_node_model(device=info.device, region=name, node_model="node_index")
@@ -60,13 +66,15 @@ def mesh_arrays(
             "coords": coords,
             "edges": edges,
             "elements": elements,
-            "NodeVolume": _node(ds, info, name, "NodeVolume"),
-            "EdgeCouple": _edge(ds, info, name, "EdgeCouple"),
+            "NodeVolume": _node(ds, info, name, node_volume),
+            "EdgeCouple": _edge(ds, info, name, edge_couple),
             "EdgeLength": _edge(ds, info, name, "EdgeLength"),
         }
         semiconductor = name in info.semiconductors
         for key in _STATIC:
             data[key] = _node(ds, info, name, key) if semiconductor else np.zeros(len(coords))
+        if name in info.fixed_charge_regions:
+            data[poisson.FIXED_CHARGE] = _node(ds, info, name, poisson.FIXED_CHARGE)
         regions[name] = data
     nodes = {}
     for contact in info.contacts:

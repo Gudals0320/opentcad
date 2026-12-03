@@ -122,3 +122,116 @@ def liu_inputs(run_meta: dict) -> dict:
         }
     except (KeyError, TypeError, ValueError) as exc:
         return {"error": f"입력 없음 또는 형식 오류: {exc!r}"}
+
+
+# --- 갇힌 전하 ΔV_th (fixed_charge.md 식 4–6) ---
+
+_GEOMETRY_TOL = 1e-9  # 길이 비교의 상대 허용(구조 YAML 단위 변환 오차보다 충분히 크다)
+_Layers = list[tuple[float, float, float]]  # (안쪽 끝, 바깥 끝, ε[F/cm]) 안에서 바깥 순서
+
+
+def _trapped_integral(conc: float, a: float, b: float, layers: _Layers, g: float, *, radial: bool) -> float:
+    """-∫_a^g Q_enc/(2π ε r) dr(원통, 식 4) 또는 -∫_a^g Q_enc/ε dx(평면)을 층마다 닫힌 꼴로 더한다.
+
+    Q_enc/(2π)는 원통 ρ(min(r,b)²-a²)/2, 평면은 ρ(min(x,b)-a). 층 안에서 ε가 상수이므로 [a,b] 구간은 원시함수
+    (r²/2 - a² ln r)·ρ/(2ε) 또는 (x²/2 - a x)·ρ/ε, 그 바깥은 (b²-a²)ρ/(2ε)·ln r 또는 (b-a)ρ x/ε다(식 5, 6은 층 둘일 때).
+    """
+    rho = _Q * conc
+    total = 0.0
+    for lo, hi, eps in layers:
+        for u, v, inside in ((max(lo, a), min(hi, b, g), True), (max(lo, b, a), min(hi, g), False)):
+            if not v > u:
+                continue
+            if radial and inside:
+                part = (v**2 - u**2) / 2.0 - a**2 * math.log(v / u)
+            elif radial:
+                part = (b**2 - a**2) * math.log(v / u)
+            elif inside:
+                part = (v**2 - u**2) / 2.0 - a * (v - u)
+            else:
+                part = (b - a) * (v - u)
+            total += rho * part / ((2.0 if radial else 1.0) * eps)
+    return -total
+
+
+def dvth_cylindrical(conc: float, r_a: float, r_b: float, layers: _Layers, r_g: float) -> float:
+    """원통 갇힌 전하(질화막 r_a..r_b, conc cm^-3)가 옮기는 V_th(V). fixed_charge.md 식 4(닫힌 꼴은 식 5)."""
+    return _trapped_integral(conc, r_a, r_b, layers, r_g, radial=True)
+
+
+def dvth_planar(conc: float, t_a: float, t_b: float, layers: _Layers, x_g: float) -> float:
+    """평면 갇힌 전하(x = t_a..t_b)가 옮기는 V_th(V). fixed_charge.md 식 6(층 둘일 때)의 층 일반형."""
+    return _trapped_integral(conc, t_a, t_b, layers, x_g, radial=False)
+
+
+def trap_inputs(run_meta: dict) -> dict:
+    """수직 gate 셀 run.json에서 `dvth_cylindrical`·`dvth_planar` 인자를 만든다(키 conc·r_a·r_b·layers·r_g).
+
+    전하 상자 하나, 반도체 x 위끝 `semi_top`, gate x, 게이트 y(축 방향) 가운데 선을 지나는 절연체 층과 ε(run.json parameters)를 읽는다.
+    평면 인자는 같은 키를 쓴다(r_a=t_a, r_b=t_b, r_g=x_g). 적용 조건 판정용으로 `gate_y`·`charge_y`도 돌려준다.
+    전제 위반(전하 상자 없음·둘 이상, 상자가 게이트 y 구간을 덮지 않음, 상자가 반도체와 gate 사이 밖, 수평 gate, 층 틈)은
+    예외 없이 {"error": "<까닭>"}이다.
+    """
+    try:
+        st = run_meta["structure"]
+        if st["dimension"] != 2:
+            return {"error": f"2D 구조만 다룬다(dimension {st['dimension']})"}
+        boxes = [c for c in (st.get("charges") or []) if c["conc"] != 0]
+        if len(boxes) != 1:
+            return {"error": f"0이 아닌 전하 상자가 하나여야 한다({len(boxes)}개)"}
+        box = boxes[0]
+        gate = next(c for c in st["contacts"] if c["name"] == st["device"]["gate"])
+        if not (isinstance(gate["y"], (list, tuple)) and isinstance(gate["x"], (int, float))):
+            return {"error": "수직 gate(x 하나, y 구간)만 다룬다(수평 gate)"}
+        gate_x, gate_y = float(gate["x"]), (float(gate["y"][0]), float(gate["y"][1]))
+        regions = {r["name"]: r for r in st["regions"]}
+        semi_top = float(regions[run_meta["device"]["semiconductor_region"]]["x"][1])
+        tol = _GEOMETRY_TOL * (gate_x - semi_top)
+        box_x, box_y = box["x"], box["y"]
+        y_tol = _GEOMETRY_TOL * (gate_y[1] - gate_y[0])
+        if box_y[0] > gate_y[0] + y_tol or box_y[1] < gate_y[1] - y_tol:
+            return {"error": f"전하 상자 y {list(box_y)}가 게이트 y 구간 {list(gate_y)}를 덮지 않는다"}
+        if box_x[0] < semi_top - tol or box_x[1] > gate_x + tol:
+            return {"error": f"전하 상자 x {list(box_x)}가 반도체 위끝 {semi_top:g}와 gate {gate_x:g} 사이 밖이다"}
+        y_mid = 0.5 * (gate_y[0] + gate_y[1])
+        stack = sorted(
+            (r for r in st["regions"] if r["x"][0] >= semi_top - tol and r["x"][1] <= gate_x + tol and r["y"][0] <= y_mid <= r["y"][1]),
+            key=lambda r: r["x"][0],
+        )
+        edges = [semi_top] + [r["x"][1] for r in stack]
+        if not stack or any(abs(r["x"][0] - e) > tol for r, e in zip(stack, edges)) or abs(edges[-1] - gate_x) > tol:
+            return {"error": "게이트 y 가운데 선의 반도체 위끝에서 gate까지 층이 이어지지 않는다"}
+        params = run_meta["parameters"]
+        layers = [(float(r["x"][0]), float(r["x"][1]), float(params[r["material"]]["eps_r"]["value"]) * _EPS_0) for r in stack]
+        return {
+            "conc": float(box["conc"]),
+            "r_a": float(box_x[0]),
+            "r_b": float(box_x[1]),
+            "layers": layers,
+            "r_g": gate_x,
+            "semi_top": semi_top,
+            "gate_y": gate_y,
+            "charge_y": (float(box_y[0]), float(box_y[1])),
+        }
+    except (KeyError, TypeError, ValueError, StopIteration) as exc:
+        return {"error": f"입력 없음 또는 형식 오류: {exc!r}"}
+
+
+def premises(inputs: dict, i_crit: tuple[float, float] | None = None) -> list[str]:
+    """적용 조건 위반 목록(빈 목록이면 모두 만족). `inputs`는 `trap_inputs`의 정상 결과.
+
+    Q1 긴 게이트: 게이트 길이 L ≥ 10 × (gate x - 반도체 x 위끝). Q2 같은 정전류 V_th: `i_crit` = (전하 실행, 기준 실행)의
+    I_crit가 같아야 한다(None이면 판정하지 않는다). Q3 전하가 게이트 아래 스택 안: 상자 y가 게이트 y 구간 안이다.
+    """
+    out: list[str] = []
+    length = inputs["gate_y"][1] - inputs["gate_y"][0]
+    distance = inputs["r_g"] - inputs["semi_top"]
+    if length < 10.0 * distance:
+        out.append(f"Q1 긴 게이트: L {length:g} cm < 10 × {distance:g} cm")
+    if i_crit is not None and not math.isclose(i_crit[0], i_crit[1], rel_tol=1e-9):
+        out.append(f"Q2 같은 정전류: I_crit {i_crit[0]:g} ≠ {i_crit[1]:g}")
+    lo, hi = inputs["charge_y"]
+    tol = _GEOMETRY_TOL * length
+    if lo < inputs["gate_y"][0] - tol or hi > inputs["gate_y"][1] + tol:
+        out.append(f"Q3 전하가 게이트 아래: 상자 y [{lo:g}, {hi:g}]가 게이트 y 밖으로 나간다")
+    return out
