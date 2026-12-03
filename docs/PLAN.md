@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 멀티셀 M2 브리프(NAND 스트링 3–8 WL 정전기, 셀별 고정 전하 패턴, 판정은 multicell.md ※1 세 가지): head가 브리프와 사람 결정 기본값을 쓰고 OMO 계획(ulw-plan)으로 넘긴다
+- 멀티셀 M2 실행(NAND 스트링 3–8 WL 정전기, 판정 SM2-1…SM2-4): 계획은 `.atrium/records/omo-mc2-plan-u0cb581/mc-m2.md`(할 일 13, 실행 넷: 기반 / 관문·배치·카드·리포트 / slow 판정·진단 / 인계·최종). OMO mass-ulw가 돌리고 실행마다 head가 검토한다. 사람 승인 카드가 열려 있다
 
 ## 다음
 
