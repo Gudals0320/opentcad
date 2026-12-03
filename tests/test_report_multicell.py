@@ -22,7 +22,7 @@ from _trap_synth import cell, make_trap_batch
 from test_runner_cylindrical import QM1E19, cyl_run  # noqa: F401  세션 fixture를 이 모듈에서도 쓴다
 
 from opentcad.report import build_batch_report, build_report
-from opentcad.report.figures_mosfet import MosfetFigureData, map_potential_eq
+from opentcad.report.figures_mosfet import MosfetFigureData, map_fixed_charge, map_potential_eq, mosfet_figures
 from opentcad.results import load_run
 from opentcad.results.batch import write_trap_extraction
 from opentcad.structure import load_structure
@@ -199,7 +199,12 @@ def test_cylindrical_run_report_maps_use_r_z_axes_and_add_the_fixed_charge_map(c
         assert "$r$ ($\\mu$m)" in texts and "$z$ ($\\mu$m)" in texts
         assert "$x$ ($\\mu$m)" not in texts and "$y$ ($\\mu$m)" not in texts
     assert sum("fixed charge" in texts for texts in maps) == 1
-    assert "고정 전하 단면 맵" in html and "W_eff = 2π·r" in html
+    run = load_run(run_dir)
+    figures, captions = mosfet_figures(2, fixed_charge=True, cylindrical=True)  # 리포트가 쓰는 그림 목록
+    assert figures.count(map_fixed_charge) == 1 and len(figures) == len(captions)
+    assert html.count("<figure>") == len(figures)
+    (width_row,) = [row for row in section_tables(html, "extraction")[0] if row[:1] == ["W"]]
+    assert float(width_row[1]) == pytest.approx(run.device["W"], rel=SHOWN_RTOL)  # 표의 W는 run.json device.W(= 2π·r)
     structure = load_structure(QM1E19)
     assert any(charge.conc != 0 for charge in structure.charges)  # 이 실행은 전하가 있어 맵이 하나 는다
     assert load_run(run_dir).meta["units"]["terminal_current"] == "A" and "I_floor (A)" in html

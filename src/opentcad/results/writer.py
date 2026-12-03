@@ -196,7 +196,7 @@ class RunWriter:
             "diagnostics": self._diagnostics,
             "provenance": m["provenance"],
         }
-        if self._geometry_check is not None:  # 원통·전하 실행만(그 밖의 run.json은 키 추가 전과 같다)
+        if self._geometry_check is not None:  # 원통·전하 실행만(그 밖의 run.json에는 geometry_check 키가 없다)
             doc["geometry_check"] = self._geometry_check
         tmp = self.path / "run.json.tmp"
         with tmp.open("w", encoding="utf-8") as fh:
