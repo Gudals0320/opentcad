@@ -1,0 +1,39 @@
+# 스트링 간섭 판정 목록(SM2-1a·SM2-1b·SM2-2·SM2-2s·SM2-3, make_strings.py 생성). 실행은 tests/multicell/test_sm2.py.
+batch_version: 1
+name: string-spacing
+children:
+- string1-p.yaml
+- string3-s20-epe.yaml
+- string3-s30-epe.yaml
+- string3-s60-epe.yaml
+- string3-s120-epe.yaml
+- string3-s240-epe.yaml
+- string3-s20-ppe.yaml
+- string3-s30-ppe.yaml
+- string3-s60-ppe.yaml
+- string3-s120-ppe.yaml
+- string3-s240-ppe.yaml
+- string3-s30-epp.yaml
+- string3-s30-ppp.yaml
+interference:
+  pairs:
+  - reference: string3-s20-epe.idvg
+    charged: string3-s20-ppe.idvg
+  - reference: string3-s30-epe.idvg
+    charged: string3-s30-ppe.idvg
+  - reference: string3-s60-epe.idvg
+    charged: string3-s60-ppe.idvg
+  - reference: string3-s120-epe.idvg
+    charged: string3-s120-ppe.idvg
+  - reference: string3-s240-epe.idvg
+    charged: string3-s240-ppe.idvg
+  - reference: string3-s30-epe.idvg
+    charged: string3-s30-epp.idvg
+  - reference: string3-s30-epe.idvg
+    charged: string3-s30-ppp.idvg
+  single: string1-p.idvg
+  mirror:
+  - - string3-s30-ppe.idvg
+    - string3-s30-epp.idvg
+  symmetric:
+  - string3-s30-ppp.idvg

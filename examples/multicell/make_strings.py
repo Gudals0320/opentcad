@@ -1,4 +1,4 @@
-"""스트링 자식 구조 예제를 만든다: `uv run python examples/multicell/make_strings.py`.
+"""스트링 자식 구조 예제와 판정 목록 파일을 만든다: `uv run python examples/multicell/make_strings.py`.
 
 템플릿은 MACARONI(간격만 바꾼 dataclasses.replace), 선택 셀은 P(-1e19), 스윕은 식 S6(sweep_window).
 `--check`는 쓰지 않고, 커밋된 파일과 바이트가 다르면 종료 1(줄바꿈은 LF로 맞춰 비교: Windows autocrlf 체크아웃 대비).
@@ -12,11 +12,13 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import yaml
+
 from opentcad.multicell.string import MACARONI, StringRule, rule_name, string_yaml
 
 HERE = Path(__file__).parent
 P = -1e19
-LISTS: tuple[str, ...] = ()  # 목록 파일 이름(자식이 아님), 할 일 10–12가 채운다
+SPACINGS = (20, 30, 60, 120, 240)
 
 
 def _rule(name: str, pattern: str, selected: int) -> tuple[str, float, StringRule]:
@@ -27,7 +29,7 @@ def _rule(name: str, pattern: str, selected: int) -> tuple[str, float, StringRul
 
 def specs() -> list[tuple[str, float, StringRule]]:
     specs = [_rule("string1-p", "p", 0)]
-    for s in (20, 30, 60, 120, 240):
+    for s in SPACINGS:
         for pattern in ("epe", "ppe"):
             name, _, r = _rule(f"string3-s{s}-{pattern}", pattern, 1)
             specs.append((name, float(s), r))
@@ -58,12 +60,42 @@ def render() -> dict[str, str]:
 CHILDREN: list[str] = list(render())
 
 
+def _label(child: str) -> str:
+    return f"{child}.idvg"
+
+
+def _spacing_list() -> tuple[str, dict]:
+    """SM2-1a·SM2-1b·SM2-2·SM2-2s·SM2-3 간격 목록: 간격마다 (epe → ppe), s30 (epe → epp)·(epe → ppp), 단일 셀 string1-p."""
+    children = ["string1-p", *(f"string3-s{s}-epe" for s in SPACINGS), *(f"string3-s{s}-ppe" for s in SPACINGS),
+                "string3-s30-epp", "string3-s30-ppp"]
+    pairs = [{"reference": _label(f"string3-s{s}-epe"), "charged": _label(f"string3-s{s}-ppe")} for s in SPACINGS]
+    pairs += [{"reference": _label("string3-s30-epe"), "charged": _label(f"string3-s30-{p}")} for p in ("epp", "ppp")]
+    interference = {"pairs": pairs, "single": _label("string1-p"),
+                    "mirror": [[_label("string3-s30-ppe"), _label("string3-s30-epp")]],
+                    "symmetric": [_label("string3-s30-ppp")]}
+    head = "# 스트링 간섭 판정 목록(SM2-1a·SM2-1b·SM2-2·SM2-2s·SM2-3, make_strings.py 생성). 실행은 tests/multicell/test_sm2.py.\n"
+    return head, {"batch_version": 1, "name": "string-spacing", "children": [f"{c}.yaml" for c in children],
+                  "interference": interference}
+
+
+def render_lists() -> dict[str, str]:
+    """목록 이름 -> YAML 문자열(자식은 모두 CHILDREN에 있다)."""
+    out = {}
+    for head, doc in (_spacing_list(),):
+        assert all(c.removesuffix(".yaml") in CHILDREN for c in doc["children"])
+        out[doc["name"]] = head + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+    return out
+
+
+LISTS: list[str] = list(render_lists())  # 목록 파일 이름(자식이 아님)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="쓰지 않고 커밋된 파일과 비교, 다르면 종료 1")
     args = parser.parse_args()
     stale = []
-    for name, text in render().items():
+    for name, text in {**render(), **render_lists()}.items():
         path = HERE / f"{name}.yaml"
         data = text.encode("utf-8")
         if args.check:
