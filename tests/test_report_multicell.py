@@ -31,7 +31,7 @@ from opentcad.results.batch import write_interference_extraction, write_trap_ext
 from opentcad.structure import load_structure, mosfet_geometry
 from opentcad.structure.geometry import word_lines
 from opentcad.verify import run_cards_trap, write_verify_trap
-from opentcad.verify.cards_multicell import _spacing_groups, group_key, run_cards_interference, write_verify_interference
+from opentcad.verify.cards_multicell import group_key, run_cards_interference, spacing_groups, write_verify_interference
 
 pytestmark = pytest.mark.filterwarnings("error::UserWarning")
 
@@ -359,7 +359,7 @@ def test_one_point_groups_have_a_finite_x_range_and_no_header_count(one_spacing_
         assert lo < spacing[0] < hi
     jitter = [(name, spacing * (1.0 + 1e-15 * k), dvth) for k, (name, spacing, dvth) in enumerate(interference_series(groups))]
     assert spacing_xlim(jitter) is not None  # 간격이 부동소수 잡음만큼 다른 점들도 한 간격이다
-    assert not _spacing_groups(groups)  # 카드와 같은 규칙: 간격 점 셋 이상만 묶음이다
+    assert not spacing_groups(groups)  # 카드와 같은 규칙: 간격 점 셋 이상만 묶음이다
     assert _header_group_count(one_spacing_batch) == 0
     html = build_batch_report(one_spacing_batch).read_text(encoding="utf-8")
     (svg,) = _svgs(re.search(r'<section id="interference">(.*?)</section>', html, re.S).group(1))
@@ -370,7 +370,7 @@ def test_one_point_groups_have_a_finite_x_range_and_no_header_count(one_spacing_
 def test_spaced_groups_keep_the_automatic_x_range_and_header_count(interference_batch):
     groups = _extract(interference_batch)["groups"]
     assert spacing_xlim(interference_series(groups)) is None
-    assert _header_group_count(interference_batch) == len(_spacing_groups(groups)) > 0
+    assert _header_group_count(interference_batch) == len(spacing_groups(groups)) > 0
 
 
 def test_interference_report_without_extract_shows_unjudged_cards(interference_batch, tmp_path):

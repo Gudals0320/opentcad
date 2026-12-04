@@ -200,7 +200,7 @@ def group_key(group: dict) -> str:
     return f"n{group['n_wl']}c{group['selected']}p{programmed}"
 
 
-def _spacing_groups(groups: list[dict]) -> list[dict]:
+def spacing_groups(groups: list[dict]) -> list[dict]:
     return [g for g in groups if len(g["pairs"]) >= _SPACING_POINTS and g["programmed"] in ([-1], [1])]
 
 
@@ -279,7 +279,7 @@ def _sm2_cards(batch_dir: Path) -> list[Card]:
         doc = _extract(batch_dir, INTERFERENCE_KIND)
     except _Unjudged as exc:
         return [unjudged(CARDS_SM2, card_id, str(exc)) for card_id in _SM2_IDS]
-    groups = _spacing_groups(doc["groups"])
+    groups = spacing_groups(doc["groups"])
 
     def spacing_cards(table_id: str) -> list[Card]:
         return [_card_spacing(table_id, g) for g in groups] or [not_applicable(CARDS_SM2, table_id, NO_SPACING_GROUP)]

@@ -58,7 +58,7 @@ from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fi
 from opentcad.structure import load_structure
 from opentcad.verify.analytic import liu_inputs, liu_reference, trap_inputs
 from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VS_FULLJAC, VTH_L0P50_LIN
-from opentcad.verify.cards_multicell import CARDS_SM2, LOWER_BOUND, _spacing_groups
+from opentcad.verify.cards_multicell import CARDS_SM2, LOWER_BOUND, spacing_groups
 from opentcad.verify.cards_width import S5_1_LIMIT
 from opentcad.verify.compare import compare_currents
 
@@ -1540,7 +1540,7 @@ def _interference_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
     stats, _ = _summary(meta, cards)
     return INTERFERENCE_PAGE.substitute(
         title=_esc(meta["name"]), css=CSS + MOSFET_CSS + BATCH_CSS + COMPARE_CSS + INTERFERENCE_CSS,
-        subtitle=f"스트링 간섭 배치 · 쌍 {len(rows)}개 · 간격 묶음 {len(_spacing_groups(groups))}개", stats=stats,
+        subtitle=f"스트링 간섭 배치 · 쌍 {len(rows)}개 · 간격 묶음 {len(spacing_groups(groups))}개", stats=stats,
         cards="\n".join(_bound_card_row(c) for c in cards), interference="\n".join(part for part in parts if part),
         children="\n".join(_child_row(batch_dir, c, {}) for c in meta["children"]),
     )
