@@ -92,4 +92,7 @@ OMO 워커는 단계마다 저장소 옆에 새로 만든 워크트리(`git work
 - `.omo/` 아래 실행 상태(계획, 초안, boulder, ledger)는 커밋하지 않는다. `.omo/omo.jsonc`와 `.omo/rules/`만 커밋한다.
 - 기본 `uv run pytest`는 xdist `-n 12`로 돈다. 노드가 시험 파일 하나만 돌릴 때와 slow·meshcheck는 `-n 0`을 붙인다. 시험 명령마다 `MKL_NUM_THREADS=1`이고, 기본 묶음 예산 측정만 변수 없이 깨끗한 상태에서 잰다.
 - 긴 실행(slow 약 1시간, meshcheck 약 2시간 반)을 맡은 노드는 턴 안에서 기다린다. 턴을 끝내면 노드가 끝난 것으로 잡혀 하위 프로세스만 남는다. 메인 세션이 DAG를 기다리다 "stalled(inactivity)"로 서면 head가 깨운다.
+- OMO가 head에 `--wait`로 물으면 head 답 본문이 돌아가지 않을 수 있다. 실행 지시에 "검토 요청은 `--wait` 없이 보내고 head 답은 `--steer`로 받는다, `atrium inbox`로 확인한다"를 적는다. OmO는 스티어를 도는 도구 호출이 끝난 뒤에야 읽으므로, 감시 셀은 30분 단위로 끊는다.
+- 분리 런처(PowerShell `Start-Process -PassThru`)는 바로 뒤에 `$null = $p.Handle`을 두어야 종료 코드가 남는다. 없으면 ExitCode가 비어 노드가 끝난 배치를 계속 기다린다. 노드가 30분 넘게 DEVSIM 프로세스 없이 돌면 멈춘 것으로 보고 확인한다.
+- 관문과 slow 판정이 같은 자식을 돌리면 목록을 한 번만 돌리고 보존 출력을 판정·대조·인계에 다시 쓴다. 계획 검토 때 시뮬 목록이 겹치는지 본다.
 - OMO 체크아웃(`opentcad-omo`)에 커밋 안 한 변경을 두지 않는다. 남아 있으면 보드 merger가 병합을 거부한다. 설정을 바꿀 때는 main에 커밋하고, 실행 중이면 다음 단계 워크트리에서 받는다. 도는 세션은 동시 실행 수를 run 중간에 다시 읽지 않는다.

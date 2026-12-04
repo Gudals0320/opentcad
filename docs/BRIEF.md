@@ -18,7 +18,7 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 - **검증 카드**: 실행마다 자동 검사하고 리포트에 카드로 붙인다.
   - 단자 전류 합 = 0(키르히호프), 열평형에서 단자 전류가 사실상 0, 장채널 소자의 해석식 비교, 폭 방향 균일 3D = 2D × 폭, 메쉬 수렴(선택)
 - **1D 참조 솔버**: DEVSIM 없이 numpy/scipy만으로 끝까지 읽을 수 있는 1D 솔버. DEVSIM 결과의 교차 확인 기준점이다.
-- **향후 확장(멀티셀)**: 서로 영향을 주는 셀 수 개~수십 개를 한 구조로 푸는 트랙(3D NAND 스트링 → 3D DRAM 미니 어레이). 아래 단계와 별도이고 M1(축대칭 단일 전하 트랩 셀)까지 했다. 방향과 단계 제안은 `docs/research/multicell.md`.
+- **향후 확장(멀티셀)**: 서로 영향을 주는 셀 수 개~수십 개를 한 구조로 푸는 트랙(3D NAND 스트링 → 3D DRAM 미니 어레이). 아래 단계와 별도이고 M2(접합형 NAND 스트링 3–8 WL 정전기)까지 했다. 방향과 단계 제안은 `docs/research/multicell.md`.
 
 ### 단계와 완료 기준
 
@@ -53,13 +53,15 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 유도 노트 | 모델·수치 방법 코드 옆 Markdown(`src/opentcad/physics/<모델>.md`, `src/opentcad/refsolver/derivation.md`), 코드 주석이 식 번호를 가리킨다 | 모델과 노트가 함께 바뀌고 함께 검토된다 |
 | 물리 카탈로그 | DEVSIM `python_packages` 물리를 옮긴 기본 모델 8개는 원본 예제 4개와, 요소 정공 연속은 6a와 S2-1…S2-4로 같다. 확장 모델은 밴드갭 축소(Slotboom–Klaassen)·Fermi–Dirac(자체 Joyce–Dixon)·속도 포화 `philips_fulljac`·충돌 이온화·전자 density gradient이고, 모두 끄면 DEVSIM 호출이 그대로다(S4-4). DG ½\|∇ln n\|² 항은 dim배로 내장 EdgeNodeVolume에 적분해(모든 차원 0.5·EC·EL) 충돌 이온화와 함께 켠다. 3D는 기본 넷·Klaassen·요소 연속·DG를 연다 | 식을 옮긴 재구성이 결과를 바꾸지 않음을 보인다. 원본 Philips 속도 포화는 Eparallel 도함수가 빠졌고 DEVSIM 내장 Fermi 함수는 계수 결함이 있다. edge 하나는 기울기 한 성분만 담고, 내장 이름을 바꾸면 NodeVolume이 바뀐다 |
 | 원통 좌표·갇힌 전하(멀티셀 M1) | 2D 구조는 `coordinates: cylindrical`(x = r, 축 x = 0)을 받는다. 노드 부피는 opentcad가 Pappus로 계산하고 EdgeCouple·SurfaceArea는 DEVSIM 원통 모델을 쓴다. 원통에서는 poisson·continuity·srh·mobility.constant만 연다(R12). 절연체 `Si3N4`와 절연체 고정 부피 전하 상자 `charges:`(부호 있는 cm^-3)를 둔다. 채널은 단결정 Si 파라미터이고, 판정 셀은 긴 게이트(L ≥ 10 × 게이트 스택 두께) | 3D NAND 셀은 축대칭이라 2D로 푼다. DEVSIM 2.12.0 원통 노드 부피는 회전체 부피 항등식을 깨고, 원통에서 검증하지 않은 모델은 열지 않는다. 긴 게이트에서 1D 반경 해석식이 맞는다 |
+| NAND 스트링(멀티셀 M2) | 접합형 스트링은 생성기 `src/opentcad/multicell/string.py`(노트 `string.md` 식 S1–S8)가 만들고 예제는 `examples/multicell/make_strings.py`(`--check`)가 쓴다. z 메쉬는 셀마다 같은 대칭 사다리, WL 사이 n+는 대칭 접합이다. gate와 같은 면에 수직 oxide 전극이 둘 이상이면 스트링이고, L은 선택 WL(`device.gate`) 양옆 n+ 사이 길이, 선택 아닌 WL은 solve마다 bias에 적는다. 판정·대조는 같은 템플릿으로 만든 구조끼리만 한다 | 접합 근처 메쉬·접합 모양에 V_th가 10 mV 넘게 민감하다(대칭 접합 지움 단일 셀 −0.2898 V, 기본 접합 −0.3201 V) |
+| 떠 있는 몸체 시작·추출(멀티셀) | 몸체 접촉은 두지 않는다. gate 스윕은 예상 V_th − 0.3 V에서 시작하고, 0 V 열평형을 점 0으로 저장한 뒤 gate = from에서 열평형을 다시 푼다(H-10b). 스트링은 이 재시작에서 통과 WL(고정 바이어스 oxide 전극)을 전위만 단계로 1/4씩 네 번 올리고(B′, solver_log contact `@pass`), 예상 V_th는 생성기 어림(식 S5)이다. 추출은 device gate 스윕만 담고 이웃 WL 영향은 배치 `interference:` 쌍(구조 둘의 V_th 차)으로 본다 | 떠 있는 p 몸체는 음전하에서 0 V 열평형 뒤 수렴하지 않는다. 시제품 약 40가지에서 B′ 실패 0이고, 통과 WL을 0 V부터 함께 올리면 반복이 1.8배다. 스트링이 아닌 구조는 바이트 그대로다 |
 | 1D 모델 조합 검증 | 참조 솔버는 기본 모델 넷만 푼다. 다른 1D 조합은 참조 비교 카드를 "해당 없음"으로 둔다 | 참조 솔버에 새 물리를 넣지 않는다(독립 기준점) |
 | 기준 계산 독립성 | `refsolver`(1D 참조 솔버)와 `paosah`(장채널 Pao–Sah)는 numpy/scipy만 쓰고, devsim도 다른 opentcad 모듈도 import하지 않는다 | 교차 확인이 같은 코드를 두 번 재는 일이 되지 않게 |
 | 라이선스 | Apache-2.0, 저작권 표기는 "opentcad contributors" | DEVSIM과 같은 라이선스라 가져온 코드와 섞기 쉽다 |
 | 문서 언어 | 한국어(식별자·기술 용어는 원문) | 사용자가 정함 |
 | 1D 참조 솔버 | 기존 프로토타입 없이 새로 작성한다. box 방법 + Scharfetter–Gummel + 완전 결합 Newton, 물리식과 상수는 DEVSIM `simple_physics`와 같게 | 같은 식을 독립 구현해야 교차 확인이 된다 |
-| 판정 기준 | `docs/testing.md`의 정의(S1-1…S6-4)와 멀티셀 `docs/testing-multicell.md`의 정의(SM1-1…)를 따른다. 상수·재료값은 DEVSIM `simple_physics` 기본값을 쓴다. 비교·검증용 DEVSIM 실행은 extended(float128) 정밀도로 돌린다 | 완료 기준을 시험으로 재고 비교하는 쪽이 모두 같은 값을 쓰게. double 단자 전류는 역방향에서 1% 넘게 흔들린다 |
-| 검증 카드 | run.json `device.kind`로 묶음을 고른다(diode → S1, mosfet → S3). S3-6은 경고라 종료 코드에 들지 않고, 해석식 전제를 어긴 카드는 해당 없음과 까닭을 적는다. 배치는 S4-1…S4-3(같은 소자 계열 전제), 단채널 자식의 S3-5는 해당 없음(S4-3이 판정), 폭 비교 배치는 S5-1…S5-4(S5-4는 진단), 나노 배치(`nano:`)는 S6-1…S6-4(S6-4는 진단), 갇힌 전하 배치(`trap:`)는 SM1-1·SM1-3(SM1-1d는 진단). 원통 실행은 SM1-2를 S3 뒤에 붙이고 S3 해석식 카드는 P7 위반으로 해당 없음이다 | 전제 밖 소자에 해석식 판정을 내리지 않는다 |
+| 판정 기준 | `docs/testing.md`의 정의(S1-1…S6-4)와 멀티셀 `docs/testing-multicell.md`의 정의(SM1-1…SM2-4)를 따른다. 상수·재료값은 DEVSIM `simple_physics` 기본값을 쓴다. 비교·검증용 DEVSIM 실행은 extended(float128) 정밀도로 돌린다 | 완료 기준을 시험으로 재고 비교하는 쪽이 모두 같은 값을 쓰게. double 단자 전류는 역방향에서 1% 넘게 흔들린다 |
+| 검증 카드 | run.json `device.kind`로 묶음을 고른다(diode → S1, mosfet → S3). S3-6은 경고라 종료 코드에 들지 않고, 해석식 전제를 어긴 카드는 해당 없음과 까닭을 적는다. 배치는 S4-1…S4-3(같은 소자 계열 전제), 단채널 자식의 S3-5는 해당 없음(S4-3이 판정), 폭 비교 배치는 S5-1…S5-4(S5-4는 진단), 나노 배치(`nano:`)는 S6-1…S6-4(S6-4는 진단), 갇힌 전하 배치(`trap:`)는 SM1-1·SM1-3(SM1-1d는 진단), 간섭 배치(`interference:`)는 SM2-1a·SM2-1b·SM2-2·SM2-2s·SM2-3(SM2-3은 하한). 원통 실행은 SM1-2를 S3 뒤에 붙이고 S3 해석식 카드는 P7 위반으로 해당 없음이다 | 전제 밖 소자에 해석식 판정을 내리지 않는다 |
 | 구조 파일 형식 | `examples/diode1d.yaml`·`examples/mosfet2d.yaml` 머리의 규칙: 축별 구간, 반열린 구간 [시작, 끝), 단위 표기, 구조·물리·스윕을 한 파일에. 2D는 x·y 상자, 선분 전극(게이트 `oxide`), `device:` 역할, `bias:`, `segments:`이고 원통 2D(`examples/multicell/`)는 `coordinates`·`charges:`를 더한다. 3D 늘이기(`examples/mosfet3d/`)는 최상위 `z`(폭·층), 3D 상자(`examples/nanosheet/`)는 `mesh.z`·`boxes:`·면 전극 `faces:`를 쓴다. 3D와 원통·전하 2D의 gate 스윕은 0 아닌 값에서 시작해도 된다. 배치 목록은 `batch_version`과 구조 파일 목록이고 solve마다 자식 하나다 | 1D·2D·3D가 같은 형식을 쓰고 `sim run <파일>` 하나로 돈다 |
 | 작업 방식 | head 세션이 구조, 판정 기준, 라이브러리 검증, 문서·결정, 검토와 main 병합을 맡는다. 기능 구현은 OMO 워커가 단계마다 새로 만든 별도 워크트리(브랜치 `omo/<단계>`)에서 하고, 병합 뒤 보드 merger가 그 워크트리를 지운다. 에이전트 규칙은 AGENTS.md에 둔다 | 실행은 체크아웃된 브랜치에 바로 합치므로 main과 떼어 둔다. main은 단계가 끝날 때 origin(GitHub 공개 저장소)에 올린다 |
 | 만들지 않을 것 | 공정 시뮬레이션, 원자 단위 계산, NEGF 양자 수송(양자 효과는 density gradient까지), 구조 GUI 편집기(v1), 상용 TCAD 파일 형식 호환, 필요성이 입증되기 전의 엔진 재작성 | 범위 고정 |
