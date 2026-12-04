@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -25,20 +26,25 @@ from opentcad.structure import load_structure
 from opentcad.verify import run_cards, write_verify
 
 JUDGED = ("S3-3", "S3-4")
-# 리포트 단면 맵이 그릴 수 있는 삼각형 영역(정사각형 네 꼭짓점 + 가운데 점 = N_NODES 노드)
+# 리포트 단면 맵이 그릴 수 있는 삼각형 영역(직사각형 네 꼭짓점 + 가운데 점 = N_NODES 노드)
 TRIANGLES = np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]])
 EDGES = np.array([[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 4], [2, 4], [3, 4]])
 
 
 def _triangle_region() -> dict[str, np.ndarray]:
-    side = 1e-6
+    """READ3 구조 영역 전체(r·z 범위)를 덮는 직사각형. 실제 메쉬처럼 WL 전극 구간이 메쉬 안에 있어야 단면 맵의 WL 선분이
+    축 밖으로 뻗지 않는다(축 밖 선분은 constrained layout의 축을 0 크기로 무너뜨린다)."""
+    regions = [r for r in load_structure(READ3).regions if r.x is not None and r.y is not None]
+    x0, x1 = min(r.x[0] for r in regions), max(r.x[1] for r in regions)
+    y0, y1 = min(r.y[0] for r in regions), max(r.y[1] for r in regions)
+    coords = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [(x0 + x1) / 2, (y0 + y1) / 2]])
     return {
-        "coords": np.array([[0.0, 0.0], [side, 0.0], [side, side], [0.0, side], [side / 2, side / 2]]),
+        "coords": coords,
         "edges": EDGES,
         "elements": TRIANGLES,
         "NodeVolume": np.full(N_NODES, 1e-18),
         "EdgeCouple": np.ones(len(EDGES)),
-        "EdgeLength": np.full(len(EDGES), side / 2),
+        "EdgeLength": np.linalg.norm(coords[EDGES[:, 1]] - coords[EDGES[:, 0]], axis=1),
         "NetDoping": np.zeros(N_NODES),
         "Donors": np.zeros(N_NODES),
         "Acceptors": np.zeros(N_NODES),
@@ -139,6 +145,14 @@ def test_리포트에_셀_읽기_표가_셀마다_한_행이다(read_run):
     assert body.count("<tr") == len(results)
     assert body.count('class="fail"') == 1 and failed in body
     assert 'alt="|I_d|–V_g 로그 그래프"' not in html  # 곡선 그림 대신 한 줄
+
+
+def test_합성_읽기_실행_리포트는_경고_없이_그려진다(read_run):
+    run_dir, _, _ = read_run
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)  # 축이 0 크기로 무너지면 matplotlib이 UserWarning을 낸다
+        build_report(run_dir)
 
 
 def test_읽기_실패_문구는_실패_셀을_적는다(read_run):
