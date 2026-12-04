@@ -24,14 +24,14 @@ from _trap_synth import cell, make_trap_batch
 from test_runner_cylindrical import QM1E19, cyl_run  # noqa: F401  세션 fixture를 이 모듈에서도 쓴다
 
 from opentcad.report import build_batch_report, build_report
-from opentcad.report.figures_batch import interference_series
+from opentcad.report.figures_batch import interference_series, spacing_xlim
 from opentcad.report.figures_mosfet import MosfetFigureData, map_fixed_charge, map_potential_eq, mosfet_figures, wl_marks
 from opentcad.results import load_batch_meta, load_run
 from opentcad.results.batch import write_interference_extraction, write_trap_extraction
 from opentcad.structure import load_structure, mosfet_geometry
 from opentcad.structure.geometry import word_lines
 from opentcad.verify import run_cards_trap, write_verify_trap
-from opentcad.verify.cards_multicell import group_key, run_cards_interference, write_verify_interference
+from opentcad.verify.cards_multicell import _spacing_groups, group_key, run_cards_interference, write_verify_interference
 
 pytestmark = pytest.mark.filterwarnings("error::UserWarning")
 
@@ -330,6 +330,47 @@ def test_interference_series_follows_the_groups(interference_batch):
     ((_, spacing, dvth),) = interference_series([{**spaced, "dvth": [None, *spaced["dvth"][1:]]}])
     assert list(spacing) == pytest.approx([s * NM_PER_CM for s in spaced["spacing"][1:]]) and len(dvth) == len(spacing)
     assert interference_series([{**spaced, "dvth": [None] * len(spaced["dvth"])}]) == []
+
+
+@pytest.fixture(scope="module")
+def one_spacing_batch(tmp_path_factory) -> Path:
+    """묶음마다 간격 점이 하나뿐인 합성 간섭 배치(WL5 목록 꼴): 간격 묶음 카드는 없다."""
+    names = (EPE30, PPE30, EPP30, PPP30)
+    vth = {name: structure(name).model_dump(by_alias=True)["solve"][0]["sweep"]["from"] + 0.25 + k * 0.01 for k, name in enumerate(names)}
+    block = {"pairs": [{"reference": _label(EPE30), "charged": _label(c)} for c in names[1:]],
+             "single": None, "mirror": [], "symmetric": []}
+    batch_dir = make_interference_batch(tmp_path_factory.mktemp("one-spacing"), vth, block)
+    write_interference_extraction(batch_dir)
+    write_verify_interference(batch_dir, run_cards_interference(batch_dir))
+    return batch_dir
+
+
+def _header_group_count(batch_dir: Path) -> int:
+    return int(re.search(r"간격 묶음 (\d+)", build_batch_report(batch_dir).read_text(encoding="utf-8")).group(1))
+
+
+def test_one_point_groups_have_a_finite_x_range_and_no_header_count(one_spacing_batch):
+    groups = _extract(one_spacing_batch)["groups"]
+    assert len(groups) > 1 and all(len(g["pairs"]) == 1 for g in groups)
+    for group in groups:
+        series = interference_series([group])
+        ((_, spacing, _),) = series
+        lo, hi = spacing_xlim(series)
+        assert lo < spacing[0] < hi
+    jitter = [(name, spacing * (1.0 + 1e-15 * k), dvth) for k, (name, spacing, dvth) in enumerate(interference_series(groups))]
+    assert spacing_xlim(jitter) is not None  # 간격이 부동소수 잡음만큼 다른 점들도 한 간격이다
+    assert not _spacing_groups(groups)  # 카드와 같은 규칙: 간격 점 셋 이상만 묶음이다
+    assert _header_group_count(one_spacing_batch) == 0
+    html = build_batch_report(one_spacing_batch).read_text(encoding="utf-8")
+    (svg,) = _svgs(re.search(r'<section id="interference">(.*?)</section>', html, re.S).group(1))
+    (spacing_nm,) = {round(float(s)) for _, spacing, _ in interference_series(groups) for s in spacing}
+    assert f"$\\mathdefault{{{spacing_nm}}}$" in _figure_texts(svg)  # 눈금이 간격 값 자체다(오프셋 눈금이 아니다)
+
+
+def test_spaced_groups_keep_the_automatic_x_range_and_header_count(interference_batch):
+    groups = _extract(interference_batch)["groups"]
+    assert spacing_xlim(interference_series(groups)) is None
+    assert _header_group_count(interference_batch) == len(_spacing_groups(groups)) > 0
 
 
 def test_interference_report_without_extract_shows_unjudged_cards(interference_batch, tmp_path):

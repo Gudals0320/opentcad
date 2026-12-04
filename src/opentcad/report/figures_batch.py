@@ -223,6 +223,8 @@ def id_vg_trap(curves: Sequence[GateCurve]) -> bytes:
 
 NM_PER_CM = 1e7
 MV_PER_V = 1e3
+SINGLE_SPACING_MARGIN = 0.1  # 간격 점이 하나뿐일 때 점 둘레 x 여백(점 값의 비율)
+COLLAPSED_SPACING_RTOL = 1e-6  # 간격이 이 상대 폭 안에 모이면 자동 x 범위가 무너져 오프셋 눈금이 나온다
 SPACING_MARKERS = ("o", "s", "^", "D")  # 색만으로 구분하지 않게 묶음마다 표식도 돈다
 # 카드 한도 수평선: (CARDS_SM2 id, 범례 글자, 선 꼴). SM2-1b는 최원 간격 값의 상한, SM2-3은 최근접 간격 값의 하한이다.
 SPACING_LIMITS = (("SM2-1b", "SM2-1b limit (farthest, max)", ":"), ("SM2-3", "SM2-3 limit (nearest, min)", "--"))
@@ -244,6 +246,18 @@ def interference_series(groups: Sequence[dict]) -> list[tuple[str, np.ndarray, n
     return series
 
 
+def spacing_xlim(series: Sequence[tuple[str, np.ndarray, np.ndarray]]) -> tuple[float, float] | None:
+    """모든 점이 한 간격에 모이면(점 하나짜리 묶음뿐, 부동소수 잡음은 `COLLAPSED_SPACING_RTOL`까지 같은 값) 그 둘레 `SINGLE_SPACING_MARGIN` 여백의 x 범위, 아니면 None(자동 범위).
+
+    한 값으로 무너진 자동 범위는 눈금이 오프셋 꼴(1e-11+3e1)로 나온다.
+    """
+    spacings = np.concatenate([spacing for _, spacing, _ in series]) if series else np.empty(0)
+    if spacings.size == 0 or np.ptp(spacings) > COLLAPSED_SPACING_RTOL * spacings.max():
+        return None
+    centre = float(spacings.mean())
+    return centre * (1.0 - SINGLE_SPACING_MARGIN), centre * (1.0 + SINGLE_SPACING_MARGIN)
+
+
 def interference_vs_spacing(groups: Sequence[dict]) -> bytes:
     """|ΔV_th|(mV, 로그) 대 WL 간격(nm). 묶음마다 한 선과 점, SM2-1b·SM2-3 한도(`CARDS_SM2`)는 수평선이다."""
     series = interference_series(groups)
@@ -258,6 +272,8 @@ def interference_vs_spacing(groups: Sequence[dict]) -> bytes:
         for card_id, label, linestyle in SPACING_LIMITS:
             ax.axhline(CARDS_SM2[card_id][1] * MV_PER_V, color=COLOR_LIMIT, linestyle=linestyle, linewidth=1.0, label=label)
         ax.set_yscale("log")
+        if (xlim := spacing_xlim(series)) is not None:
+            ax.set_xlim(*xlim)
         ax.set_xlabel("WL spacing (nm)")
         ax.set_ylabel("$|\\Delta V_{th}|$ (mV)")
         ax.grid(True, **GRID)
