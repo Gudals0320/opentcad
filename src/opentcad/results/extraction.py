@@ -210,6 +210,8 @@ def linear_gate_sweep(meta: Mapping) -> str | None:
         return None
     roles = device["roles"]
     for sweep in meta.get("sweeps") or []:
+        if sweep["contact"] is None:  # 읽기 항목(format.md "셀 읽기(read)")은 스윕 전극이 없다
+            continue
         if sweep["contact"] != roles["gate"] or not sweep["to"] > sweep["from"]:
             continue
         bias = sweep.get("bias") or {}
@@ -341,11 +343,44 @@ def _extract_sweep(run: Run, decl: Mapping, i_crit: float, i_floor: float) -> di
     return out
 
 
+def _cell_vth(run: Run, decl: Mapping, result: Mapping) -> dict:
+    """읽기 셀 하나의 V_th(format.md "셀 읽기(read)"): 그 셀 평가점 행을 셀 전압 오름차순으로 정렬한 threshold_voltage."""
+    if result["status"] != "ok":
+        failure = result["failure"] or {}
+        return {"error": f"{result['status']}: {failure.get('reason', '-')}"}
+    columns = run.sweeps[decl["name"]].columns
+    first, last = result["points"]
+    point = columns["point"].astype(int)
+    rows = np.flatnonzero((point >= first) & (point <= last))
+    rows = rows[np.argsort(columns[f"V_{result['cell']}"][rows], kind="stable")]
+
+    def compute() -> dict:
+        value, pair = threshold_voltage(
+            columns[f"V_{result['cell']}"][rows], columns[f"I_{run.device['roles']['drain']}"][rows], result["i_crit"])
+        return {"value": value, "points": [int(point[rows[k]]) for k in pair]}
+
+    return _attempt(compute)
+
+
+def _extract_read(run: Run, decl: Mapping) -> dict:
+    """읽기 항목 하나의 extract.json `reads` 값(format.md "extract.json")."""
+    columns = run.sweeps[decl["name"]].columns
+    point = columns["point"].astype(int)
+    cells = []
+    for result in decl["read"]["results"]:
+        span = result["points"]
+        points = [] if span is None else [int(p) for p in point[(point >= span[0]) & (point <= span[1])]]
+        cells.append({"cell": result["cell"], "i_crit": result["i_crit"], "points": points,
+                      "vth": _cell_vth(run, decl, result)})
+    v_d = float((decl.get("bias") or {}).get(run.device["roles"]["drain"], 0.0))
+    return {"v_d": v_d, "cells": cells}
+
+
 def extract_run(run: Run) -> dict:
     """MOSFET 실행에서 extract.json 내용(format.md)을 만든다. 값마다의 오류는 {"error": 까닭}이고 예외를 내지 않는다.
 
     sweeps에는 gate 역할 전극을 오름차순(마지막 목표 > from)으로 스윕하는 스윕만 든다. i_leak는 선형 게이트 스윕의
-    min |I_drain|이고 그 스윕이 없으면 null이다.
+    min |I_drain|이고 그 스윕이 없으면 null이다. 읽기 항목이 있는 실행에만 `reads`(셀 V_th)를 더한다.
     """
     device = run.device
     if device.get("kind") != "mosfet":
@@ -361,6 +396,7 @@ def extract_run(run: Run) -> dict:
     i_leak = None
     if linear is not None and sweeps[linear]["points"]:
         i_leak = leakage_current(sweep_curve(run, next(d for d in run.meta["sweeps"] if d["name"] == linear))[2])
+    reads = {decl["name"]: _extract_read(run, decl) for decl in run.meta["sweeps"] if "read" in decl}
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": KIND,
@@ -371,6 +407,7 @@ def extract_run(run: Run) -> dict:
         "i_leak": i_leak,
         "linear_sweep": linear,
         "sweeps": sweeps,
+        **({"reads": reads} if reads else {}),
     }
 
 

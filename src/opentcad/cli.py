@@ -379,8 +379,15 @@ def _run(args: argparse.Namespace) -> int:
 
     print(f"{structure.name}: 실행 {meta['status']} -> {out_dir}")
     for sweep in meta["sweeps"]:
-        reason = (sweep["failure"] or {}).get("reason")
-        line = f"스윕 {sweep['name']}: {sweep['status']}, {sweep['n_converged']}/{sweep['n_requested']}점"
+        reason = pipeline.failure_reason(sweep)
+        if "read" in sweep:  # 읽기 항목(format.md "셀 읽기(read)"): 셀 결과 수와 평가점 수
+            results = sweep["read"]["results"]
+            n_ok = sum(1 for r in results if r["status"] == "ok")
+            n_points = sum(r["n_points"] for r in results)
+            line = (f"읽기 {sweep['name']}: {sweep['status']}, 셀 {n_ok}/{len(sweep['read']['cells'])}"
+                    f"(평가 {n_points}점)")
+        else:
+            line = f"스윕 {sweep['name']}: {sweep['status']}, {sweep['n_converged']}/{sweep['n_requested']}점"
         print(f"{line}  ({reason})" if reason else line)
     for card in cards:
         print(_card_line(card))

@@ -17,7 +17,7 @@ from string import Template
 
 from opentcad.report.figures import FIGURES, FigureData
 from opentcad.report.figures import UM_PER_CM
-from opentcad.report.figures_mosfet import MosfetFigureData, mosfet_figures
+from opentcad.report.figures_mosfet import CURVE_FIGURES, READ_NO_CURVE, MosfetFigureData, mosfet_figures
 from opentcad.results import Run, load_run
 
 VERIFY_SCHEMA_VERSION = 1
@@ -239,14 +239,23 @@ def _sweep_step(sweep: dict) -> object:
 
 
 def _sweep_row(sweep: dict) -> str:
+    """스윕 표 한 행. 읽기 항목(format.md "셀 읽기(read)")은 전극·격자 칸 대신 읽는 셀과 평가점 수다."""
     kind, label = SWEEP_STATUS[sweep["status"]]
     bias = sweep.get("bias")
     fixed = "<small>고정 " + ", ".join(f"{_esc(c)} {v:.6g} V" for c, v in bias.items()) + "</small>" if bias else ""
-    cells = (f"<td>{_esc(sweep['contact'])}{fixed}</td><td>{_esc(sweep['from'])}</td><td>{_esc(sweep['to'])}</td>"
-             f"<td>{_esc(_sweep_step(sweep))}</td>")
+    if "read" in sweep:
+        n_points = sum(r["n_points"] for r in sweep["read"]["results"])
+        cells = f'<td colspan="4">읽기 {_esc(", ".join(sweep["read"]["cells"]))} · 평가 {n_points}점{fixed}</td>'
+        requested = "-"
+        failure = (f"실패 셀 {', '.join(sweep['failure']['details']['cells'])}(셀 읽기 표)"
+                   if sweep["failure"] and "details" in sweep["failure"] else _failure_text(sweep["failure"]))
+    else:
+        cells = (f"<td>{_esc(sweep['contact'])}{fixed}</td><td>{_esc(sweep['from'])}</td><td>{_esc(sweep['to'])}</td>"
+                 f"<td>{_esc(_sweep_step(sweep))}</td>")
+        requested, failure = sweep["n_requested"], _failure_text(sweep["failure"])
     return (f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(sweep["name"])}</th>{cells}'
-            f'<td class="num">{sweep["n_requested"]}</td><td class="num">{sweep["n_converged"]}</td>'
-            f'<td>{_badge(kind, label)}</td><td>{_esc(_failure_text(sweep["failure"]))}</td></tr>')
+            f'<td class="num">{requested}</td><td class="num">{sweep["n_converged"]}</td>'
+            f'<td>{_badge(kind, label)}</td><td>{_esc(failure)}</td></tr>')
 
 
 def _parameter_rows(run: Run) -> str:
@@ -369,6 +378,31 @@ def _extraction_section(run: Run, data: MosfetFigureData, cards: list[dict]) -> 
             f"</table>\n</div>\n</section>")
 
 
+def _reads_section(run: Run, data: MosfetFigureData) -> str:
+    """읽기 실행의 "셀 읽기" 표 절(셀마다 한 행). V_th는 extract.json `reads`, 상태·평가점 수는 run.json에서 읽는다.
+    `reads`가 없으면(스윕 실행) 빈 문자열이다."""
+    reads = (data.extract or {}).get("reads")
+    if not reads:
+        return ""
+    rows = []
+    for decl in run.meta["sweeps"]:
+        if decl["name"] not in reads:
+            continue
+        for result, cell in zip(decl["read"]["results"], reads[decl["name"]]["cells"], strict=True):
+            kind, label = STATUS_LABEL[result["status"] == "ok"]
+            vth = cell["vth"]
+            note = "" if result["status"] == "ok" else f"<small>{_esc(result['status'])}</small>"
+            rows.append(
+                f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(cell["cell"])}<small>{_esc(decl["name"])}</small></th>'
+                f'<td class="num">{_sci(cell["i_crit"])}</td>'
+                f'<td class="num">{_num(vth["value"]) if "error" not in vth else _esc(vth["error"])}</td>'
+                f'<td class="num">{result["n_points"]}</td><td>{_badge(kind, label)}{note}</td></tr>')
+    body = "\n".join(rows)
+    return (f'\n<section id="reads">\n<h2>셀 읽기</h2>\n<div style="overflow-x:auto">\n<table class="wide">\n'
+            f"<thead><tr><th>셀</th><th>I_crit ({_esc(data.unit)})</th><th>V_th (V)</th><th>평가점 수</th><th>상태</th></tr></thead>\n"
+            f"<tbody>\n{body}\n</tbody>\n</table>\n</div>\n</section>")
+
+
 def build_report(run_dir: Path) -> Path:
     """run_dir/report.html을 쓰고 경로를 돌려준다. run_dir에 run.json과 verify.json이 있어야 한다."""
     run_dir = Path(run_dir)
@@ -383,18 +417,26 @@ def build_report(run_dir: Path) -> Path:
         figures, captions = mosfet_figures(
             run.meta["dimension"], fixed_charge=any(r.fixed_charge is not None for r in run.mesh.regions.values()),
             cylindrical=run.device.get("coordinates") == "cylindrical")
-        notes, css, extraction = data.notes, CSS + MOSFET_CSS, _extraction_section(run, data, cards)
+        notes, css = data.notes, CSS + MOSFET_CSS
+        extraction = _extraction_section(run, data, cards) + _reads_section(run, data)
+        if data.is_read:  # 곡선·k* 그림 대신 한 줄(단면 맵은 점 0 필드)
+            kept = [(fig, caption) for fig, caption in zip(figures, captions, strict=True) if fig.__name__ not in CURVE_FIGURES]
+            figures, captions = tuple(f for f, _ in kept), tuple(c for _, c in kept)
     else:
         data, figures, captions = FigureData.from_run(run), FIGURES, CAPTIONS
         notes, css, extraction = {}, CSS, ""
     stats, subtitle = _summary(run, cards)
     if run.device["kind"] == "mosfet" and run.meta["dimension"] == 3:
         subtitle += _esc(_summary_3d(run, data))
+    figure_html = "\n".join(_figure(fig(data), caption, notes.get(fig.__name__, ""))
+                            for fig, caption in zip(figures, captions, strict=True))
+    if run.device["kind"] == "mosfet" and data.is_read:
+        # 격자 한 줄 전체를 쓴다(인라인 스타일: 공용 CSS를 바꾸면 스윕 리포트 바이트가 바뀐다)
+        figure_html = f'<p class="note" style="grid-column:1/-1">{_esc(READ_NO_CURVE)}</p>\n{figure_html}'
     page = PAGE.substitute(
         title=_esc(run.meta["name"]), css=css, subtitle=subtitle, stats=stats, extraction=extraction,
         cards="\n".join(_card_row(c) for c in cards),
-        figures="\n".join(_figure(fig(data), caption, notes.get(fig.__name__, ""))
-                          for fig, caption in zip(figures, captions, strict=True)),
+        figures=figure_html,
         sweeps="\n".join(_sweep_row(s) for s in run.meta["sweeps"]),
         parameters=_parameter_rows(run),
         environment=_environment_rows(run, verify),

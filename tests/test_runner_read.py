@@ -3,11 +3,13 @@
 - 기본 묶음(DEVSIM 없음): ``cell_geometry``가 셀마다 그 WL의 L·W를 주고(셀별 I_crit의 입력), 읽기 항목 선언(스윕 키 null + ``read``)이
   writer → reader 왕복에서 run.json 키·셀 결과·iv 행 수로 남는다. 스윕 항목에는 ``read`` 키가 없다.
 - slow: 생성기로 만든 WL1 읽기 자식을 ``sim run``으로 돌려 셀 하나가 ok이고, iv 행 = 점 0 + 평가점, solver_log에 통과 WL 계단
-  (``@pass``) 행이 없고 평가점마다 수렴한 point 행이 있는지 본다.
+  (``@pass``) 행이 없고 평가점마다 수렴한 point 행이 있는지 본다. 같은 폴더에서 extract.json 셀 V_th, verify.json S3-3·S3-4·SM1-2,
+  report.html 셀 읽기 표, ``sim run`` 읽기 줄도 본다(할 일 4).
 """
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -17,7 +19,7 @@ import pytest
 from opentcad import cli
 from opentcad.multicell.string import MACARONI, StringRule, string_yaml
 from opentcad.results import RunWriter, load_run
-from opentcad.results.extraction import critical_current
+from opentcad.results.extraction import critical_current, threshold_voltage
 from opentcad.results.writer import SWEEP_DECLARATION_KEYS
 from opentcad.run import runner
 from opentcad.run.target import SETTINGS, TargetResult, find_crossing
@@ -220,7 +222,7 @@ def test_스윕_항목에는_read_키가_없고_셀_결과를_받지_않는다(t
 
 
 @pytest.mark.slow
-def test_WL1_읽기_자식을_sim_run으로_읽는다(tmp_path):
+def test_WL1_읽기_자식을_sim_run으로_읽는다(tmp_path, capsys):
     rule = StringRule(n_wl=1, charges=(-1e19,), selected=0, read=(0,))
     source = tmp_path / "read1.yaml"
     source.write_text(string_yaml(MACARONI, rule), encoding="utf-8")
@@ -259,3 +261,14 @@ def test_WL1_읽기_자식을_sim_run으로_읽는다(tmp_path):
     assert log["converged"][evaluated].all()
     assert set(log["contact"][evaluated].tolist()) == {cell}
     assert log["bias"][evaluated].tolist() == columns[f"V_{cell}"][1:].tolist()
+
+    # 결과 소비(할 일 4): extract.json 셀 V_th = 평가점을 셀 전압 순으로 정렬한 정전류법, 카드·리포트·출력 줄
+    run_dir = tmp_path / "out" / structure.name
+    order = np.argsort(columns[f"V_{cell}"][1:])
+    vth, _ = threshold_voltage(columns[f"V_{cell}"][1:][order], i_d[order], result["i_crit"])
+    (read,) = json.loads((run_dir / "extract.json").read_text(encoding="utf-8"))["reads"][entry.name]["cells"]
+    assert read["vth"]["value"] == vth
+    cards = {c["id"]: c["passed"] for c in json.loads((run_dir / "verify.json").read_text(encoding="utf-8"))["cards"]}
+    assert [cards[key] for key in ("S3-3", "S3-4", "SM1-2")] == [True, True, True]
+    assert 'id="reads"' in (run_dir / "report.html").read_text(encoding="utf-8")
+    assert f"읽기 {entry.name}: ok, 셀 1/1(평가 {n}점)" in capsys.readouterr().out
