@@ -1,5 +1,5 @@
 """멀티셀 M1 판정(SM1-1·SM1-2·SM1-3)의 갇힌 전하 배치(examples/multicell/trap-long.yaml, planar.yaml, trap-short.yaml)와
-M2 판정(SM2)의 스트링 간섭 배치(string-spacing.yaml)를 세션에서 배치마다 한 번만 하위 프로세스 ``sim batch``로 돌린다(tests/stage6/conftest.py 꼴).
+M2 판정(SM2)의 스트링 간섭 배치(string-spacing.yaml, string-wl5.yaml)를 세션에서 배치마다 한 번만 하위 프로세스 ``sim batch``로 돌린다(tests/stage6/conftest.py 꼴).
 
 종료 코드와 출력 꼬리는 배치 폴더 옆 ``batch-proc.json``에 남겨 시험이 판정한다(xdist 워커 사이에서도 같은 값).
 ``--basetemp``를 주면 결과 폴더가 그 아래에 남는다.
@@ -9,6 +9,8 @@ trap-short 458 s(합 50분), 감시 없는 ``uv run pytest -m slow -n 0 tests/mu
 자식 하나의 최대 PeakPagedMemorySize64는 약 2.05 GiB(cell-long), 긴 게이트 0 전하 V_th0는 0.4772 V다(시제품 0.477 V).
 string-spacing(자식 13개, jobs 2): 배치 벽시계 2838 s(관문 실측), ``-k spacing`` 판정 한 번 2725 s,
 자식 최대 PeakPagedMemorySize64 2.66 GiB(2026-12 실측).
+string-wl5(자식 7개, jobs 2): ``-k wl5`` 판정 한 번 2544 s(자식 564–654 s), 자식 최대 PeakPagedMemorySize64 2.86 GiB
+(2026-12 실측). 한도는 그 전에 계획 단계 WL5 자식 실측 최대 1171 s로 잡았다(아래 BATCH_TIMEOUT_S).
 """
 
 from __future__ import annotations
@@ -30,7 +32,8 @@ EXAMPLES = REPO / "examples" / "multicell"
 # 못 미쳤다. 실측 자식 최대 약 2.05 GiB라 4면 약 8.2 GiB다. 아래 한도는 jobs 2 실측이다.
 JOBS = 2
 # 배치별 하위 프로세스 한도 = 2026-12 실측 벽시계(jobs 2: 1160 s, 1385 s, 458 s, 2838 s) × 1.5.
-BATCH_TIMEOUT_S = {"trap-long": 1740, "planar": 2080, "trap-short": 690, "string-spacing": 4257}
+# string-wl5는 배치 실측 전에 잡았다: 1.5 × ceil(자식 7 / jobs 2) × WL5 자식 최대 1171 s = 7026 s.
+BATCH_TIMEOUT_S = {"trap-long": 1740, "planar": 2080, "trap-short": 690, "string-spacing": 4257, "string-wl5": 7026}
 PROC_FILE = "batch-proc.json"
 
 
@@ -66,3 +69,4 @@ trap_long = _batch_fixture("trap-long")
 planar = _batch_fixture("planar")
 trap_short = _batch_fixture("trap-short")
 string_spacing = _batch_fixture("string-spacing")
+string_wl5 = _batch_fixture("string-wl5")

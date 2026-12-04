@@ -1,0 +1,28 @@
+# 스트링 간섭 판정 WL5 목록(SM2-2 가운데·끝 선택 거울, SM2-2s 대칭, make_strings.py 생성). 실행은 tests/multicell/test_sm2.py.
+batch_version: 1
+name: string-wl5
+children:
+- string5-c2-eepee.yaml
+- string5-c2-eppee.yaml
+- string5-c2-eeppe.yaml
+- string5-c0-peeee.yaml
+- string5-c0-ppeee.yaml
+- string5-c4-eeeep.yaml
+- string5-c4-eeepp.yaml
+interference:
+  pairs:
+  - reference: string5-c2-eepee.idvg
+    charged: string5-c2-eppee.idvg
+  - reference: string5-c2-eepee.idvg
+    charged: string5-c2-eeppe.idvg
+  - reference: string5-c0-peeee.idvg
+    charged: string5-c0-ppeee.idvg
+  - reference: string5-c4-eeeep.idvg
+    charged: string5-c4-eeepp.idvg
+  mirror:
+  - - string5-c2-eppee.idvg
+    - string5-c2-eeppe.idvg
+  - - string5-c0-ppeee.idvg
+    - string5-c4-eeepp.idvg
+  symmetric:
+  - string5-c2-eepee.idvg

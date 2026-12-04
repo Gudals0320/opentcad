@@ -78,10 +78,25 @@ def _spacing_list() -> tuple[str, dict]:
                   "interference": interference}
 
 
+def _wl5_list() -> tuple[str, dict]:
+    """SM2-2·SM2-2s WL5 목록: 가운데 셀(c2) 거울 (eppee, eeppe)과 끝 셀 거울 (c0 ppeee, c4 eeepp), 대칭 c2 eepee. 간격 묶음·single 없음."""
+    children = [f"string5-{c}" for c in ("c2-eepee", "c2-eppee", "c2-eeppe", "c0-peeee", "c0-ppeee", "c4-eeeep", "c4-eeepp")]
+    pairs = [{"reference": _label(f"string5-{ref}"), "charged": _label(f"string5-{charged}")}
+             for ref, charged in (("c2-eepee", "c2-eppee"), ("c2-eepee", "c2-eeppe"), ("c0-peeee", "c0-ppeee"),
+                                  ("c4-eeeep", "c4-eeepp"))]
+    interference = {"pairs": pairs,
+                    "mirror": [[_label("string5-c2-eppee"), _label("string5-c2-eeppe")],
+                               [_label("string5-c0-ppeee"), _label("string5-c4-eeepp")]],
+                    "symmetric": [_label("string5-c2-eepee")]}
+    head = "# 스트링 간섭 판정 WL5 목록(SM2-2 가운데·끝 선택 거울, SM2-2s 대칭, make_strings.py 생성). 실행은 tests/multicell/test_sm2.py.\n"
+    return head, {"batch_version": 1, "name": "string-wl5", "children": [f"{c}.yaml" for c in children],
+                  "interference": interference}
+
+
 def render_lists() -> dict[str, str]:
     """목록 이름 -> YAML 문자열(자식은 모두 CHILDREN에 있다)."""
     out = {}
-    for head, doc in (_spacing_list(),):
+    for head, doc in (_spacing_list(), _wl5_list()):
         assert all(c.removesuffix(".yaml") in CHILDREN for c in doc["children"])
         out[doc["name"]] = head + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
     return out
