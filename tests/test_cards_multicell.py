@@ -1,25 +1,34 @@
-"""멀티셀 M1 카드 SM1-1·SM1-1d·SM1-2·SM1-3과 S3 전제 P7(계획 mc-m1 할 일 9). devsim을 부르지 않는다.
+"""멀티셀 M1 카드 SM1-1·SM1-1d·SM1-2·SM1-3과 S3 전제 P7(계획 mc-m1 할 일 9), M2 카드 SM2(계획 mc-m2 할 일 8). devsim을 부르지 않는다.
 
 배치 카드는 `_trap_synth`의 합성 trap 배치(정전류법 V_th = 입력 V_th)를 `write_trap_extraction`으로 추출해 읽는다.
 쌍의 전하 V_th는 기준 V_th + 목표 비 × 해석식 ΔV_th(fixed_charge.md 식 4–6, `verify.analytic`)로 정하고, 기대 limit은 `CARDS_SM1`에서 읽는다.
+SM2 카드는 `_interference_synth`의 합성 간섭 배치를 `write_interference_extraction`으로 추출해 읽고, ΔV_th와 경계는 `CARDS_SM2` 한도의 배수다.
 해석식 전제 Q1(L ≥ 10 × 게이트 거리)을 만족시키려고 셀의 y를 `STRETCH`배 늘린다(`cell` 그대로는 Q1 위반).
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
+from _interference_synth import make_interference_batch, structure
 from _trap_synth import analytic_layers, cell, make_trap_batch, write_trap_child
 
 from opentcad import batch
 from opentcad.physics.params import MATERIALS
 from opentcad.results import load_batch_meta, load_run
-from opentcad.results.batch import write_trap_extraction
+from opentcad.results.batch import write_interference_extraction, write_trap_extraction
 from opentcad.verify import analytic, run_cards, run_cards_trap, write_verify_trap
 from opentcad.verify.cards_mosfet import CELL_PREMISE, X_J_MISSING, premises
-from opentcad.verify.cards_multicell import CARDS_SM1, GEOMETRY_SUMS
+from opentcad.verify.cards_multicell import (
+    CARDS_SM1,
+    CARDS_SM2,
+    GEOMETRY_SUMS,
+    NO_SPACING_GROUP,
+    run_cards_interference,
+)
 
 CONC = -1e18  # 해석식 ΔV_th ≈ 0.25–0.27 V: 전하 V_th가 합성 스윕 0–1.5 V 안에 든다
 STRETCH = 3.0  # 게이트 100 nm → 300 nm ≥ 10 × 19 nm(Q1)
@@ -251,3 +260,174 @@ def test_vertical_gate_cell_with_body_is_p1_not_p7(tmp_path):
     cards = _by_id(run_cards(path))
     for card_id in ("S3-1", "S3-2", "S3-6", "S3-7"):
         assert cards[card_id].passed is None and f"P1: {X_J_MISSING}" in cards[card_id].details["reason"]
+
+
+# --- SM2(스트링 간섭 배치) -------------------------------------------------------------------
+
+L1A, L1B, L2, L3 = (CARDS_SM2[k][1] for k in ("SM2-1a", "SM2-1b", "SM2-2", "SM2-3"))
+SPACINGS = (20, 30, 60, 120, 240)  # nm, 오름차순
+GROUP = "n3c1p-1"  # WL 3·가운데 선택·이웃 [-1] 묶음
+EPE30, PPE30 = "string3-s30-epe.idvg", "string3-s30-ppe.idvg"
+# 간격 오름차순 ΔV_th: 최근접 2 × SM2-3 하한에서 최원 0.5 × SM2-1b 한도까지 등비로 줄어든다.
+DVTH = [2.0 * L3 * (0.25 * L1B / L3) ** (k / (len(SPACINGS) - 1)) for k in range(len(SPACINGS))]
+DV_SINGLE = 0.5 * L1A  # 최원 간격 기준 V_th − 단일 셀 V_th
+DB = DVTH[1] * (1.0 + 0.5 * L2)  # s30 epp(이웃 [+1]) ΔV_th: 거울 쌍 상대 차가 한도 안
+
+
+def _sm2_vth(spacings=SPACINGS, dvth=DVTH) -> dict[str, float]:
+    """기준 V_th = 스윌 from + 0.25 V, 전하 V_th = 기준 + ΔV_th. single은 최원 기준 − DV_SINGLE, epp는 s30 기준 + DB."""
+    vth = {}
+    for s, d in zip(spacings, dvth, strict=True):
+        ref = f"string3-s{s}-epe"
+        vth[ref] = structure(ref).model_dump(by_alias=True)["solve"][0]["sweep"]["from"] + 0.25
+        vth[f"string3-s{s}-ppe"] = vth[ref] + d
+    vth["string3-s30-epp"] = vth["string3-s30-epe"] + DB
+    vth["string1-p"] = vth[f"string3-s{spacings[-1]}-epe"] - DV_SINGLE
+    return vth
+
+
+def _sm2_block(spacings=SPACINGS) -> dict:
+    pairs = [(f"string3-s{s}-epe.idvg", f"string3-s{s}-ppe.idvg") for s in spacings] + [(EPE30, "string3-s30-epp.idvg")]
+    return {"pairs": [{"reference": r, "charged": c} for r, c in pairs], "single": "string1-p.idvg",
+            "mirror": [[PPE30, "string3-s30-epp.idvg"]], "symmetric": [EPE30]}
+
+
+def _sm2_batch(tmp_path: Path, spacings=SPACINGS) -> Path:
+    batch_dir = make_interference_batch(tmp_path, _sm2_vth(spacings, DVTH[:len(spacings)]), _sm2_block(spacings))
+    write_interference_extraction(batch_dir)
+    return batch_dir
+
+
+@pytest.fixture(scope="module")
+def sm2_batch(tmp_path_factory):
+    return _sm2_batch(tmp_path_factory.mktemp("sm2"))
+
+
+def _edited(batch_dir: Path, tmp_path: Path, edit) -> Path:
+    """batch_dir 사본의 batch-extract.json을 edit(doc)로 고친다."""
+    copy = shutil.copytree(batch_dir, tmp_path / "copy")
+    path = copy / "batch-extract.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    edit(doc)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return copy
+
+
+def test_sm2_happy_batch_passes(sm2_batch):
+    cards = _by_id(run_cards_interference(sm2_batch))
+    assert list(cards) == ["SM2-1a", f"SM2-1b/{GROUP}", f"SM2-2/{PPE30}", f"SM2-2s/{EPE30}", f"SM2-3/{GROUP}"]
+    for card_id, card in cards.items():
+        assert card.passed is True and card.limit == CARDS_SM2[card_id.split("/")[0]][1]
+    assert cards["SM2-1a"].value == pytest.approx(DV_SINGLE, abs=1e-9)
+    assert cards[f"SM2-1b/{GROUP}"].value == pytest.approx(DVTH[-1], abs=1e-9)
+    assert cards[f"SM2-3/{GROUP}"].value == pytest.approx(DVTH[0], abs=1e-9)
+    assert cards[f"SM2-2/{PPE30}"].value == pytest.approx((DB - DVTH[1]) / (0.5 * (DB + DVTH[1])), rel=1e-6)
+    assert cards[f"SM2-2s/{EPE30}"].value == pytest.approx(0.0, abs=1e-12)
+    details = cards["SM2-1a"].details
+    assert details["series"]["errors"] == [] and details["series"]["dv_series"] > 0.0
+    assert details["residual"] == pytest.approx(DV_SINGLE - details["series"]["dv_series"], abs=1e-9)
+    assert _exit(sm2_batch, list(cards.values())) == 0
+
+
+def test_interference_cards_write_verify_json(sm2_batch, tmp_path):
+    copy = shutil.copytree(sm2_batch, tmp_path / "copy")
+    cards = batch._interference_cards(copy)
+    doc = json.loads((copy / "verify.json").read_text(encoding="utf-8"))
+    assert [c["id"] for c in doc["cards"]] == [c.id for c in cards] == [c.id for c in run_cards_interference(sm2_batch)]
+
+
+@pytest.mark.parametrize(("card_id", "keys"), [("SM2-1a", ("single", "dv")), (f"SM2-1b/{GROUP}", ("groups", 0, "dvth", -1)),
+                                             (f"SM2-2/{PPE30}", ("mirror", 0, "rel")),
+                                             (f"SM2-2s/{EPE30}", ("symmetric", 0, "max_abs_dpsi"))])
+@pytest.mark.parametrize(("factor", "passed"), [(0.5, True), (2.0, False)])
+def test_sm2_limit_boundary(sm2_batch, tmp_path, card_id, keys, factor, passed):
+    value = factor * CARDS_SM2[card_id.split("/")[0]][1]
+
+    def edit(doc: dict) -> None:
+        *head, last = keys
+        for key in head:
+            doc = doc[key]
+        doc[last] = value
+
+    copy = _edited(sm2_batch, tmp_path, edit)
+    cards = _by_id(run_cards_interference(copy))
+    assert cards[card_id].passed is passed and cards[card_id].value == pytest.approx(value, rel=1e-12)
+    assert _exit(copy, list(cards.values())) == (0 if passed else batch.EXIT_CARD)
+
+
+def test_sm2_2s_fails_on_unmatched_node(sm2_batch, tmp_path):
+    copy = _edited(sm2_batch, tmp_path, lambda doc: doc["symmetric"][0].update(unmatched=1))
+    card = _by_id(run_cards_interference(copy))[f"SM2-2s/{EPE30}"]
+    assert card.passed is False and card.value == pytest.approx(0.0, abs=1e-12)
+
+
+def test_sm2_3_fails_when_order_breaks(sm2_batch, tmp_path):
+    def swap(doc: dict) -> None:
+        dvth = doc["groups"][0]["dvth"]
+        dvth[1], dvth[2] = dvth[2], dvth[1]
+
+    card = _by_id(run_cards_interference(_edited(sm2_batch, tmp_path, swap)))[f"SM2-3/{GROUP}"]
+    spacing = card.details["spacing"]
+    assert card.passed is False and card.value == pytest.approx(DVTH[0], abs=1e-9)
+    assert card.details["checks"] == {"strictly_decreasing": False, "nearest_at_least_limit": True}
+    assert card.details["broken"] == [[spacing[1], spacing[2]]]
+
+
+def test_sm2_3_fails_when_nearest_is_small(sm2_batch, tmp_path):
+    scale = 0.25  # 최근접 2 × 하한 → 0.5 × 하한, 단조는 그대로
+
+    def shrink(doc: dict) -> None:
+        doc["groups"][0]["dvth"] = [scale * v for v in doc["groups"][0]["dvth"]]
+
+    card = _by_id(run_cards_interference(_edited(sm2_batch, tmp_path, shrink)))[f"SM2-3/{GROUP}"]
+    assert card.passed is False and card.value == pytest.approx(scale * DVTH[0], abs=1e-9)
+    assert card.details["checks"] == {"strictly_decreasing": True, "nearest_at_least_limit": False}
+
+
+def test_sm2_not_applicable_with_two_spacings(tmp_path):
+    """간격 점 2개: 간격 묶음이 없고 far_pair도 null이라 SM2-1a·SM2-1b·SM2-3이 해당 없음이다."""
+    cards = _by_id(run_cards_interference(_sm2_batch(tmp_path, SPACINGS[:2])))
+    assert list(cards) == ["SM2-1a", "SM2-1b", f"SM2-2/{PPE30}", f"SM2-2s/{EPE30}", "SM2-3"]
+    assert [cards[k].passed for k in ("SM2-1a", "SM2-1b", "SM2-3")] == [None, None, None]
+    assert cards["SM2-1b"].details["reason"] == cards["SM2-3"].details["reason"] == NO_SPACING_GROUP
+
+
+def test_sm2_bound_direction_is_lower_for_sm2_3_in_every_state(sm2_batch, tmp_path):
+    """details.bound: SM2-3은 통과·해당 없음·판정 못 함 모두 lower, 다른 SM2 카드는 upper."""
+    def directions(cards):
+        return {c.id: c.details["bound"] for c in cards}
+
+    def expected(cards):
+        return {c.id: "lower" if c.id.split("/")[0] == "SM2-3" else "upper" for c in cards}
+
+    judged = run_cards_interference(sm2_batch)
+    assert judged[-1].passed is True and directions(judged) == expected(judged)
+    not_applicable_cards = run_cards_interference(_sm2_batch(tmp_path / "two", SPACINGS[:2]))
+    assert [c.passed for c in not_applicable_cards if c.id == "SM2-3"] == [None]
+    assert directions(not_applicable_cards) == expected(not_applicable_cards)
+    copy = _edited(sm2_batch, tmp_path, lambda doc: None)
+    (copy / "batch-extract.json").unlink()
+    unjudged_cards = run_cards_interference(copy)
+    assert [c.passed for c in unjudged_cards if c.id == "SM2-3"] == [False]
+    assert directions(unjudged_cards) == expected(unjudged_cards)
+
+
+def test_sm2_1a_not_applicable_without_single(sm2_batch, tmp_path):
+    copy = _edited(sm2_batch, tmp_path, lambda doc: doc.update(single=None, mirror=[], symmetric=[]))
+    cards = _by_id(run_cards_interference(copy))
+    assert list(cards) == ["SM2-1a", f"SM2-1b/{GROUP}", f"SM2-3/{GROUP}"] and cards["SM2-1a"].passed is None
+
+
+def test_sm2_unjudged(sm2_batch, tmp_path):
+    copy = _edited(sm2_batch, tmp_path, lambda doc: doc["groups"][0]["dvth"].__setitem__(0, None))
+    cards = _by_id(run_cards_interference(copy))
+    for card_id in (f"SM2-1b/{GROUP}", f"SM2-3/{GROUP}"):
+        assert cards[card_id].passed is False and cards[card_id].value is None
+    (copy / "batch-extract.json").unlink()
+    cards = run_cards_interference(copy)
+    assert [(c.id, c.passed, c.value) for c in cards] == [(k, False, None) for k in ("SM2-1a", "SM2-1b", "SM2-3")]
+    assert _exit(copy, cards) == batch.EXIT_CARD
+    meta = json.loads((copy / "batch.json").read_text(encoding="utf-8"))
+    meta.pop("interference")
+    (copy / "batch.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert {c.passed for c in run_cards_interference(copy)} == {None}

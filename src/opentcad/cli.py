@@ -47,6 +47,7 @@ from opentcad.structure.geometry import (
     insulator_interfaces,
     region_boxes,
     region_node_counts,
+    word_lines,
 )
 from opentcad.structure.mesh import AxisStats, axis_stats, snap
 from opentcad.structure.mesh import axis_nodes as line_nodes
@@ -192,6 +193,7 @@ def _summary_2d(structure: Structure) -> list[str]:
     if structure.dimension == 3:
         mesh.append(f"3D 노드: {stats['x'].n_nodes * stats['y'].n_nodes * (layers + 1)}개")
     width_text = f"W_eff = 2π·r = {format_length(geometry.W)}" if cylindrical else f"W = {width}"
+    lines = word_lines(structure) if geometry.cell else []
     charges = []
     if structure.charges:
         totals, unit = charge_totals(structure), "C" if cylindrical else "C/cm"
@@ -212,6 +214,7 @@ def _summary_2d(structure: Structure) -> list[str]:
         f"소자: {device.kind} {device.channel}채널, gate {device.gate}, source {device.source}, drain {device.drain}, "
         f"body {device.body or ('없음' if vertical else '-')}",
         f"  L = {format_length(geometry.L)}, t_ox = {_length_nm(geometry.t_ox)}, {width_text}",
+        *([f"  셀: {geometry.cell} (WL {len(lines)}개: {', '.join(lines)})"] if geometry.cell else []),
         *mesh,
         "계면: "
         + ", ".join(
@@ -315,6 +318,15 @@ def _check(args: argparse.Namespace) -> int:
                 print(f"  trap: reference {reference} charged {charged}")
             if spec.trap.planar_limit:
                 print("  trap.planar_limit: true")
+        if spec.interference is not None:
+            for reference, charged in spec.interference.pairs:
+                print(f"  interference: reference {reference} charged {charged}")
+            if spec.interference.single is not None:
+                print(f"  interference.single: {spec.interference.single}")
+            for a, b in spec.interference.mirror:
+                print(f"  interference.mirror: {a} {b}")
+            for label in spec.interference.symmetric:
+                print(f"  interference.symmetric: {label}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -398,6 +410,7 @@ def _batch(args: argparse.Namespace) -> int:
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
                 width_compare=spec.width_compare, nano=spec.nano, trap=spec.trap,
+                interference=spec.interference,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)

@@ -4,7 +4,16 @@ Gmsh msh 쓰기(``write_msh``)는 gmsh import가 무거워 여기서 내보내�
 ``from opentcad.structure.gmsh_mesh import write_msh``로 부른다.
 """
 
-from opentcad.structure.batch import BatchChild, BatchSpec, CompareEntry, ReferenceDir, is_batch_file, load_batch, split_by_solve
+from opentcad.structure.batch import (
+    BatchChild,
+    BatchSpec,
+    CompareEntry,
+    InterferenceEntry,
+    ReferenceDir,
+    is_batch_file,
+    load_batch,
+    split_by_solve,
+)
 from opentcad.structure.doping import net_doping
 from opentcad.structure.geometry import axis_nodes, insulator_interfaces, interfaces, mosfet_geometry
 from opentcad.structure.schema import Structure
@@ -14,6 +23,7 @@ __all__ = [
     "BatchChild",
     "BatchSpec",
     "CompareEntry",
+    "InterferenceEntry",
     "Issue",
     "ReferenceDir",
     "Structure",

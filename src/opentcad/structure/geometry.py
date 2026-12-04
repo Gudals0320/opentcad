@@ -17,7 +17,7 @@ from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.structure.box_mesh import classify_cells
 from opentcad.structure.mesh import LENGTH_REL_TOL
 from opentcad.structure.mesh import axis_nodes as _mesh_axis_nodes
-from opentcad.structure.schema import AXES, Contact, Structure
+from opentcad.structure.schema import AXES, Contact, Doping, Structure
 
 
 Span = tuple[float, float]
@@ -263,6 +263,7 @@ class MosfetGeometry:
     """D-13 정의의 MOSFET 기하(cm, cm^-3). ``source_box``·``drain_box``는 n+ donor 상자 (x 구간, y 구간)다.
 
     3D 상자 모드(``_mosfet_geometry_box``)는 ``W``가 W_eff, ``x_j``가 None이고 ``center``가 채널 가운데 점 (x, y, z)다.
+    ``cell``은 스트링(gate가 채널 일부만 덮는 수직 gate 셀, ``_string_geometry``)의 선택 WL(gate 전극 이름)이고 다른 소자는 None이다.
     """
 
     L: float
@@ -276,6 +277,7 @@ class MosfetGeometry:
     source_box: Box
     drain_box: Box
     center: tuple[float, float, float] | None = None
+    cell: str | None = None
 
 
 def _mosfet_geometry_box(structure: Structure) -> MosfetGeometry:
@@ -435,6 +437,8 @@ def _mosfet_geometry_vertical(structure: Structure) -> MosfetGeometry:
     _, gate_x, gate_span = segment_of(gate.x, gate.y)
     radius = semiconductor.x[1]
     if gate_x <= radius + eps or gate_span[0] > channel[0] + eps or gate_span[1] < channel[1] - eps:
+        if gate_x > radius + eps:
+            return _string_geometry(structure, gate, source)
         raise GeometryError("device.gate", "수직 gate는 채널을 덮는 바깥면의 선분(x가 값)이어야 한다")
 
     center = (0.5 * (semiconductor.x[0] + semiconductor.x[1]), 0.5 * (channel[0] + channel[1]))
@@ -457,6 +461,63 @@ def _mosfet_geometry_vertical(structure: Structure) -> MosfetGeometry:
         source_box=(source.x, source.y),
         drain_box=(drain.x, drain.y),
     )
+
+
+def _string_geometry(structure: Structure, gate: Contact, source: Doping) -> MosfetGeometry:
+    """스트링 선택 셀 기하(src/opentcad/multicell/string.md 식 S1·S3): 수직 gate(선택 WL)가 채널 일부만 덮는다.
+
+    - gate 아래(gate y 열린 구간)에는 donor 상자가 없다. 아래 이웃 n+ 상자는 y 위끝이 gate 아래끝이고, 위 이웃 n+ 상자는
+      y 아래끝이 [gate 위끝, gate 위끝 + 그 위 첫 노드 간격] 안이다(대칭 접합, 식 S3). 둘 다 꼭 하나다.
+    - L: gate 길이. t_ox·W: 덮는 수직 gate와 같은 식. n_a: (반도체 x 가운데, gate y 가운데)의 acceptor 합,
+      n_d: source donor 농도. source_box·drain_box: 아래·위 이웃 n+ 상자, cell: gate 이름.
+    """
+    eps = _eps(_boxes(structure))
+    semiconductor = next(r for r in structure.regions if r.name == source.region)
+    _, gate_x, (g0, g1) = segment_of(gate.x, gate.y)
+    donors = [d for d in structure.doping if d.region == semiconductor.name and d.species == "donor"]
+    if any(overlap((g0 + eps, g1 - eps), d.y) > 0 for d in donors):
+        raise GeometryError("device.gate", "선택 WL(gate) 아래에 n+ donor 상자가 겹친다")
+    step = min((y for y in axis_nodes(structure)["y"] if y > g1 + eps), default=g1) - g1
+    below = [d for d in donors if abs(d.y[1] - g0) <= eps]
+    above = [d for d in donors if g1 - eps <= d.y[0] <= g1 + step + eps]
+    if len(below) != 1 or len(above) != 1:
+        raise GeometryError("device.gate", f"선택 WL은 양옆 n+ 사이 채널을 덮어야 한다(gate y [{g0:.6g}, {g1:.6g}] cm)")
+    radius = semiconductor.x[1]
+    center = (0.5 * (semiconductor.x[0] + radius), 0.5 * (g0 + g1))
+    n_a = sum(
+        d.conc
+        for d in structure.doping
+        if d.region == semiconductor.name
+        and d.species == "acceptor"
+        and all(span[0] <= c < span[1] for span, c in zip((d.x, d.y), center, strict=True))
+    )
+    return MosfetGeometry(
+        L=g1 - g0,
+        t_ox=gate_x - radius,
+        W=2 * np.pi * radius if structure.coordinates == "cylindrical" else 1.0,
+        x_j=None,
+        n_a=n_a,
+        n_d=source.conc,
+        gate_region=contact_region(structure, gate),
+        semiconductor_region=semiconductor.name,
+        source_box=(below[0].x, below[0].y),
+        drain_box=(above[0].x, above[0].y),
+        cell=gate.name,
+    )
+
+
+def word_lines(structure: Structure) -> list[str]:
+    """gate와 같은 x 값의 수직 선분 oxide 전극(스트링 WL) 이름, 선언 순서. gate가 수직 선분이 아니면 빈 목록."""
+    gate = next(c for c in structure.contacts if c.name == structure.device.gate)
+    gate_segment = segment_of(gate.x, gate.y)
+    if gate_segment is None or gate_segment[0] != 0:
+        return []
+    return [
+        c.name
+        for c in structure.contacts
+        for segment in [segment_of(c.x, c.y)]
+        if c.type == "oxide" and segment is not None and segment[0] == 0 and segment[1] == gate_segment[1]
+    ]
 
 
 def mosfet_geometry(structure: Structure) -> MosfetGeometry:

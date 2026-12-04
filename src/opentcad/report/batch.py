@@ -13,6 +13,9 @@ Liu 참고값(ΔV_th·DIBL)만 카드와 같은 함수(`verify.analytic.liu_inpu
 겹친 lin·sat I_d–V_g(로그), 양자 보정 켬·끔 비교(겹친 I_d–V_g, ΔV_th와 E_1/q, 채널 가운데 n(y) 두 곡선, S6-4)를 쓴다.
 갇힌 전하 배치(kind `trap`, 멀티셀 M1)는 같은 머리·카드·자식 절에 trap 절(쌍마다 conc·V_th·ΔV_th·해석식·ratio·SM1-1·SM1-1d 표,
 planar_limit이면 R0별 ratio_sim·ratio_analytic 표, 쌍의 기준·전하 자식 겹친 I_d–V_g 하나)을 쓴다.
+스트링 간섭 배치(batch.json `interference`, 멀티셀 M2)는 같은 머리·카드·자식 절에 interference 절(쌍 표, |ΔV_th| 대 간격 그림,
+단일 셀·거울·대칭·중첩 표)을 쓴다. 값은 batch-extract.json(kind `interference`)과 verify.json SM2 카드에서 읽기만 하고,
+batch-extract.json을 못 읽어도 카드 절(판정 못 함과 까닭)과 빈 표로 페이지를 만든다.
 전류 단위 글자는 자식 run.json `units.terminal_current`에서 읽는다(2D 직교 A/cm, 1D A/cm^2, 원통·3D A).
 """
 
@@ -47,13 +50,15 @@ from opentcad.report.html import (
     _figure,
     _is_warning,
     _num,
+    _sci,
 )
 from opentcad.results import ResultsError, Run, load_batch_meta, load_run
-from opentcad.results.batch import LENGTH_RTOL, MODEL_COMPARE_KIND, NANO_KIND, TRAP_KIND, WIDTH_COMPARE_KIND
+from opentcad.results.batch import INTERFERENCE_KIND, LENGTH_RTOL, MODEL_COMPARE_KIND, NANO_KIND, TRAP_KIND, WIDTH_COMPARE_KIND
 from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fixed_bias_rows
 from opentcad.structure import load_structure
 from opentcad.verify.analytic import liu_inputs, liu_reference, trap_inputs
 from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VS_FULLJAC, VTH_L0P50_LIN
+from opentcad.verify.cards_multicell import CARDS_SM2, LOWER_BOUND, spacing_groups
 from opentcad.verify.cards_width import S5_1_LIMIT
 from opentcad.verify.compare import compare_currents
 
@@ -1262,16 +1267,21 @@ def _trap_conc(batch_dir: Path, children: dict[str, dict], label: str) -> tuple[
     return inputs["conc"], None
 
 
+def _judge_badge(card: dict) -> str:
+    """verify.json 카드 하나의 판정 배지(warning 등급의 실패는 경고)."""
+    kind, label = STATUS_LABEL[card["passed"]]
+    if card["passed"] is False and _is_warning(card):
+        kind, label = "warn", "경고"
+    return _badge(kind, label)
+
+
 def _trap_judge(cards: dict[str, dict], card_id: str) -> str:
     """쌍 행의 SM1-1·SM1-1d 칸: verify.json 카드의 판정 배지와 값 |ratio − 1|. 까닭은 카드 절이 보인다."""
     card = cards.get(card_id)
     if card is None:
         return f'<td>{_badge("na", "해당 없음")}<small>verify.json에 이 카드가 없다</small></td>'
-    kind, label = STATUS_LABEL[card["passed"]]
-    if card["passed"] is False and _is_warning(card):
-        kind, label = "warn", "경고"
     value = _finite(card.get("value"))
-    return f'<td>{_badge(kind, label)}{"" if value is None else f"<small>|ratio − 1| = {_num(value)}</small>"}</td>'
+    return f'<td>{_judge_badge(card)}{"" if value is None else f"<small>|ratio − 1| = {_num(value)}</small>"}</td>'
 
 
 def _trap_missing(row: dict) -> list[str]:
@@ -1282,7 +1292,7 @@ def _trap_missing(row: dict) -> list[str]:
 def _trap_row(batch_dir: Path, children: dict[str, dict], row: dict, cards: dict[str, dict]) -> str:
     """쌍 하나의 표 행. 값은 batch-extract.json 쌍 행에서 읽기만 하고, 없는 값은 "값 없음"과 까닭 칸이다.
 
-    '까닭' 칸은 값 없음·판정 못 함의 까닭만 보인다. 값이 다 있는 쌍의 추출 경고(예: SS 창)는 `_trap_notes`가 보인다.
+    '까닭' 칸은 값 없음·판정 못 함의 까닭만 보인다. 값이 다 있는 쌍의 추출 경고(예: SS 창)는 `_pair_notes`가 보인다.
     """
     charged = str(row.get("charged"))
     conc, conc_why = _trap_conc(batch_dir, children, charged)
@@ -1298,9 +1308,9 @@ def _trap_row(batch_dir: Path, children: dict[str, dict], row: dict, cards: dict
             f'<td>{_esc("; ".join(reasons) or "-")}</td></tr>')
 
 
-def _trap_notes(rows: list[dict]) -> str:
+def _pair_notes(rows: list[dict], missing: Callable[[dict], list[str]]) -> str:
     """값이 다 있는 쌍의 추출 경고를 쌍 레이블과 문구로 보이는 '추출 참고' 목록(없으면 빈 글)."""
-    items = [f"<li>{_esc(row.get('charged'))}: {_esc(error)}</li>" for row in rows if not _trap_missing(row) for error in row.get("errors") or []]
+    items = [f"<li>{_esc(row.get('charged'))}: {_esc(error)}</li>" for row in rows if not missing(row) for error in row.get("errors") or []]
     return "<h3>추출 참고</h3>\n<ul>\n" + "\n".join(items) + "\n</ul>" if items else ""
 
 
@@ -1367,7 +1377,7 @@ def _trap_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) ->
         '<p class="sub">ΔV_th = V_th(전하 자식) − V_th(기준 자식)(정전류법), ratio = ΔV_th / 해석식 ΔV_th'
         "(fixed_charge.md 식 4–6). conc는 전하 상자의 고정 전하 농도(부호 있음).</p>",
         _table(head, body, "wide xwide trap"),
-        _trap_notes(rows),
+        _pair_notes(rows, _trap_missing),
         *([_trap_planar(block, rows)] if isinstance(block, dict) else []),
         "<h3>겹친 I_d–V_g</h3>", f'<div class="figs">\n{_trap_figure(batch_dir, children, rows)}\n</div>',
         "</section>",
@@ -1381,6 +1391,161 @@ def _trap_page(batch_dir: Path, meta: dict, extract: dict, cards: list[dict]) ->
     )
 
 
+# 스트링 간섭(멀티셀 M2) -------------------------------------------------------------------
+
+INTERFERENCE_PAGE = Template(_PAGE_HEAD + "$interference\n" + _PAGE_CHILDREN)
+# 12열 쌍 표: 좁은 열에서 한글 낱말이 글자마다 꺾이지 않게 한다(좁은 화면은 overflow-x 상자 안에서 가로로 민다).
+# interference 페이지에만 더한다.
+INTERFERENCE_CSS = "table.pairs th,table.pairs td{word-break:keep-all}\n"
+PAIR_CARDS = ("SM2-1b", "SM2-3")  # 쌍 표의 판정 열: 그 쌍이 든 간격 묶음의 카드(카드 id는 `<이 이름>/<묶음 키>`)
+MV_PER_V = 1e3
+SPACING_FIGURE = "interference_vs_spacing"  # 그림 상자 id `fig-<키>`
+# 쌍 행에서 표에 싣는 값: (batch-extract.json 키, 표 단위로 바꾸는 배수)(열 순서). 간격 nm, V_th V, ΔV_th mV.
+PAIR_VALUES = (("spacing", NM_PER_CM), ("vth_ref", 1.0), ("vth", 1.0), ("dvth", MV_PER_V))
+
+
+def _interference_extract(batch_dir: Path) -> tuple[dict, str | None]:
+    """batch-extract.json(kind `interference`)과 못 읽은 까닭. 못 읽으면 빈 문서다(페이지는 카드 절과 빈 표로 만든다)."""
+    try:
+        doc = _read_json(batch_dir / "batch-extract.json")
+    except ResultsError as exc:
+        return {}, exc.reason
+    if doc.get("kind") != INTERFERENCE_KIND:
+        return {}, f"batch-extract.json이 {INTERFERENCE_KIND} 형식이 아니다"
+    return doc, None
+
+
+def _bound_card_row(card: dict) -> str:
+    """카드 절의 행. 한도가 하한인 카드(details.bound가 `LOWER_BOUND`, 상태와 무관)는 허용 칸을 "≥ 한도"로 적는다."""
+    row = _card_row(card)
+    if (card.get("details") or {}).get("bound") != LOWER_BOUND:
+        return row
+    limit = f'{_sci(card["limit"])} {_esc(card["unit"])}</td>'
+    return row.replace(f'<td class="num">{limit}', f'<td class="num">≥ {limit}', 1)
+
+
+def _card_cell(card: dict | None) -> str:
+    """판정 칸: 카드의 판정 배지(값과 까닭은 카드 절이 보인다). 카드가 없으면 "-"다."""
+    return f"<td>{'-' if card is None else _judge_badge(card)}</td>"
+
+
+def _pair_missing(row: dict) -> list[str]:
+    """쌍 행에서 값이 없는 표 열의 키."""
+    return [key for key, _ in PAIR_VALUES if _finite(row.get(key)) is None]
+
+
+def _reasons(missing: list[str], errors: list[str]) -> str:
+    """'까닭' 칸: 값이 없을 때만 추출 까닭과 없는 키를 보인다(값이 다 있으면 "-")."""
+    if not missing:
+        return "<td>-</td>"
+    return f'<td>{_esc("; ".join([*errors, "batch-extract.json에 값이 없다: " + ", ".join(missing)]))}</td>'
+
+
+def _pair_row(index: int, row: dict, cards: list[dict]) -> str:
+    """간섭 쌍 하나의 표 행. 판정 칸은 details.pairs에 이 쌍 번호가 든 카드(간격 묶음의 SM2-1b·SM2-3)다."""
+    programmed = row.get("programmed")
+    where = _esc(", ".join(f"{p:+d}" for p in programmed)) if programmed is not None else _badge("na", MISSING)
+    judged = {card["id"].split("/")[0]: card for card in cards if index in ((card.get("details") or {}).get("pairs") or [])}
+    return (f'<tr><th scope="row">{_esc(row.get("charged"))}</th><td>{_esc(row.get("reference"))}</td>'
+            f'<td>{_esc(row.get("cell") or "-")}</td>{_cell(row.get("n_wl"))}'
+            f'{_value_cell(_scaled(row.get("spacing"), NM_PER_CM))}<td>{where}</td>'
+            + "".join(_value_cell(_scaled(row.get(key), factor)) for key, factor in PAIR_VALUES[1:])
+            + "".join(_card_cell(judged.get(name)) for name in PAIR_CARDS)
+            + f'{_reasons(_pair_missing(row), row.get("errors") or [])}</tr>')
+
+
+def _spacing_figure(groups: list[dict]) -> str:
+    limits = ", ".join(f"{card_id} {_num(CARDS_SM2[card_id][1] * MV_PER_V)} mV" for card_id, _, _ in figures_batch.SPACING_LIMITS)
+    caption = ("|ΔV_th|(mV, 로그 축) 대 선택 WL과 가장 가까운 WL의 간격(nm). 묶음(WL 수·선택 셀·프로그램 이웃이 같은 쌍)마다 한 선. "
+               f"수평선은 카드 한도({limits}): SM2-1b는 최원 간격 값의 상한, SM2-3은 최근접 간격 값의 하한.")
+    note = "" if figures_batch.interference_series(groups) else "간격과 ΔV_th가 다 있는 쌍이 없다"
+    return _figure(figures_batch.interference_vs_spacing(groups), ("|ΔV_th| 대 WL 간격 로그 그래프", caption), note)
+
+
+def _single_table(single: dict, rows: list[dict], card: dict | None) -> str:
+    """단일 셀 소절: 최원 간격 기준 자식 V_th와 단일 셀 V_th의 차 dv, 식 S8 어림 dv_series와 잔차(SM2-1a details, 진단)."""
+    far = single.get("far_pair")
+    known = isinstance(far, int) and not isinstance(far, bool) and 0 <= far < len(rows)
+    series = single.get("series") or {}
+    values = {"vth": single.get("vth"), "vth_far": single.get("vth_far"), "dv": _scaled(single.get("dv"), MV_PER_V),
+              "dv_series": _scaled(series.get("dv_series"), MV_PER_V),
+              "residual": _scaled(((card or {}).get("details") or {}).get("residual"), MV_PER_V)}
+    missing = [key for key, value in values.items() if _finite(value) is None]
+    body = (f'<tr><th scope="row">{_esc(single.get("label"))}</th>{_value_cell(values["vth"])}'
+            f'<td>{_esc(rows[far].get("reference")) if known else _badge("na", MISSING)}</td>'
+            + "".join(_value_cell(values[key]) for key in ("vth_far", "dv", "dv_series", "residual"))
+            + f'{_card_cell(card)}'
+            f'{_reasons(missing, [*(single.get("errors") or []), *(series.get("errors") or [])])}</tr>')
+    head = _headers("단일 셀 자식", "V_th (V)", "최원 간격 기준 자식", "최원 V_th (V)", "dv (mV)", "dv_series (mV)", "잔차 (mV)",
+                    "SM2-1a", "까닭")
+    return ("<h3>단일 셀 대조</h3>\n"
+            '<p class="sub">dv = V_th(최원 간격 기준 자식) − V_th(단일 셀). dv_series는 통과 WL 직렬 저항 어림'
+            "(multicell/string.md 식 S8), 잔차 = dv − dv_series(진단, 판정에 쓰지 않는다).</p>\n" + _table(head, body, "wide xwide"))
+
+
+def _mirror_table(mirror: list[dict], cards: dict[str, dict]) -> str:
+    body = []
+    for row in mirror:
+        card = cards.get(f"SM2-2/{row.get('a')}")
+        body.append(f'<tr><th scope="row">{_esc(row.get("a"))}</th><td>{_esc(row.get("b"))}</td>'
+                    f'{_value_cell(_scaled(row.get("dvth_a"), MV_PER_V))}{_value_cell(_scaled(row.get("dvth_b"), MV_PER_V))}'
+                    f'{_value_cell(row.get("rel"))}{_card_cell(card)}</tr>')
+    head = _headers("a", "b", "ΔV_th a (mV)", "ΔV_th b (mV)", "rel", "SM2-2")
+    return ('<h3>거울 쌍</h3>\n<p class="sub">rel = |ΔV_th a − ΔV_th b| / 두 |ΔV_th|의 평균.</p>\n' + _table(head, "\n".join(body)))
+
+
+def _symmetric_table(symmetric: list[dict], cards: dict[str, dict]) -> str:
+    body = []
+    for row in symmetric:
+        card = cards.get(f"SM2-2s/{row.get('label')}")
+        missing = [key for key in ("max_abs_dpsi", "unmatched") if _finite(row.get(key)) is None]
+        body.append(f'<tr><th scope="row">{_esc(row.get("label"))}</th>{_value_cell(row.get("max_abs_dpsi"))}'
+                    f'{_value_cell(row.get("unmatched"))}{_card_cell(card)}'
+                    f'{_reasons(missing, row.get("errors") or [])}</tr>')
+    head = _headers("대칭 패턴 자식", "max|Δψ| (V)", "짝 없는 노드", "SM2-2s", "까닭")
+    return ('<h3>대칭 패턴 열평형 전위</h3>\n<p class="sub">점 0 전위를 (r, z)와 (r, Z − z)로 짝지은 |ψ − ψ_거울|의 최댓값.</p>\n'
+            + _table(head, "\n".join(body)))
+
+
+def _superposition_table(entries: list[dict]) -> str:
+    body = [f'<tr><th scope="row">{_esc(entry.get("reference"))}</th>'
+            + "".join(_value_cell(_scaled(entry.get(key), MV_PER_V)) for key in ("both", "sum", "diff")) + "</tr>" for entry in entries]
+    head = _headers("기준 자식", "두 이웃 ΔV_th (mV)", "한 이웃씩의 합 (mV)", "차 (mV)")
+    return "<h3>중첩</h3>\n" + _table(head, "\n".join(body))
+
+
+def _interference_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
+    extract, unreadable = _interference_extract(batch_dir)
+    rows = [row for row in extract.get("pairs") or [] if isinstance(row, dict)]
+    groups = extract.get("groups") or []
+    by_id = {c["id"]: c for c in cards}
+    single, mirror, symmetric, superposition = (extract.get(key) for key in ("single", "mirror", "symmetric", "superposition"))
+    head = _headers("전하 자식", "기준 자식", "셀", "WL 수", "간격 (nm)", "프로그램 이웃", "V_th 기준 (V)", "V_th (V)", "ΔV_th (mV)",
+                    *PAIR_CARDS, "까닭")
+    body = "\n".join(_pair_row(i, row, cards) for i, row in enumerate(rows)) or '<tr><td colspan="12">쌍이 없다</td></tr>'
+    parts = [
+        '<section id="interference">', "<h2>이웃 셀 간섭 ΔV_th</h2>",
+        '<p class="sub">ΔV_th = V_th(전하 자식) − V_th(기준 자식)(정전류법, 선택 셀). 프로그램 이웃은 선택 WL에서 센 WL 자리'
+        "(−1·+1이 바로 옆)이고 간격은 선택 WL과 가장 가까운 WL의 gate 사이 거리다.</p>",
+        *([f'<p class="note">{_esc(unreadable)}</p>'] if unreadable else []),
+        _table(head, body, "wide xwide pairs"),
+        _pair_notes(rows, _pair_missing),
+        "<h3>간격에 따른 간섭</h3>", f'<div class="figs" id="fig-{SPACING_FIGURE}">\n{_spacing_figure(groups)}\n</div>',
+        *([_single_table(single, rows, by_id.get("SM2-1a"))] if isinstance(single, dict) else []),
+        *([_mirror_table(mirror, by_id)] if mirror else []),
+        *([_symmetric_table(symmetric, by_id)] if symmetric else []),
+        *([_superposition_table(superposition)] if superposition else []),
+        "</section>",
+    ]
+    stats, _ = _summary(meta, cards)
+    return INTERFERENCE_PAGE.substitute(
+        title=_esc(meta["name"]), css=CSS + MOSFET_CSS + BATCH_CSS + COMPARE_CSS + INTERFERENCE_CSS,
+        subtitle=f"스트링 간섭 배치 · 쌍 {len(rows)}개 · 간격 묶음 {len(spacing_groups(groups))}개", stats=stats,
+        cards="\n".join(_bound_card_row(c) for c in cards), interference="\n".join(part for part in parts if part),
+        children="\n".join(_child_row(batch_dir, c, {}) for c in meta["children"]),
+    )
+
+
 def _write_report(batch_dir: Path, page: str) -> Path:
     path = batch_dir / "report.html"
     with path.open("w", encoding="utf-8", newline="\n") as fh:
@@ -1388,16 +1553,25 @@ def _write_report(batch_dir: Path, page: str) -> Path:
     return path
 
 
-def build_batch_report(batch_dir: Path) -> Path:
-    """batch_dir/report.html을 쓰고 경로를 돌려준다. batch.json·batch-extract.json·verify.json이 있어야 한다(모델 비교 배치는 비교 추출이 있어야 한다)."""
-    batch_dir = Path(batch_dir)
-    meta = load_batch_meta(batch_dir)
-    extract = _read_json(batch_dir / "batch-extract.json")
+def _verify_cards(batch_dir: Path) -> list[dict]:
     verify = _read_json(batch_dir / "verify.json")
     if verify.get("schema_version") != VERIFY_SCHEMA_VERSION:
         raise ValueError(f"{batch_dir / 'verify.json'}: 지원하지 않는 schema_version {verify.get('schema_version')!r}"
                          f"(지원: {VERIFY_SCHEMA_VERSION})")
-    cards = verify["cards"]
+    return verify["cards"]
+
+
+def build_batch_report(batch_dir: Path) -> Path:
+    """batch_dir/report.html을 쓰고 경로를 돌려준다. batch.json·batch-extract.json·verify.json이 있어야 한다(모델 비교 배치는 비교 추출이 있어야 한다).
+
+    스트링 간섭 배치(batch.json `interference`)는 batch-extract.json을 못 읽어도 verify.json 카드로 페이지를 만든다.
+    """
+    batch_dir = Path(batch_dir)
+    meta = load_batch_meta(batch_dir)
+    if meta.get("interference"):
+        return _write_report(batch_dir, _interference_page(batch_dir, meta, _verify_cards(batch_dir)))
+    extract = _read_json(batch_dir / "batch-extract.json")
+    cards = _verify_cards(batch_dir)
     if extract.get("kind") == MODEL_COMPARE_KIND:
         return _write_report(batch_dir, _compare_page(batch_dir, meta, extract, cards))
     if extract.get("kind") == WIDTH_COMPARE_KIND:
