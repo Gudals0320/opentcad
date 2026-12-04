@@ -570,6 +570,24 @@ def _interference_cards(batch_dir: Path) -> list[Card]:
     return cards
 
 
+def _pattern_cards(batch_dir: Path) -> list[Card]:
+    """셀 패턴 배치 카드(SM3-2)를 만들고 verify.json을 쓴다(``_trap_cards``와 같은 꼴)."""
+    from opentcad.verify.cards_pattern import run_cards_pattern, write_verify_pattern
+
+    cards = run_cards_pattern(batch_dir)
+    write_verify_pattern(batch_dir, cards)
+    return cards
+
+
+def _read_check_cards(batch_dir: Path) -> list[Card]:
+    """읽기 대조 배치 카드(SM3-1a·SM3-1b)를 만들고 verify.json을 쓴다(``_trap_cards``와 같은 꼴)."""
+    from opentcad.verify.cards_pattern import run_cards_read_check, write_verify_read_check
+
+    cards = run_cards_read_check(batch_dir)
+    write_verify_read_check(batch_dir, cards)
+    return cards
+
+
 def run_batch(
     children: Sequence[BatchChild],
     out_dir: str | Path,
@@ -612,7 +630,7 @@ def run_batch(
     interference 쪽(``write_interference_extraction``, SM2 카드)이다. 다른 비교 키(trap 포함)와 함께 주면 ValueError다.
     ``pattern``·``read_check``(``BatchSpec``의 같은 이름 필드)가 있으면 셀 패턴·읽기 대조 배치다: batch.json에
     ``pattern: {states, judge}``·``read_check: {sweep: [{read, sweep}], order: [[a, b]]}``를 남기고 배치 추출은
-    ``write_pattern_extraction``·``write_read_check_extraction``이다. 다른 비교 키나 서로와 함께 주면 ValueError다.
+    ``write_pattern_extraction``·``write_read_check_extraction``, 카드는 SM3-2·SM3-1a·SM3-1b(``verify.cards_pattern``)다. 다른 비교 키나 서로와 함께 주면 ValueError다.
     읽기(read) solve 자식이 있는데 둘 다 없으면 ValueError다(모든 자식을 돌린 뒤 추출에서 실패하지 않게).
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
@@ -755,8 +773,10 @@ def run_batch(
             cards = _interference_cards(batch_dir)
         elif pattern is not None:
             write_pattern_extraction(batch_dir)
+            cards = _pattern_cards(batch_dir)
         elif read_check is not None:
             write_read_check_extraction(batch_dir)
+            cards = _read_check_cards(batch_dir)
         else:
             write_batch_extraction(batch_dir)
             cards = run_cards_batch(batch_dir)
