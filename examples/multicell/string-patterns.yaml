@@ -1,0 +1,75 @@
+# 패턴 판정 목록(SM3-2 판정 64패턴 = WL 3 × 상태 4, make_strings.py 생성). 실행은 tests/multicell/test_sm3.py.
+batch_version: 1
+name: string-patterns
+children:
+- string3-s30-read-000.yaml
+- string3-s30-read-001.yaml
+- string3-s30-read-002.yaml
+- string3-s30-read-003.yaml
+- string3-s30-read-010.yaml
+- string3-s30-read-011.yaml
+- string3-s30-read-012.yaml
+- string3-s30-read-013.yaml
+- string3-s30-read-020.yaml
+- string3-s30-read-021.yaml
+- string3-s30-read-022.yaml
+- string3-s30-read-023.yaml
+- string3-s30-read-030.yaml
+- string3-s30-read-031.yaml
+- string3-s30-read-032.yaml
+- string3-s30-read-033.yaml
+- string3-s30-read-100.yaml
+- string3-s30-read-101.yaml
+- string3-s30-read-102.yaml
+- string3-s30-read-103.yaml
+- string3-s30-read-110.yaml
+- string3-s30-read-111.yaml
+- string3-s30-read-112.yaml
+- string3-s30-read-113.yaml
+- string3-s30-read-120.yaml
+- string3-s30-read-121.yaml
+- string3-s30-read-122.yaml
+- string3-s30-read-123.yaml
+- string3-s30-read-130.yaml
+- string3-s30-read-131.yaml
+- string3-s30-read-132.yaml
+- string3-s30-read-133.yaml
+- string3-s30-read-200.yaml
+- string3-s30-read-201.yaml
+- string3-s30-read-202.yaml
+- string3-s30-read-203.yaml
+- string3-s30-read-210.yaml
+- string3-s30-read-211.yaml
+- string3-s30-read-212.yaml
+- string3-s30-read-213.yaml
+- string3-s30-read-220.yaml
+- string3-s30-read-221.yaml
+- string3-s30-read-222.yaml
+- string3-s30-read-223.yaml
+- string3-s30-read-230.yaml
+- string3-s30-read-231.yaml
+- string3-s30-read-232.yaml
+- string3-s30-read-233.yaml
+- string3-s30-read-300.yaml
+- string3-s30-read-301.yaml
+- string3-s30-read-302.yaml
+- string3-s30-read-303.yaml
+- string3-s30-read-310.yaml
+- string3-s30-read-311.yaml
+- string3-s30-read-312.yaml
+- string3-s30-read-313.yaml
+- string3-s30-read-320.yaml
+- string3-s30-read-321.yaml
+- string3-s30-read-322.yaml
+- string3-s30-read-323.yaml
+- string3-s30-read-330.yaml
+- string3-s30-read-331.yaml
+- string3-s30-read-332.yaml
+- string3-s30-read-333.yaml
+pattern:
+  states:
+  - 0.0
+  - -3.33e+18
+  - -6.67e+18
+  - -1.0e+19
+  judge: true

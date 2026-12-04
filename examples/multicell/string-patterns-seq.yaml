@@ -1,0 +1,27 @@
+# 패턴 부분 목록(SM3-3 병렬 = 순차 대조용 16패턴, 판정 목록과 같은 자식 파일, make_strings.py 생성). 실행은 tests/multicell/test_sm3.py.
+batch_version: 1
+name: string-patterns-seq
+children:
+- string3-s30-read-000.yaml
+- string3-s30-read-100.yaml
+- string3-s30-read-200.yaml
+- string3-s30-read-300.yaml
+- string3-s30-read-010.yaml
+- string3-s30-read-020.yaml
+- string3-s30-read-030.yaml
+- string3-s30-read-001.yaml
+- string3-s30-read-002.yaml
+- string3-s30-read-003.yaml
+- string3-s30-read-111.yaml
+- string3-s30-read-222.yaml
+- string3-s30-read-333.yaml
+- string3-s30-read-123.yaml
+- string3-s30-read-321.yaml
+- string3-s30-read-213.yaml
+pattern:
+  states:
+  - 0.0
+  - -3.33e+18
+  - -6.67e+18
+  - -1.0e+19
+  judge: false

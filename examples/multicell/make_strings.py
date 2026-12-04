@@ -1,6 +1,7 @@
 """스트링 자식 구조 예제와 판정 목록 파일을 만든다: `uv run python examples/multicell/make_strings.py`.
 
 템플릿은 MACARONI(간격만 바꾼 dataclasses.replace), 선택 셀은 P(-1e19), 스윕은 식 S6(sweep_window).
+M3 읽기 자식(식 S9)과 목록 셋(read_check, pattern 판정·부분)도 같이 만든다(multicell.patterns).
 `--check`는 쓰지 않고, 커밋된 파일과 바이트가 다르면 종료 1(줄바꿈은 LF로 맞춰 비교: Windows autocrlf 체크아웃 대비).
 유도: src/opentcad/multicell/string.md.
 """
@@ -9,16 +10,21 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
 import yaml
 
+from opentcad.multicell.patterns import codes, pattern_rule, write_pattern_batch, write_read_check_batch
 from opentcad.multicell.string import MACARONI, StringRule, rule_name, string_yaml
 
 HERE = Path(__file__).parent
 P = -1e19
 SPACINGS = (20, 30, 60, 120, 240)
+STATES = (0.0, -3.33e18, -6.67e18, -1e19)  # 판정 패턴 상태 0–3(0 = 기준 지움, 3 = P)
+SEQ = ("000", "100", "200", "300", "010", "020", "030", "001", "002", "003",
+       "111", "222", "333", "123", "321", "213")  # 부분 목록: 모든 위치×상태, 모두 E·P3, p_k에 닫힘
 
 
 def _rule(name: str, pattern: str, selected: int) -> tuple[str, float, StringRule]:
@@ -58,6 +64,40 @@ def render() -> dict[str, str]:
 
 
 CHILDREN: list[str] = list(render())
+
+
+def _read_rule(
+    pattern: str, spacing: float, order: tuple[int, ...] | None = None, name: str | None = None
+) -> tuple[float, StringRule]:
+    """읽기 대조 자식: pattern의 'p'는 P3(상태 3), 'e'는 지움(상태 0). 이름은 생성기 기본이거나 name."""
+    code = "".join("3" if c == "p" else "0" for c in pattern)
+    t = replace(MACARONI, spacing=spacing)
+    rule = pattern_rule(t, code, STATES, order=order, name=name or f"string{len(code)}-s{spacing:g}-read-{pattern}")
+    return spacing, rule
+
+
+READ_SPECS: dict[str, tuple[float, StringRule]] = {
+    r.name: (s, r) for s, r in (
+        _read_rule("p", 30), _read_rule("epe", 30), _read_rule("ppe", 30), _read_rule("ppe", 20),
+        _read_rule("eepee", 30), _read_rule("ppeee", 30),
+        _read_rule("eepee", 30, order=(4, 3, 2, 1, 0), name="string5-s30-read-eepee-rev"),
+    )
+}
+
+
+PATTERN_CODES: list[str] = codes(3, len(STATES))  # 판정 목록 64 자식(코드 사전순)
+PATTERN_CHILDREN: list[str] = [f"string3-s30-read-{c}" for c in PATTERN_CODES]
+READ_CHILDREN: list[str] = [*READ_SPECS, *PATTERN_CHILDREN]  # 읽기 자식 전부(대조 7 + 판정 64)
+
+
+def render_reads() -> dict[str, str]:
+    """읽기 자식 이름 -> YAML 문자열(대조 7 + 판정 64)."""
+    out = {name: string_yaml(replace(MACARONI, spacing=s), r) for name, (s, r) in READ_SPECS.items()}
+    for code in PATTERN_CODES:
+        rule = pattern_rule(MACARONI, code, STATES)
+        out[rule_name(MACARONI, rule)] = string_yaml(MACARONI, rule)
+    assert list(out)[len(READ_SPECS):] == PATTERN_CHILDREN
+    return out
 
 
 def _label(child: str) -> str:
@@ -100,12 +140,45 @@ def _wl8_list() -> tuple[str, dict]:
                   "children": [f"string8-c{k}.yaml" for k in range(8)]}
 
 
+def _written(write) -> str:
+    """multicell.patterns의 쓰기 함수를 임시 폴더에 돌려 목록 파일 텍스트를 얻는다(자식 파일은 render_*가 만든다)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        return write(Path(tmp)).read_text(encoding="utf-8")
+
+
+def _read_check_list() -> tuple[str, str]:
+    """읽기 대 스윕 V_th(SM3-1a)와 읽는 차례(SM3-1b) 대조 목록: 스윕 자식 6 + 읽기 7."""
+    pairs = ("string1-p", "string1-s30-read-p"), ("string3-s30-epe", "string3-s30-read-epe"), \
+        ("string3-s30-ppe", "string3-s30-read-ppe"), ("string3-s20-ppe", "string3-s20-read-ppe"), \
+        ("string5-c2-eepee", "string5-s30-read-eepee"), ("string5-c0-ppeee", "string5-s30-read-ppeee")
+    by_name = {name: (replace(MACARONI, spacing=spacing), rule) for name, spacing, rule in specs()}
+    children = [by_name[sweep] for sweep, _ in pairs]
+    children += [(replace(MACARONI, spacing=s), r) for s, r in READ_SPECS.values()]
+    sweep = [(f"{read}.read", f"{sweep}.idvg") for sweep, read in pairs]
+    order = [("string5-s30-read-eepee.read", "string5-s30-read-eepee-rev.read")]
+    head = ("# 읽기 대 스윕 대조 목록(SM3-1a 읽기 대 스윕 V_th, SM3-1b 읽는 차례 불변, make_strings.py 생성). "
+            "실행은 tests/multicell/test_sm3.py.\n")
+    text = _written(lambda d: write_read_check_batch(d, children, name="string-read-check", sweep=sweep, order=order))
+    return head, text
+
+
 def render_lists() -> dict[str, str]:
-    """목록 이름 -> YAML 문자열(자식은 모두 CHILDREN에 있다)."""
+    """목록 이름 -> YAML 문자열(자식은 모두 render()·render_reads()·판정 읽기 자식에 있다)."""
     out = {}
     for head, doc in (_spacing_list(), _wl5_list(), _wl8_list()):
         assert all(c.removesuffix(".yaml") in CHILDREN for c in doc["children"])
         out[doc["name"]] = head + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+    head, text = _read_check_list()
+    out["string-read-check"] = head + text
+    for name, code_list, judge, head in (
+        ("string-patterns", PATTERN_CODES, True,
+         "# 패턴 판정 목록(SM3-2 판정 64패턴 = WL 3 × 상태 4, make_strings.py 생성). 실행은 tests/multicell/test_sm3.py.\n"),
+        ("string-patterns-seq", list(SEQ), False,
+         "# 패턴 부분 목록(SM3-3 병렬 = 순차 대조용 16패턴, 판정 목록과 같은 자식 파일, make_strings.py 생성). "
+         "실행은 tests/multicell/test_sm3.py.\n"),
+    ):
+        out[name] = head + _written(
+            lambda d, n=name, c=code_list, j=judge: write_pattern_batch(d, MACARONI, c, STATES, name=n, judge=j))
     return out
 
 
@@ -117,7 +190,7 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="쓰지 않고 커밋된 파일과 비교, 다르면 종료 1")
     args = parser.parse_args()
     stale = []
-    for name, text in {**render(), **render_lists()}.items():
+    for name, text in {**render(), **render_reads(), **render_lists()}.items():
         path = HERE / f"{name}.yaml"
         data = text.encode("utf-8")
         if args.check:
