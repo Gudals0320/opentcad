@@ -318,6 +318,15 @@ def _check(args: argparse.Namespace) -> int:
                 print(f"  trap: reference {reference} charged {charged}")
             if spec.trap.planar_limit:
                 print("  trap.planar_limit: true")
+        if spec.interference is not None:
+            for reference, charged in spec.interference.pairs:
+                print(f"  interference: reference {reference} charged {charged}")
+            if spec.interference.single is not None:
+                print(f"  interference.single: {spec.interference.single}")
+            for a, b in spec.interference.mirror:
+                print(f"  interference.mirror: {a} {b}")
+            for label in spec.interference.symmetric:
+                print(f"  interference.symmetric: {label}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -401,6 +410,7 @@ def _batch(args: argparse.Namespace) -> int:
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
                 width_compare=spec.width_compare, nano=spec.nano, trap=spec.trap,
+                interference=spec.interference,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)

@@ -15,6 +15,8 @@
 배치 카드를 S6-1…S6-4(``run_cards_nano``)로 바꾼다.
 갇힌 전하 배치(``trap``이 있는 목록, 멀티셀 M1)는 배치 추출을 ``write_trap_extraction``(batch-extract.json ``trap``),
 배치 카드를 SM1(``verify.cards_multicell``의 ``run_cards_trap``)로 바꾼다.
+스트링 간섭 배치(``interference``가 있는 목록, 멀티셀 M2)는 배치 추출을 ``write_interference_extraction``(batch-extract.json
+``interference``)으로 바꾸고 아직 카드·리포트는 만들지 않는다(SM2 카드와 간섭 리포트는 계획 mc-m2 할 일 8·9).
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 작업은 큰 것부터 띄우고(LPT) ``threads``를 주지 않으면 돌고 있는 자식의 스레드 수를 띄울 때·끝날 때마다 공유 값으로 다시 나눠
@@ -61,13 +63,22 @@ from opentcad.results import (
 from opentcad.results.batch import (
     LENGTH_RTOL,
     load_batch_meta,
+    write_interference_extraction,
     write_nano_extraction,
     write_trap_extraction,
     write_width_extraction,
 )
 from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
-from opentcad.structure.batch import _RESERVED_LABELS, TRAP_CONFLICT, NanoEntry, TrapEntry, WidthEntry
+from opentcad.structure.batch import (
+    _RESERVED_LABELS,
+    INTERFERENCE_CONFLICT,
+    TRAP_CONFLICT,
+    InterferenceEntry,
+    NanoEntry,
+    TrapEntry,
+    WidthEntry,
+)
 from opentcad.structure.geometry import region_node_counts
 from opentcad.structure.mesh import TOLERANCE
 from opentcad.structure.schema import MeshLine, RunName
@@ -557,6 +568,7 @@ def run_batch(
     width_compare: Sequence[WidthEntry] = (),
     nano: NanoEntry | None = None,
     trap: TrapEntry | None = None,
+    interference: InterferenceEntry | None = None,
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
@@ -576,6 +588,9 @@ def run_batch(
     모델 비교·폭 비교 키와 함께 주면 ValueError다.
     ``trap``(``BatchSpec``의 같은 이름 필드)이 있으면 갇힌 전하 배치다: batch.json에 ``trap: {pairs: [{reference, charged}], planar_limit}``을 남기고
     배치 추출·카드는 trap 쪽(``write_trap_extraction``, SM1 카드)이다. 다른 비교 키와 함께 주면 ValueError다.
+    ``interference``(``BatchSpec``의 같은 이름 필드)가 있으면 스트링 간섭 배치다: batch.json에
+    ``interference: {pairs: [{reference, charged}], single, mirror, symmetric}``를 남기고 배치 추출은 ``write_interference_extraction``만
+    한다(카드·리포트 없음). 다른 비교 키(trap 포함)와 함께 주면 ValueError다.
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
@@ -587,6 +602,8 @@ def run_batch(
         raise ValueError("nano는 compare·reference·diagnostic·width_compare와 함께 쓸 수 없다")
     if trap is not None and (comparing or width_compare or nano is not None):
         raise ValueError(TRAP_CONFLICT)
+    if interference is not None and (comparing or width_compare or nano is not None or trap is not None):
+        raise ValueError(INTERFERENCE_CONFLICT)
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
         raise ValueError("mesh_check는 dimension 2 MOSFET 자식이 있어야 한다")
@@ -655,6 +672,12 @@ def run_batch(
     if trap is not None:
         meta["trap"] = {"pairs": [{"reference": ref, "charged": charged} for ref, charged in trap.pairs],
                         "planar_limit": trap.planar_limit}
+    if interference is not None:
+        meta["interference"] = {
+            "pairs": [{"reference": ref, "charged": charged} for ref, charged in interference.pairs],
+            "single": interference.single, "mirror": [list(m) for m in interference.mirror],
+            "symmetric": list(interference.symmetric),
+        }
     write_batch_meta(batch_dir, meta)
     try:
         _run_pool(schedule, jobs, None if dynamic else threads)
@@ -691,11 +714,14 @@ def run_batch(
         elif trap is not None:
             write_trap_extraction(batch_dir)
             cards = _trap_cards(batch_dir)
+        elif interference is not None:
+            write_interference_extraction(batch_dir)  # 카드·리포트는 계획 mc-m2 할 일 8·9
         else:
             write_batch_extraction(batch_dir)
             cards = run_cards_batch(batch_dir)
             write_verify_batch(batch_dir, cards)
-        report = build_batch_report(batch_dir)
+        if interference is None:
+            report = build_batch_report(batch_dir)
     except Exception as exc:
         meta["diagnostics"] = [f"배치 추출·카드·리포트 실패: {type(exc).__name__}: {' '.join(str(exc).split())}"]
     meta["provenance"]["wall_time_s"] = round(time.monotonic() - start, 3)

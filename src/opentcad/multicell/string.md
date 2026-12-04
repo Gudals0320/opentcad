@@ -90,6 +90,59 @@ from = round(V_est − 0.3, 2), to = round(from + 0.6, 2), step 0.01 V(10 mV). (
 
 시제품에서 실측 V_th는 모두 from + 0.09 – 0.5 V 안이었다. 규칙이 `sweep`을 주면 그 값을 쓴다(M1 재현).
 
+## 식 S7 간섭 어림
+
+선택 셀이 P(질화막 −1e19 cm^-3)이고 이웃 WL 하나가 지움(E)에서 P로 바뀔 때 선택 셀 V_th가 옮기는 양(간섭)은 두 몫의 합이다.
+
+ΔV_th(s) ≈ A·exp(−s/λ) + ΔV_floor. (S7)
+
+- 정전기 몫 A·exp(−s/λ): 이웃 전하의 전위가 WL 사이 간격 구간의 절연체 스택을 따라 가장 느린 반경 모드(식 S4, λ = 13.69 nm)로 줄어든다.
+  이웃 하나의 앞인자 A ≈ 0.13 V는 간격 구간을 다리(폭 s의 스택 띠)로 본 라플라스 어림이다(계획 단계 자문, 이웃 하나
+  32.62·15.00·1.654·0.0207·3e-6 mV at s = 20·30·60·120·240 nm).
+- 직렬 저항 바닥 ΔV_floor: 프로그램된 통과 셀은 자기 V_th가 높아 같은 V_pass에서 on 저항이 크고, 그 차가 선택 셀 V_th를 간격과
+  상관없이 옮긴다(식 S8의 R_pass 차). 이웃 하나 0.4–0.5 mV, 양쪽 0.93 mV.
+
+표 S7-1 계획 단계 실측(DEVSIM 2.12.0, v2 사다리 메시, 기본 접합, 선택 P, V_d 0.05 V, 통과 6 V)과 식 S7(양쪽 이웃 = 2 × 정전기 + 0.93 mV):
+
+| s (nm) | V_th E-P-E (V) | V_th P-P-P (V) | ΔV 실측 (mV) | 식 S7 (mV) |
+|---|---|---|---|---|
+| 20 | 1.405173 | 1.468836 | 63.66 | 66.2 |
+| 30 | 1.616168 | 1.646192 | 30.02 | 30.9 |
+| 60 | 1.795087 | 1.799286 | 4.20 | 4.24 |
+| 120 | 1.818456 | 1.819400 | 0.945 | 0.97 |
+| 240 | 1.819500 | 1.820405 | 0.906 | 0.93 |
+
+표 S7-2 s30 거울·중첩(같은 조건, 대칭 접합): ΔV(P-P-E) = 15.40 mV, ΔV(E-P-P) = 14.87 mV, 거울 차 0.522 mV(3.4%),
+중첩 오차 ΔV(P-P-P) − ΔV(P-P-E) − ΔV(E-P-P) = 0.043 mV, 점 0(열평형) 전위 거울 오차 7.3e-14 V. 거울 차는 V_d 0.05 V가 장벽
+꼭대기를 source 쪽으로 약 1.2 nm 옮겨 생긴다(자문 어림 3–4%). 기본 접합(식 S3 앞)은 거울 차 1.314 mV(8.7%)이고 열평형 거울 오차 0.056 V다.
+
+배치 추출(`results/batch.py` `extract_interference`, format.md "간섭(interference)")이 이 양들을 낸다: 쌍마다 ΔV_th와 간격 s(선택 WL과
+가장 가까운 다른 WL의 gate y 구간 사이), (WL 수, 선택, 프로그램 위치)별 간격 묶음, 거울 차와 중첩 오차, 점 0 전위 거울 오차.
+
+## 식 S8 직렬 저항 오프셋 어림
+
+먼 간격(정전기 몫 ≈ 0) 스트링의 선택 셀 V_th와 단일 셀(WL 하나) V_th의 차는 통과 셀 on 저항과 더 긴 n+ 구간의 직렬 저항이다.
+선택 셀을 부임계 지수 소자 I = I_0·exp((α_g V_g + α_s V_s + α_d V_d)/V_T)로 두고 source·drain 쪽 직렬 저항 ΔR_s·ΔR_d가
+만드는 전압 강하를 V_th(정전류 I_crit) 이동으로 옮기면(자문 어림, 선형 차수)
+
+ΔV_series = I_crit·(κ_s·ΔR_s + κ_d·ΔR_d), ΔR_s = ΣR_pass(source 쪽) + R_n/2, ΔR_d = ΣR_pass(drain 쪽) + R_n/2. (S8)
+
+통과 셀이 양쪽에 하나씩 같은 값이면 ΔV_series = I_crit·(κ_s + κ_d)·(R_pass + R_n/2)다.
+
+- κ_s = (1 − α_s + f)/α_g, κ_d = (α_s + f)/α_g, α_g = ln10·V_T/SS_loc, α_s = α_d = (1 − α_g)/2, f = 1/(exp(V_d/V_T) − 1). (S8a)
+  V_T = kT/q(`physics/params.py` CONSTANTS, run.json temperature). f는 drain 쪽 되흐름 전류 몸이다.
+- SS_loc = (V_g,k1 − V_g,k0)/(log₁₀ I_k1 − log₁₀ I_k0): 먼 간격 reference 자식 곡선에서 I_crit를 끼은 두 점(k1 = |I| ≥ I_crit인 첫 점,
+  k0 = 그 앞 점). (S8b)
+- R_pass = (L/W)/(μ_n·C_ox·(V_pass − V_th,pass)), V_th,pass = V_th,single − ΔV_cyl(N_single) + ΔV_cyl(N_pass). (S8c)
+  통과 셀 자기 상태의 단일 셀 V_th를 single 자식 V_th에서 식 S5의 ΔV_cyl(single 자식 층의 `dvth_cylindrical`) 차로 옮긴다(지움 통과 =
+  V_th,single − ΔV_cyl(N_single)). L·W(= 2πr_s)·C_ox(절연체 스택 직렬 용량/넓이)는 run.json device(선택 셀과 같은 템플릿),
+  μ_n은 run.json parameters(채널 재료 mu_n, mobility.constant), V_pass는 스윕 bias다.
+- R_n = ρ·(ℓ_n+,string − ℓ_n+,single)/A, ρ = 1/(q·μ_n·N_D), A = π(r_out² − r_in²). (S8d)
+  ℓ_n+는 채널 영역 donor 상자 y 길이의 합, N_D는 run.json device n_d, r_in·r_out은 채널 영역 x 구간이다.
+
+계획 단계 어림(SS_loc 0.459 V/dec): s240 ≈ 3.0 mV(실측 V_th − 단일 셀 3.11 mV), s120 ≈ 2.2 mV(실측 2.07 mV).
+진단 양이다: 선형 차수 어림이라 실측과 10–20% 다를 수 있다.
+
 ## 출력
 
 `string_raw`는 손 파일과 같은 키 순서(name, dimension, coordinates, temperature, device, mesh, regions, doping, charges, contacts,

@@ -528,6 +528,76 @@ fixed_charge.md 식 4–6의 해석식과 견준다. 목록 파일에 `trap: {pa
 메모리 어림(`parallel.memory_jobs`)에서 원통이거나 `charges`가 있는 2D 자식은 N이 모든 영역 노드 수의 합(계면 노드는 영역마다)이다.
 절연체 스택이 노드의 큰 몹이라 반도체만 세면 모자라고, 이 N으로 cell-long(실측 최대 개인 메모리 1.17 GiB) 어림이 실측 이상이다.
 
+### 간섭(interference)
+
+스트링 간섭 배치는 선택 WL을 고른 스트링(run.json `device.cell`이 있는 자식)에서 이웃 WL 전하만 다른 두 자식의 V_th 차를
+간격·패턴별로 모은다(multicell/string.md 식 S7–S8). 목록 파일에 쓴다:
+
+```yaml
+interference:
+  pairs:                              # 하나 이상. reference와 charged는 name·charges conc·스윕 격자만 다르다
+    - {reference: <레이블>, charged: <레이블>}
+  single: <레이블>                    # 선택: 단일 셀 기준(WL 하나 스트링)
+  mirror: [[<charged>, <charged>]]    # 선택: 거울 쌍(pairs의 charged 레이블)
+  symmetric: [<레이블>]               # 선택: 대칭 패턴 자식
+```
+
+batch.json에는 `interference: {"pairs": [{"reference", "charged"}], "single": str | null, "mirror": [[a, b]], "symmetric": [str]}`가 남는다.
+
+`load_batch`의 검사(위치 `interference`, `interference.pairs.<i>[.reference|.charged]`, `interference.single`, `interference.mirror.<i>`,
+`interference.symmetric.<i>`). 여러 WL 자식인지는 검사된 구조(WL = gate와 같은 x의 수직 선분 oxide 전극, y 아래끝 오름차순)로 본다.
+WL의 conc는 그 WL y 구간과 겹치는 전하 상자 conc의 합이다.
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `interference는 compare·reference·diagnostic·width_compare·nano·trap과 함께 쓸 수 없다` | 다른 비교 키와 함께 썼다(위치 `interference`) |
+| `없는 자식 레이블이다: '<이름>'` | 목록의 자식에 없는 레이블이다 |
+| `reference와 charged에 같은 레이블을 쓸 수 없다` | 쌍의 두 레이블이 같다 |
+| `MOSFET gate 스윕 하나여야 한다` | 자식이 MOSFET이 아니거나 스윕 전극이 gate가 아니다(pairs·single·symmetric) |
+| `스트링(WL 여러 개 중 선택 WL 하나)이 아니다` | 쌍의 자식에 `mosfet_geometry(...).cell`이 없다 |
+| `charges·name·스윕 격자(from/to/step/segments) 외에 두 자식 구조가 다르다: <키 경로>` | trap과 같은 비교(`_trap_view`) |
+| `선택 WL <이름>의 전하 conc가 두 자식에서 다르다` | 선택 WL의 conc가 다르다 |
+| `단일 셀 기준은 WL이 하나여야 한다(WL <n>개)` | single 자식의 WL이 하나가 아니다 |
+| `pairs의 charged 레이블 둘이어야 한다: […]` | mirror 항목이 둘이 아니거나 pairs의 charged가 아닌 레이블이 있다 |
+| `WL 순서의 전하 conc 목록이 회문이 아니다: […]` | symmetric 자식의 WL conc 목록이 뒤집어도 같지 않다 |
+
+`write_interference_extraction`이 `extract_interference`의 결과를 `batch-extract.json`에 원자적으로 쓴다. 카드·리포트는 아직 없다
+(`run_batch`는 추출만 하고 verify.json·report.html을 쓰지 않는다).
+
+```
+{"schema_version": 1, "kind": "interference",
+ "pairs": [{"reference", "charged", "cell", "n_wl", "selected", "spacing", "programmed": [int], "vth_ref", "vth", "dvth",
+            "i_crit": {"reference", "charged"}, "errors": [str]}],
+ "groups": [{"n_wl", "selected", "programmed": [int], "pairs": [int], "spacing": [float], "dvth": [float | null]}],
+ "single": {"label", "vth", "far_pair", "vth_far", "dv",
+            "series": {"dv_series", "ss_loc", "alpha_g", "kappa_s", "kappa_d", "r_pass": [float], "r_n", "i_crit", "errors": [str]} | null,
+            "errors": [str]} | null,
+ "mirror": [{"a", "b", "dvth_a", "dvth_b", "diff", "rel"}],
+ "symmetric": [{"label", "max_abs_dpsi", "unmatched", "errors": [str]}],
+ "superposition": [{"reference", "both", "sum", "diff"}]}
+```
+
+- `pairs`: 목록 순서. `cell`은 charged run.json `device.cell`, `n_wl` = len(`device.cells`), `selected`는 `cells` 안 위치,
+  `spacing`(cm)은 선택 WL gate y 구간과 가장 가까운 다른 WL gate y 구간 사이 간격(run.json structure contacts, WL 하나면 null),
+  `programmed`는 reference와 charged에서 conc가 다른 WL의 선택 기준 상대 위치 목록(예 [-1]은 source 쪽 이웃).
+  `vth_ref`·`vth`는 두 자식 extract.json의 유일한 게이트 스윕 V_th(V), `dvth` = vth − vth_ref, `i_crit`는 두 자식의 I_crit(A).
+  못 구한 값은 null이고 까닭은 `errors`에 `<역할> <레이블>: <까닭>`으로 든다. SS 추출 까닭은 넣지 않는다(SS를 옮기지 않는다).
+- `groups`: (n_wl, selected, programmed)가 같은 쌍을 spacing 오름차순으로 모은 것(`pairs`는 행 번호). 묶음 순서는 첫 행의 목록 순서다.
+  programmed가 null인 행은 들지 않는다.
+- `single`(목록에 single이 있을 때, 없으면 null): `vth`는 single 자식 V_th, `far_pair`는 간격 점이 셋 이상인 묶음 중 n_wl 3·가운데 선택(selected 1)의
+  최원 간격 행 번호, `vth_far`는 그 행의 vth_ref, `dv` = vth_far − vth. 그런 묶음이 없으면 far_pair·vth_far·dv·series가 null이고 까닭이 `errors`에 있다.
+  `series`는 식 S8 진단: `ss_loc`(V/dec, 식 S8b), `alpha_g`·`kappa_s`·`kappa_d`(식 S8a), `r_pass`(Ω, 통과 셀마다 `cells` 순서, 식 S8c),
+  `r_n`(Ω, 식 S8d), `i_crit`(A, far 행 reference extract.json), `dv_series`(V, 식 S8). 못 구하면 값은 null이고 까닭이 `series.errors`에 있다.
+- `mirror`: 목록 mirror 쌍마다 두 charged 행(같은 charged가 여러 행이면 첫 행)의 dvth, `diff` = |dvth_a − dvth_b|,
+  `rel` = diff / (0.5(|dvth_a| + |dvth_b|)). 하나라도 없으면 null.
+- `symmetric`: 자식의 첫 스윕 점 0 필드(`fields/<스윙>/0000.npz`)의 영역별 Potential을 mesh.npz `region/<r>/coords`로
+  (r, z) ↔ (r, z_min + z_max − z) 짝지어(좌표는 소자 길이 z_max − z_min의 1e-9 배를 단위로 반올림) |ψ − ψ_거울|의 최댓값 `max_abs_dpsi`(V)와
+  짝 없는 노드 수 `unmatched`. unmatched가 0이 아니거나 파일을 못 읽으면 까닭이 `errors`에 있다.
+- `superposition`: 같은 reference에 programmed [-1], [1], [-1, 1] 쌍이 모두 있으면 `both` = dvth([-1, 1]),
+  `sum` = dvth([-1]) + dvth([1]), `diff` = both − sum(진단).
+
+batch.json의 `interference`가 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다.
+
 ## 확장 방침
 
 2D·3D는 같은 형식을 쓴다. `coords`가 (N, dim)이고 영역마다 키가 따로 있으며 edge 연결이 들어 있으므로, 새 키를 더하되

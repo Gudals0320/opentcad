@@ -1,5 +1,5 @@
-"""배치 결과 형식: `batch.json`과 L별·모델 비교·폭 비교·나노·갇힌 전하 `batch-extract.json`
-(format.md "배치"·"모델 비교"·"폭 비교"·"나노"·"갇힌 전하(trap)").
+"""배치 결과 형식: `batch.json`과 L별·모델 비교·폭 비교·나노·갇힌 전하·스트링 간섭 `batch-extract.json`
+(format.md "배치"·"모델 비교"·"폭 비교"·"나노"·"갇힌 전하(trap)"·"간섭(interference)").
 
 L별 추출은 자식 `extract.json`과 I–V를 읽는다. 모델 비교는 `load_run`으로 읽은 자식 결과와 호출자가 넘긴
 다이오드 범위를 쓴다. devsim·report는 가져오지 않는다. verify는 갇힌 전하 추출이 해석식 모듈 `verify.analytic`(순수 수식)만
@@ -33,6 +33,7 @@ from opentcad.results.extraction import (
     threshold_voltage,
 )
 from opentcad.results.reader import Fields, ResultsError, Run, Sweep, load_run
+from opentcad.structure.batch import wl_concs
 
 BATCH_SCHEMA_VERSION = 1
 BATCH_KIND = "opentcad.batch"
@@ -41,6 +42,7 @@ MODEL_COMPARE_KIND = "model_compare"
 WIDTH_COMPARE_KIND = "width_compare"
 NANO_KIND = "nano"
 TRAP_KIND = "trap"
+INTERFERENCE_KIND = "interference"
 
 # 기준 길이 2 µm(testing 4단계 ΔV_th(L) = V_th(L) − V_th(2 µm))와 L을 같은 값으로 묶는 상대 허용치
 REFERENCE_LENGTH = 2.0e-4
@@ -964,3 +966,265 @@ def extract_trap(batch_dir: str | Path) -> dict:
 def write_trap_extraction(batch_dir: str | Path) -> Path:
     """갇힌 전하 batch-extract.json을 원자적으로 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
     return _write_json(Path(batch_dir) / "batch-extract.json", extract_trap(batch_dir))
+
+
+# 스트링 간섭(interference, SM2 카드, multicell/string.md 식 S7–S8) -----------------------------------------
+
+_FAR_GROUP_POINTS = 3  # single.far_pair는 간격 점이 이만큼 이상인 WL 3·가운데 선택 묶음에서 고른다
+_SERIES_KEYS = ("dv_series", "ss_loc", "alpha_g", "kappa_s", "kappa_d", "r_pass", "r_n", "i_crit")
+
+
+def _interference_block(meta: dict) -> dict:
+    block = meta.get("interference")
+    valid = (
+        isinstance(block, dict) and isinstance(block.get("pairs"), list) and bool(block["pairs"])
+        and all(isinstance(p, dict) and all(isinstance(p.get(k), str) for k in _TRAP_ROLES) for p in block["pairs"])
+        and (block.get("single") is None or isinstance(block["single"], str))
+        and isinstance(block.get("mirror"), list)
+        and all(isinstance(m, list) and len(m) == 2 and all(isinstance(x, str) for x in m) for m in block["mirror"])
+        and isinstance(block.get("symmetric"), list) and all(isinstance(s, str) for s in block["symmetric"])
+    )
+    if not valid:
+        raise ResultsError("batch.json", 'interference가 {"pairs": [{"reference", "charged"}](하나 이상), "single": str | null, '
+                                         '"mirror": [[a, b]], "symmetric": [str]} 형식이 아니다')
+    return block
+
+
+def _vth_errors(side: dict) -> list[str]:
+    """`_width_side`의 까닭 중 간섭 행이 쓰는 값(V_th·I_crit)의 것. SS는 옮기지 않아 SS 까닭은 뺀다(스트링 창 0.6 V는 SS 구간이 자주 모자라다)."""
+    return [why for why in side["errors"] if not why.startswith("ss: ")]
+
+
+def _wl_spacing(structure: dict, cells: list[str], k: int) -> float | None:
+    """선택 WL k의 gate y 구간과 가장 가까운 다른 WL gate y 구간 사이 간격(cm). WL이 하나면 None."""
+    contacts = {c["name"]: c for c in structure["contacts"]}
+    lo, hi = contacts[cells[k]]["y"]
+    gaps = [max(contacts[name]["y"][0] - hi, lo - contacts[name]["y"][1]) for j, name in enumerate(cells) if j != k]
+    return min(gaps) if gaps else None
+
+
+def _interference_pair(batch_dir: Path, children: dict, entry: dict) -> dict:
+    """쌍 하나: V_th는 두 자식 extract.json, 셀 배치(cell·n_wl·selected·spacing·programmed)는 run.json device·structure."""
+    ref, charged = (_width_side(batch_dir, children, entry[role]) for role in _TRAP_ROLES)
+    errors = [f"{role} {entry[role]}: {why}" for role, side in zip(_TRAP_ROLES, (ref, charged), strict=True)
+              for why in _vth_errors(side)]
+    row = {"reference": entry["reference"], "charged": entry["charged"], "cell": None, "n_wl": None, "selected": None,
+           "spacing": None, "programmed": None, "vth_ref": ref["vth"], "vth": charged["vth"],
+           "dvth": None if ref["vth"] is None or charged["vth"] is None else charged["vth"] - ref["vth"],
+           "i_crit": {"reference": ref["i_crit"], "charged": charged["i_crit"]}, "errors": errors}
+    runs = [_child_run(batch_dir, children, entry[role]) for role in _TRAP_ROLES]
+    try:
+        device = runs[1]["device"]
+        cells, cell = list(device["cells"]), device["cell"]
+        k = cells.index(cell)
+        concs = [wl_concs(run["structure"], cells) for run in runs]
+        row.update(cell=cell, n_wl=len(cells), selected=k, spacing=_wl_spacing(runs[1]["structure"], cells, k),
+                   programmed=[j - k for j, (a, b) in enumerate(zip(*concs, strict=True)) if a != b])
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        errors.append(f"run.json에서 스트링 셀 배치를 읽을 수 없다: {type(exc).__name__}: {exc}")
+    return row
+
+
+def _interference_groups(rows: list[dict]) -> list[dict]:
+    """(n_wl, selected, programmed)가 같은 쌍을 간격 오름차순으로 묶는다(묶음 순서는 첫 행의 순서)."""
+    keyed: dict[tuple, list[int]] = {}
+    for i, row in enumerate(rows):
+        if row["programmed"] is not None:
+            keyed.setdefault((row["n_wl"], row["selected"], tuple(row["programmed"])), []).append(i)
+    groups = []
+    for (n_wl, selected, programmed), members in keyed.items():
+        members = sorted(members, key=lambda i: (rows[i]["spacing"] is None, rows[i]["spacing"] or 0.0))
+        groups.append({"n_wl": n_wl, "selected": selected, "programmed": list(programmed), "pairs": members,
+                       "spacing": [rows[i]["spacing"] for i in members], "dvth": [rows[i]["dvth"] for i in members]})
+    return groups
+
+
+def _nplus_length(structure: dict, region: str) -> float:
+    """반도체 영역 donor 상자 y 길이의 합(cm)."""
+    return sum(d["y"][1] - d["y"][0] for d in structure["doping"] if d["species"] == "donor" and d["region"] == region)
+
+
+def _series_values(batch_dir: Path, children: dict, reference: str, single: str, vth_single: float) -> dict:
+    """식 S8 직렬 저항 오프셋 어림. far 행 reference 자식(곡선·run.json)과 single 자식(run.json, V_th)에서 읽는다.
+
+    못 구하면 ValueError(까닭)다. 읽기 오류는 호출자가 받는다.
+    """
+    from opentcad.verify import analytic  # 모듈 머리 설명: verify 패키지와의 순환을 피한다
+
+    child = children.get(reference)
+    if child is None or child.get("status") != "ok":
+        raise ValueError(f"far 행 reference 자식 {reference}이 없거나 실패했다")
+    run_dir = batch_dir / child["path"]
+    run = load_run(run_dir)
+    meta, device = run.meta, run.device
+    structure, (decl,) = meta["structure"], meta["sweeps"]
+    i_crit = float(load_extraction(run_dir)["i_crit"])
+    _, vg, i_d = sweep_curve(run, decl)
+    current = np.abs(i_d)
+    above = np.flatnonzero(current >= i_crit)
+    if above.size == 0 or above[0] == 0:
+        raise ValueError("reference 곡선에 I_crit를 끼은 두 점이 없다")
+    k1 = int(above[0])
+    ss = float((vg[k1] - vg[k1 - 1]) / (math.log10(current[k1]) - math.log10(current[k1 - 1])))  # SS_loc(식 S8b)
+    q = CONSTANTS["q"].value
+    v_t = CONSTANTS["k"].value * float(meta["temperature"]) / q
+    bias = decl["bias"]
+    f = 1.0 / math.expm1(float(bias[device["roles"]["drain"]]) / v_t)
+    alpha_g = math.log(10.0) * v_t / ss
+    alpha_s = (1.0 - alpha_g) / 2.0
+    kappa_s, kappa_d = (1.0 - alpha_s + f) / alpha_g, (alpha_s + f) / alpha_g  # 식 S8a
+
+    single_run = _child_run(batch_dir, children, single)
+    single_structure, single_device = single_run["structure"], single_run["device"]
+    single_conc = wl_concs(single_structure, [single_device["roles"]["gate"]])[0]
+    inputs = analytic.trap_inputs(single_run)
+
+    def dv_cyl(conc: float) -> float:
+        """식 S5의 ΔV_cyl(single 자식의 층으로)."""
+        if conc == 0.0:
+            return 0.0
+        if "error" in inputs:
+            raise ValueError(f"single {single} 해석식 인자: {inputs['error']}")
+        return analytic.dvth_cylindrical(conc, inputs["r_a"], inputs["r_b"], inputs["layers"], inputs["r_g"])
+
+    cells = list(device["cells"])
+    k = cells.index(device["cell"])
+    concs = wl_concs(structure, cells)
+    region = device["semiconductor_region"]
+    semi = next(r for r in structure["regions"] if r["name"] == region)
+    mu_n = float(meta["parameters"][semi["material"]]["mu_n"]["value"])
+    r_pass = []
+    for j, name in enumerate(cells):
+        if j == k:
+            continue
+        overdrive = float(bias[name]) - (vth_single - dv_cyl(single_conc) + dv_cyl(concs[j]))  # 식 S8c
+        if overdrive <= 0.0:
+            raise ValueError(f"통과 셀 {name}의 V_pass − V_th,pass가 0 이하다: {overdrive:g} V")
+        r_pass.append(device["L"] / device["W"] / (mu_n * device["C_ox"] * overdrive))
+    r_in, r_out = semi["x"]
+    extra = _nplus_length(structure, region) - _nplus_length(single_structure, single_device["semiconductor_region"])
+    r_n = extra / (q * mu_n * device["n_d"]) / (math.pi * (r_out**2 - r_in**2))  # 식 S8d
+    r_source = sum(r_pass[:k]) + r_n / 2.0
+    r_drain = sum(r_pass[k:]) + r_n / 2.0
+    return {"dv_series": i_crit * (kappa_s * r_source + kappa_d * r_drain), "ss_loc": ss, "alpha_g": alpha_g,
+            "kappa_s": kappa_s, "kappa_d": kappa_d, "r_pass": r_pass, "r_n": r_n, "i_crit": i_crit}
+
+
+def _series_estimate(batch_dir: Path, children: dict, reference: str, single: str, vth_single: float | None) -> dict:
+    out: dict = {**dict.fromkeys(_SERIES_KEYS), "errors": []}
+    if vth_single is None:
+        out["errors"].append("single V_th가 없다")
+        return out
+    try:
+        out.update(_series_values(batch_dir, children, reference, single, vth_single))
+    except (ResultsError, ExtractionError, OSError, KeyError, TypeError, ValueError, IndexError, StopIteration) as exc:
+        out["errors"].append(f"{type(exc).__name__}: {exc}")
+    return out
+
+
+def _interference_single(batch_dir: Path, children: dict, label: str, rows: list[dict], groups: list[dict]) -> dict:
+    """단일 셀 기준: far 행(간격 점이 셋 이상인 WL 3·가운데 선택 묶음의 최원 간격) reference V_th와 single V_th의 차, 식 S8."""
+    side = _width_side(batch_dir, children, label)
+    out = {"label": label, "vth": side["vth"], "far_pair": None, "vth_far": None, "dv": None, "series": None,
+           "errors": [f"single {label}: {why}" for why in _vth_errors(side)]}
+    candidates = [i for g in groups if g["n_wl"] == 3 and g["selected"] == 1 and len(g["pairs"]) >= _FAR_GROUP_POINTS
+                  for i in g["pairs"]]
+    if not candidates:
+        out["errors"].append(f"간격 점이 {_FAR_GROUP_POINTS}개 이상인 WL 3·가운데 선택 묶음이 없다")
+        return out
+    far = max(candidates, key=lambda i: rows[i]["spacing"])
+    vth_far = rows[far]["vth_ref"]
+    out.update(far_pair=far, vth_far=vth_far, dv=None if vth_far is None or side["vth"] is None else vth_far - side["vth"],
+               series=_series_estimate(batch_dir, children, rows[far]["reference"], label, side["vth"]))
+    return out
+
+
+def _interference_mirror(rows: list[dict], mirror: list[list[str]]) -> list[dict]:
+    """거울 쌍: 두 charged 행의 ΔV_th 차와 그 차의 평균 크기 대비 비."""
+    dvth: dict[str, float | None] = {}
+    for row in rows:
+        dvth.setdefault(row["charged"], row["dvth"])
+    out = []
+    for a, b in mirror:
+        da, db = dvth.get(a), dvth.get(b)
+        diff = None if da is None or db is None else abs(da - db)
+        out.append({"a": a, "b": b, "dvth_a": da, "dvth_b": db, "diff": diff,
+                    "rel": None if diff is None else _ratio(diff, 0.5 * (abs(da) + abs(db)))})
+    return out
+
+
+def _mirror_potential(batch_dir: Path, children: dict, label: str) -> dict:
+    """대칭 패턴 자식의 첫 스윕 점 0 전위를 (r, z) ↔ (r, Z − z)로 짝지어 |ψ − ψ_거울|의 최댓값(V)과 짝 없는 노드 수."""
+    out = {"label": label, "max_abs_dpsi": None, "unmatched": None, "errors": []}
+    child = children.get(label)
+    if child is None or child.get("status") != "ok":
+        out["errors"].append(f"{label}: 자식이 없거나 실패했다")
+        return out
+    run_dir = batch_dir / child["path"]
+    try:
+        sweep = _declared_run(run_dir)["sweeps"][0]["name"]
+        with np.load(run_dir / "mesh.npz") as mesh, np.load(run_dir / "fields" / sweep / "0000.npz") as fields:
+            coords = {key.split("/")[1]: mesh[key] for key in mesh.files if key.startswith("region/") and key.endswith("/coords")}
+            potential = {r: fields[f"region/{r}/Potential"] for r in coords}
+    except (OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+        out["errors"].append(f"{label}: 점 0 전위를 읽을 수 없다: {type(exc).__name__}: {exc}")
+        return out
+    z = np.concatenate([c[:, 1] for c in coords.values()])
+    lo, hi = float(z.min()), float(z.max())
+    unit = 1e-9 * (hi - lo)
+    worst, unmatched = None, 0
+    for region, c in coords.items():
+        table = {(round(x / unit), round(y / unit)): float(v) for x, y, v in zip(c[:, 0], c[:, 1], potential[region], strict=True)}
+        for x, y, v in zip(c[:, 0], c[:, 1], potential[region], strict=True):
+            mate = table.get((round(x / unit), round((lo + hi - y) / unit)))
+            if mate is None:
+                unmatched += 1
+            else:
+                worst = abs(v - mate) if worst is None else max(worst, abs(v - mate))
+    out.update(max_abs_dpsi=worst, unmatched=unmatched)
+    if unmatched:
+        out["errors"].append(f"{label}: 거울 짝 없는 노드 {unmatched}개")
+    return out
+
+
+def _superposition(rows: list[dict]) -> list[dict]:
+    """같은 reference에 programmed [-1]·[+1]·[-1, +1] 쌍이 모두 있으면 ΔV_th(둘 다)와 하나씩의 합."""
+    by_reference: dict[str, dict[tuple, float]] = {}
+    for row in rows:
+        if row["programmed"] is not None and row["dvth"] is not None:
+            by_reference.setdefault(row["reference"], {}).setdefault(tuple(row["programmed"]), row["dvth"])
+    out = []
+    for reference, dvth in by_reference.items():
+        if all(key in dvth for key in ((-1,), (1,), (-1, 1))):
+            total = dvth[(-1,)] + dvth[(1,)]
+            out.append({"reference": reference, "both": dvth[(-1, 1)], "sum": total, "diff": dvth[(-1, 1)] - total})
+    return out
+
+
+def extract_interference(batch_dir: str | Path) -> dict:
+    """batch.json `interference`의 쌍·간격 묶음·단일 셀·거울·대칭·중첩(format.md "간섭(interference)").
+
+    자식을 못 읽어도 예외 없이 null과 까닭(`errors`)이다. batch.json이 없거나 `interference`가 형식에 맞지 않으면 `ResultsError`다.
+    """
+    batch_dir = Path(batch_dir)
+    meta = load_batch_meta(batch_dir)
+    try:
+        block = _interference_block(meta)
+    except ResultsError as exc:
+        raise ResultsError(batch_dir / "batch.json", exc.reason) from None
+    children = {c["label"]: c for c in meta["children"] if isinstance(c, dict) and isinstance(c.get("label"), str)}
+    rows = [_interference_pair(batch_dir, children, pair) for pair in block["pairs"]]
+    groups = _interference_groups(rows)
+    single = block.get("single")
+    return {
+        "schema_version": BATCH_SCHEMA_VERSION, "kind": INTERFERENCE_KIND, "pairs": rows, "groups": groups,
+        "single": None if single is None else _interference_single(batch_dir, children, single, rows, groups),
+        "mirror": _interference_mirror(rows, block["mirror"]),
+        "symmetric": [_mirror_potential(batch_dir, children, label) for label in block["symmetric"]],
+        "superposition": _superposition(rows),
+    }
+
+
+def write_interference_extraction(batch_dir: str | Path) -> Path:
+    """스트링 간섭 batch-extract.json을 원자적으로 쓴다(UTF-8, NaN 없음, 임시 파일 뒤 `os.replace`)."""
+    return _write_json(Path(batch_dir) / "batch-extract.json", extract_interference(batch_dir))

@@ -3,7 +3,8 @@
 목록 파일은 구조 파일 경로의 목록이다(``batch_version: 1``, ``name``, ``children``). 모델 비교 목록에는
 ``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 폭 비교 목록에는 ``width_compare``(3D·2D 자식 레이블 쌍)를, 6단계 나노 판정
 목록에는 ``nano``(장채널 DG 끔·켬 쌍 ``long``과 단채널 lin·sat 쌍 목록 ``short``)를, 갇힌 전하 목록에는 ``trap``(기준·전하 자식
-레이블 쌍 목록 ``pairs``와 선택 ``planar_limit``)을 쓴다. 목록 파일 읽기(``load_batch``)가
+레이블 쌍 목록 ``pairs``와 선택 ``planar_limit``)을, 스트링 간섭 목록에는 ``interference``(기준·전하 스트링 쌍 ``pairs``와 선택
+``single``·``mirror``·``symmetric``)를 쓴다. 목록 파일 읽기(``load_batch``)가
 각 구조 파일을 검사하고, solve 항목 하나마다 자식 하나로 나눈다. 자식 원문은 그 solve 하나만 가진 완전한 구조 파일이라
 목록 파일 없이 다시 돌릴 수 있다. 거부는 구조 파일과 같은 ``StructureError``이고 줄마다 ``<파일>: <위치>: <까닭>``이다.
 
@@ -12,6 +13,7 @@ devsim을 쓰지 않는다.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from math import isclose
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -22,7 +24,7 @@ from pydantic import Field, StrictBool, ValidationError, field_validator
 
 from opentcad.physics import models
 from opentcad.physics.params import MATERIAL_CLASS
-from opentcad.structure.geometry import LENGTH_REL_TOL, mosfet_geometry
+from opentcad.structure.geometry import LENGTH_REL_TOL, mosfet_geometry, word_lines
 from opentcad.structure.schema import RunName, Structure, Sweep, _Strict
 from opentcad.structure.validate import (
     Issue,
@@ -85,6 +87,16 @@ class TrapEntry:
 
 
 @dataclass(frozen=True)
+class InterferenceEntry:
+    """interference 블록(스트링 간섭 SM2 카드): (기준, 전하) 스트링 자식 레이블 쌍, 단일 셀 기준, 거울 쌍(charged 레이블), 대칭 패턴 자식."""
+
+    pairs: tuple[tuple[str, str], ...]
+    single: str | None = None
+    mirror: tuple[tuple[str, ...], ...] = ()
+    symmetric: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ReferenceDir:
     """목록에 쓴 기준 폴더 경로와 목록 파일 폴더에서 푼 절대 경로."""
 
@@ -105,6 +117,7 @@ class BatchSpec:
     width_compare: tuple[WidthEntry, ...] = ()
     nano: NanoEntry | None = None
     trap: TrapEntry | None = None
+    interference: InterferenceEntry | None = None
 
 
 class _CompareFileEntry(_Strict):
@@ -144,6 +157,13 @@ class _TrapFile(_Strict):
     planar_limit: StrictBool = False
 
 
+class _InterferenceFile(_Strict):
+    pairs: list[_TrapPairFile] = Field(min_length=1)
+    single: str | None = None
+    mirror: list[list[str]] = Field(default_factory=list)
+    symmetric: list[str] = Field(default_factory=list)
+
+
 class _BatchFile(_Strict):
     batch_version: Literal[1]
     name: RunName
@@ -154,6 +174,7 @@ class _BatchFile(_Strict):
     width_compare: list[_WidthFileEntry] = Field(default_factory=list)
     nano: _NanoFile | None = None
     trap: _TrapFile | None = None
+    interference: _InterferenceFile | None = None
 
     @field_validator("batch_version", mode="before")
     @classmethod
@@ -193,7 +214,7 @@ def _list_issue(err: dict) -> Issue:
         base = _schema_issue(err)
         key = f"{loc[2]}: " if len(loc) > 2 else ""
         return Issue(f"{loc[0]}.{loc[1]}", key + base.message)
-    if loc[:1] in (("nano",), ("trap",)) and err["type"] == "extra_forbidden":
+    if loc[:1] in (("nano",), ("trap",), ("interference",)) and err["type"] == "extra_forbidden":
         return Issue(".".join(str(p) for p in loc[:-1]), f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
     if err["type"] == "extra_forbidden":
         return Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
@@ -634,6 +655,88 @@ def _trap_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[Tr
     return entry, issues
 
 
+# interference 블록(스트링 간섭 SM2 카드, multicell/string.md 식 S7–S8)
+INTERFERENCE_CONFLICT = "interference는 compare·reference·diagnostic·width_compare·nano·trap과 함께 쓸 수 없다"
+
+
+def wl_concs(dump: Mapping, cells: Sequence[str]) -> list[float]:
+    """WL마다(``cells`` 순서) 그 전극 y 구간과 겹치는 전하 상자 conc의 합(cm^-3). ``dump``는 구조 dump(run.json ``structure``와 같은 꼴)."""
+    contacts = {c["name"]: c for c in dump["contacts"]}
+    boxes = dump.get("charges") or []
+    return [sum(b["conc"] for b in boxes if b["y"][0] < contacts[n]["y"][1] and b["y"][1] > contacts[n]["y"][0])
+            for n in cells]
+
+
+def _ordered_word_lines(structure: Structure) -> list[str]:
+    """WL 이름을 y 아래끝 오름차순으로(run.json ``device.cells``와 같은 순서)."""
+    contacts = {c.name: c for c in structure.contacts}
+    return sorted(word_lines(structure), key=lambda name: contacts[name].y[0])
+
+
+def _interference_pair_issues(loc: str, labels: tuple[str, str], children: dict[str, Structure]) -> list[Issue]:
+    roles = ("reference", "charged")
+    unknown = [Issue(f"{loc}.{role}", f"없는 자식 레이블이다: {label!r}")
+               for role, label in zip(roles, labels, strict=True) if label not in children]
+    if unknown:
+        return unknown
+    if labels[0] == labels[1]:
+        return [Issue(loc, "reference와 charged에 같은 레이블을 쓸 수 없다")]
+    gate = [Issue(f"{loc}.{role}", problem) for role, label in zip(roles, labels, strict=True)
+            if (problem := _trap_gate_problem(children[label])) is not None]
+    if gate:
+        return gate
+    strings = [Issue(f"{loc}.{role}", "스트링(WL 여러 개 중 선택 WL 하나)이 아니다")
+               for role, label in zip(roles, labels, strict=True) if mosfet_geometry(children[label]).cell is None]
+    if strings:
+        return strings
+    ref, charged = (children[label] for label in labels)
+    if (diff := _first_difference(_trap_view(ref), _trap_view(charged))) is not None:
+        return [Issue(loc, f"charges·name·스윕 격자(from/to/step/segments) 외에 두 자식 구조가 다르다: {diff}")]
+    cells = _ordered_word_lines(ref)
+    k = cells.index(ref.device.gate)
+    if wl_concs(ref.model_dump(), cells)[k] != wl_concs(charged.model_dump(), cells)[k]:
+        return [Issue(loc, f"선택 WL {cells[k]}의 전하 conc가 두 자식에서 다르다")]
+    return []
+
+
+def _interference_options(batch: _BatchFile, children: dict[str, Structure]) -> tuple[InterferenceEntry | None, list[Issue]]:
+    """interference 블록을 검사한다. 위치는 ``interference``(다른 비교 키와 함께 씀), ``interference.pairs.<i>[.reference|.charged]``,
+    ``interference.single``, ``interference.mirror.<i>``, ``interference.symmetric.<i>``다."""
+    block = batch.interference
+    if block is None:
+        return None, []
+    entry = InterferenceEntry(tuple((p.reference, p.charged) for p in block.pairs), block.single,
+                              tuple(tuple(m) for m in block.mirror), tuple(block.symmetric))
+    if batch.compare or batch.reference or batch.diagnostic or batch.width_compare or batch.nano is not None or batch.trap is not None:
+        return entry, [Issue("interference", INTERFERENCE_CONFLICT)]
+    issues: list[Issue] = []
+    for i, labels in enumerate(entry.pairs):
+        issues.extend(_interference_pair_issues(f"interference.pairs.{i}", labels, children))
+    if entry.single is not None:
+        loc = "interference.single"
+        if entry.single not in children:
+            issues.append(Issue(loc, f"없는 자식 레이블이다: {entry.single!r}"))
+        elif (problem := _trap_gate_problem(children[entry.single])) is not None:
+            issues.append(Issue(loc, problem))
+        elif (n := len(word_lines(children[entry.single]))) != 1:
+            issues.append(Issue(loc, f"단일 셀 기준은 WL이 하나여야 한다(WL {n}개)"))
+    charged = {c for _, c in entry.pairs}
+    for i, labels in enumerate(entry.mirror):
+        if len(labels) != 2 or any(label not in charged for label in labels):
+            issues.append(Issue(f"interference.mirror.{i}", f"pairs의 charged 레이블 둘이어야 한다: {list(labels)}"))
+    for i, label in enumerate(entry.symmetric):
+        loc = f"interference.symmetric.{i}"
+        if label not in children:
+            issues.append(Issue(loc, f"없는 자식 레이블이다: {label!r}"))
+        elif (problem := _trap_gate_problem(children[label])) is not None:
+            issues.append(Issue(loc, problem))
+        else:
+            concs = wl_concs(children[label].model_dump(), _ordered_word_lines(children[label]))
+            if concs != concs[::-1]:
+                issues.append(Issue(loc, f"WL 순서의 전하 conc 목록이 회문이 아니다: {concs}"))
+    return entry, issues
+
+
 def load_batch(path: str | Path) -> BatchSpec:
     """목록 파일을 읽어 자식으로 나눈다. 거부하면 ``StructureError``(위치 ``children.<i>``는 목록의 i번째 구조 파일)."""
     source = str(path)
@@ -681,6 +784,9 @@ def load_batch(path: str | Path) -> BatchSpec:
         raise StructureError(source, issues)
     assert batch is not None
     structures = {child.label: child.structure for child in children}
+    interference, issues = _interference_options(batch, structures)
+    if issues:
+        raise StructureError(source, issues)
     trap, issues = _trap_options(batch, structures)
     if issues:
         raise StructureError(source, issues)
@@ -693,4 +799,4 @@ def load_batch(path: str | Path) -> BatchSpec:
     compare, reference, diagnostic, issues = _compare_options(batch, structures, Path(path).parent)
     if issues:
         raise StructureError(source, issues)
-    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare, nano, trap)
+    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare, nano, trap, interference)
