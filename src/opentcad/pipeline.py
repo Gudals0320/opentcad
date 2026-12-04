@@ -22,7 +22,7 @@ from opentcad.results import load_run
 from opentcad.results.extraction import write_extraction
 from opentcad.results.writer import register_child
 from opentcad.run import run_structure
-from opentcad.run.runner import prepare_out_dir
+from opentcad.run.runner import READ, prepare_out_dir
 from opentcad.structure import Structure, validate_structure
 from opentcad.verify import Card, run_cards, run_reference, write_verify
 
@@ -42,6 +42,14 @@ def exit_code(run_status: str, cards: list[Card], mesh_half_failed: bool = False
     if mesh_half_failed or any(card.passed is False and card.severity != "warning" for card in cards):
         return EXIT_CARD
     return EXIT_OK
+
+
+def failure_reason(sweep: dict) -> str | None:
+    """스윕 선언(run.json sweeps 항목)의 실패 까닭 한 마디. 읽기 항목은 `read(<실패 셀, ...>)`, 실패가 없으면 None."""
+    failure = sweep["failure"] or {}
+    if failure.get("reason") == READ:
+        return f"{READ}({', '.join(failure['details']['cells'])})"
+    return failure.get("reason")
 
 
 def child_main(
@@ -75,7 +83,7 @@ def child_main(
         sys.exit(1)
     if meta["status"] != "ok":
         reasons = "; ".join(
-            f"{sweep['name']}: {(sweep['failure'] or {}).get('reason', sweep['status'])}"
+            f"{sweep['name']}: {failure_reason(sweep) or sweep['status']}"
             for sweep in meta["sweeps"]
             if sweep["status"] != "ok"
         )

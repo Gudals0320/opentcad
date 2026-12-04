@@ -1059,12 +1059,45 @@ def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     gate = device.get("gate") if dimension in (2, 3) and isinstance(device, dict) else None
     # H-10b(멀티셀 M1, 사람 결정 Q1 = A, 2026-12-03): 2D 원통·전하 구조의 gate 스윕은 from ≠ 0을 받는다(runner가 스윕 시작 전에 열평형을 gate = from에서 다시 푼다, 떠 있는 몸체 축적 회피)
     gate_restart = dimension == 2 and _gate_restart(raw, gate)
+    issues.extend(_read_issues(raw, dimension, gate_restart))
     for i, sweep, start, *_ in _sweeps(raw):
         on_gate = gate is not None and sweep.get("contact") == gate
         # H-10: 3D gate 스윕만 음의 시작을 받는다(runner가 열평형에서 from까지 ramp한다). 1D·2D와 다른 전극은 그대로다.
         negative_gate = start is not None and start < 0 and dimension == 3 and on_gate
         if start is not None and start != 0 and not negative_gate and not (gate_restart and on_gate):
             issues.append(Issue(f"solve.{i}.sweep.from", f"스윕은 from 0 V만(열평형에서 시작) 받는다: {_alias(sweep, 'from', 'start')!r}"))
+    return issues
+
+
+def _read_issues(raw: dict, dimension: object, gate_restart: bool) -> list[Issue]:
+    """읽기 항목(read): H-10b 재시작이 되는 2D 수직 gate MOSFET에만, 셀은 같은 면의 WL(하나뿐이면 gate)이고
+    겹치지 않으며, bias에 drain이 있다. 통과 WL bias는 ``_word_line_issues``가 본다(읽기는 스윕 전극이 없다)."""
+    reads = [(i, d) for i, d in _items(raw, "solve") if isinstance(d.get("read"), dict)]
+    if not reads:
+        return []
+    device = raw.get("device") if isinstance(raw.get("device"), dict) else {}
+    gate = device.get("gate")
+    contact = next((d for _, d in _items(raw, "contacts") if gate is not None and d.get("name") == gate), None)
+    usable = device.get("kind") == "mosfet" and contact is not None and _vertical_segment(contact) and gate_restart
+    cells_ok = _word_lines(raw, dimension) or [gate]
+    issues: list[Issue] = []
+    for i, d in reads:
+        if not usable:
+            issues.append(Issue(f"solve.{i}.read", "읽기(read)는 H-10b 재시작이 되는 2D 수직 gate MOSFET(원통 또는 고정 전하)에만 쓴다"))
+            continue
+        cells = d["read"].get("cells")
+        seen: set[str] = set()
+        for j, cell in enumerate(cells if isinstance(cells, list) else []):
+            if not isinstance(cell, str):
+                continue  # 형이 틀린 항목은 스키마가 이미 말했다
+            if cell in seen:
+                issues.append(Issue(f"solve.{i}.read.cells.{j}", f"읽기 셀 '{cell}'이 겹친다"))
+            elif cell not in cells_ok:
+                issues.append(Issue(f"solve.{i}.read.cells.{j}", f"읽기 셀 '{cell}'은 gate와 같은 면의 수직 oxide 전극(WL)이 아니다"))
+            seen.add(cell)
+        bias = d.get("bias")
+        if not isinstance(bias, dict) or device.get("drain") not in bias:
+            issues.append(Issue(f"solve.{i}.bias", "읽기에는 drain bias가 필요하다"))
     return issues
 
 

@@ -293,15 +293,20 @@ def card_s3_3(d: Run) -> Card:
 
 @_card("S3-4")
 def card_s3_4(d: Run, extraction: dict):
-    """extract.json의 모든 스윕에서 값이 나온 vth·ss·mu_ext·vth_max_gm의 points마다 |Σ_c I_c|/|I_drain|의 최댓값."""
+    """extract.json의 모든 스윕에서 값이 나온 vth·ss·mu_ext·vth_max_gm의 points와, 읽기 항목(`reads`)이 있으면 값이 나온
+    셀 vth의 points마다 |Σ_c I_c|/|I_drain|의 최댓값."""
     drain = d.device["roles"]["drain"]
     per_point: dict[str, float] = {}
     undefined: list[str] = []
-    for name, entry in extraction["sweeps"].items():
+    used_by: dict[str, set[int]] = {
+        name: {p for key in ("vth", "ss", "mu_ext", "vth_max_gm") if "error" not in entry[key] for p in entry[key]["points"]}
+        for name, entry in extraction["sweeps"].items()}
+    for name, entry in (extraction.get("reads") or {}).items():
+        used_by[name] = {p for cell in entry["cells"] if "error" not in cell["vth"] for p in cell["vth"]["points"]}
+    for name, used in used_by.items():
         columns = d.sweeps[name].columns
         rows = {int(p): i for i, p in enumerate(columns["point"])}
         total = sum(columns[c] for c in columns if c.startswith("I_"))
-        used = {p for key in ("vth", "ss", "mu_ext", "vth_max_gm") if "error" not in entry[key] for p in entry[key]["points"]}
         for point in sorted(used):
             i_drain = abs(float(columns[f"I_{drain}"][rows[point]]))
             ratio = float(abs(total[rows[point]])) / i_drain if i_drain > 0.0 else math.nan

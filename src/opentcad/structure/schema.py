@@ -328,12 +328,37 @@ class Sweep(_Strict):
         return [(segment.to, segment.step) for segment in self.segments]
 
 
+class ReadSpec(_Strict):
+    """읽기 항목: 셀(WL)마다 V_th를 찾는다. ``start``는 셀마다의 시작 gate 전압(cells와 같은 순서·길이)."""
+
+    cells: list[Name] = Field(min_length=1)
+    start: list[Voltage] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _same_length(self) -> ReadSpec:
+        if len(self.start) != len(self.cells):
+            raise ValueError(f"start는 cells와 같은 길이여야 한다(cells {len(self.cells)}개, start {len(self.start)}개)")
+        return self
+
+
 class SolveStep(_Strict):
     name: Name
-    sweep: Sweep
+    # 스윕(sweep)과 읽기(read) 가운데 하나만 쓴다.
+    sweep: Sweep | None = None
+    read: ReadSpec | None = None
     # 스윕하지 않는 전극의 고정 전압(전극 이름 -> 전압).
     bias: dict[str, Voltage] | None = None
     extract_vth_ss: bool = True
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> SolveStep:
+        if (self.sweep is None) == (self.read is None):
+            raise ValueError("solve 항목은 sweep과 read 가운데 하나만 쓴다")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        return _omit_none(handler(self), self, ("sweep", "read"))
 
 
 class Solver(_Strict):

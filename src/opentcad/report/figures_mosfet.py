@@ -46,6 +46,7 @@ from opentcad.verify.compare import FLOOR_FACTOR
 EXTRACT_FILE = "extract.json"
 MAP_DPI = 200  # 맵의 래스터 해상도(그림 폭 4 inch)
 NO_LINEAR_SWEEP = "선형 게이트 스윕 없음"
+READ_NO_CURVE = "읽기 실행은 스윕 곡선이 없다"
 NO_POINTS = "선형 게이트 스윕에 고정 바이어스 점이 없다"
 LOG_FLOOR = 1e-30  # log10 전자 농도 아래쪽 자름(양수 보장)
 CMAP = "viridis"
@@ -114,6 +115,11 @@ class MosfetFigureData:
     section_z: Section | None = None  # 3D만: 맵 넷의 x–y 단면
     section_x: Section | None = None  # 3D만: 채널 가로 맵 둘의 y–z 단면
 
+    @property
+    def is_read(self) -> bool:
+        """게이트 스윕 없이 읽기 항목(format.md "셀 읽기(read)")만 있는 실행: 곡선·k* 그림(`CURVE_FIGURES`)이 없다."""
+        return self.sweep is None and _has_read(self.primary.meta)
+
     @classmethod
     def from_run(cls, primary: Run) -> MosfetFigureData:
         meta = primary.meta
@@ -130,8 +136,9 @@ class MosfetFigureData:
         is_3d = meta["dimension"] == 3
         kstar_figures = _KSTAR_FIGURES + (_CROSS_FIGURES if is_3d else ())
         if sweep is None:
+            reason = READ_NO_CURVE if _has_read(meta) else NO_LINEAR_SWEEP
             for name in _LINEAR_FIGURES + kstar_figures:
-                notes[name] = NO_LINEAR_SWEEP
+                notes[name] = reason
         else:
             roles = primary.device["roles"]
             decl = next(s for s in meta["sweeps"] if s["name"] == sweep)
@@ -188,6 +195,10 @@ class MosfetFigureData:
     @property
     def unit(self) -> str:
         return self.primary.meta["units"]["terminal_current"]
+
+
+def _has_read(meta: dict) -> bool:
+    return any("read" in s for s in meta["sweeps"])
 
 
 def _entry(extract: dict | None, sweep: str | None, key: str) -> dict | None:
@@ -451,6 +462,8 @@ _CROSS_QUANTITIES = (
 )
 _KSTAR_FIGURES = ("map_potential_kstar", "map_electrons_kstar")
 _EQ_FIGURES = ("map_potential_eq", "map_electrons_eq")
+# 읽기 실행(MosfetFigureData.is_read) 리포트가 빼는 그림: 게이트 스윕 곡선과 k* 필드 맵(필드는 점 0만 있다)
+CURVE_FIGURES = _LINEAR_FIGURES + _KSTAR_FIGURES + _CROSS_FIGURES
 # (그림 함수 이름, 필드 속성 이름, 필요한 양)
 _MAP_QUANTITIES = (
     ("map_potential_eq", "fields0", "Potential"), ("map_potential_kstar", "fields_k", "Potential"),

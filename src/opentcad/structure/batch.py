@@ -4,7 +4,8 @@
 ``compare``와 선택 ``reference``·``diagnostic``도 쓴다. 폭 비교 목록에는 ``width_compare``(3D·2D 자식 레이블 쌍)를, 6단계 나노 판정
 목록에는 ``nano``(장채널 DG 끔·켬 쌍 ``long``과 단채널 lin·sat 쌍 목록 ``short``)를, 갇힌 전하 목록에는 ``trap``(기준·전하 자식
 레이블 쌍 목록 ``pairs``와 선택 ``planar_limit``)을, 스트링 간섭 목록에는 ``interference``(기준·전하 스트링 쌍 ``pairs``와 선택
-``single``·``mirror``·``symmetric``)를 쓴다. 목록 파일 읽기(``load_batch``)가
+``single``·``mirror``·``symmetric``)를, 패턴 목록에는 ``pattern``(상태 conc ``states``와 선택 ``judge``)을, 읽기 대조 목록에는
+``read_check``(읽기·스윕 쌍 ``sweep``과 읽기 차례 쌍 ``order``)를 쓴다. 읽기(read) solve 자식은 이 두 목록에서만 쓴다. 목록 파일 읽기(``load_batch``)가
 각 구조 파일을 검사하고, solve 항목 하나마다 자식 하나로 나눈다. 자식 원문은 그 solve 하나만 가진 완전한 구조 파일이라
 목록 파일 없이 다시 돌릴 수 있다. 거부는 구조 파일과 같은 ``StructureError``이고 줄마다 ``<파일>: <위치>: <까닭>``이다.
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from math import isclose
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
@@ -25,7 +27,7 @@ from pydantic import Field, StrictBool, ValidationError, field_validator
 from opentcad.physics import models
 from opentcad.physics.params import MATERIAL_CLASS
 from opentcad.structure.geometry import LENGTH_REL_TOL, mosfet_geometry, word_lines
-from opentcad.structure.schema import RunName, Structure, Sweep, _Strict
+from opentcad.structure.schema import Concentration, RunName, Structure, Sweep, _Strict
 from opentcad.structure.validate import (
     Issue,
     StructureError,
@@ -97,6 +99,22 @@ class InterferenceEntry:
 
 
 @dataclass(frozen=True)
+class PatternEntry:
+    """pattern 블록(셀 패턴 분포, multicell/string.md 식 S10): 상태 번호 = 위치인 conc(cm^-3, 0번이 기준 지움)와 SM3-2 판정 여부."""
+
+    states: tuple[float, ...]
+    judge: bool = False
+
+
+@dataclass(frozen=True)
+class ReadCheckEntry:
+    """read_check 블록: (읽기, 스윕) 자식 레이블 쌍과 (읽기, 읽기) 차례 대조 쌍."""
+
+    sweep: tuple[tuple[str, str], ...] = ()
+    order: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class ReferenceDir:
     """목록에 쓴 기준 폴더 경로와 목록 파일 폴더에서 푼 절대 경로."""
 
@@ -118,6 +136,8 @@ class BatchSpec:
     nano: NanoEntry | None = None
     trap: TrapEntry | None = None
     interference: InterferenceEntry | None = None
+    pattern: PatternEntry | None = None
+    read_check: ReadCheckEntry | None = None
 
 
 class _CompareFileEntry(_Strict):
@@ -164,6 +184,21 @@ class _InterferenceFile(_Strict):
     symmetric: list[str] = Field(default_factory=list)
 
 
+class _PatternFile(_Strict):
+    states: list[Concentration]
+    judge: StrictBool = False
+
+
+class _ReadSweepFile(_Strict):
+    read: str
+    sweep: str
+
+
+class _ReadCheckFile(_Strict):
+    sweep: list[_ReadSweepFile] = Field(default_factory=list)
+    order: list[tuple[str, str]] = Field(default_factory=list)
+
+
 class _BatchFile(_Strict):
     batch_version: Literal[1]
     name: RunName
@@ -175,6 +210,8 @@ class _BatchFile(_Strict):
     nano: _NanoFile | None = None
     trap: _TrapFile | None = None
     interference: _InterferenceFile | None = None
+    pattern: _PatternFile | None = None
+    read_check: _ReadCheckFile | None = None
 
     @field_validator("batch_version", mode="before")
     @classmethod
@@ -214,7 +251,7 @@ def _list_issue(err: dict) -> Issue:
         base = _schema_issue(err)
         key = f"{loc[2]}: " if len(loc) > 2 else ""
         return Issue(f"{loc[0]}.{loc[1]}", key + base.message)
-    if loc[:1] in (("nano",), ("trap",), ("interference",)) and err["type"] == "extra_forbidden":
+    if loc[:1] in (("nano",), ("trap",), ("interference",), ("pattern",), ("read_check",)) and err["type"] == "extra_forbidden":
         return Issue(".".join(str(p) for p in loc[:-1]), f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
     if err["type"] == "extra_forbidden":
         return Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
@@ -737,6 +774,146 @@ def _interference_options(batch: _BatchFile, children: dict[str, Structure]) -> 
     return entry, issues
 
 
+# pattern·read_check 블록(셀 읽기 배치, multicell/string.md 식 S9–S10)
+READ_CHILD_REJECT = "읽기(read) solve 자식은 pattern·read_check 목록에서만 쓴다"
+PATTERN_CONFLICT = "pattern은 compare·reference·diagnostic·width_compare·nano·trap·interference·read_check와 함께 쓸 수 없다"
+READ_CHECK_CONFLICT = "read_check는 compare·reference·diagnostic·width_compare·nano·trap·interference·pattern과 함께 쓸 수 없다"
+STATE_RTOL = 1e-9  # WL conc를 states에 맞추는 상대 허용
+_MAX_STATES = 10  # 코드 한 자리 = 상태 하나
+_NOT_READ = "읽기(read) solve 자식이 아니다"
+
+
+def state_index(states: Sequence[float], conc: float) -> int | None:
+    """conc가 상대 ``STATE_RTOL`` 안에서 같은 첫 상태 번호. 없으면 None이다."""
+    return next((i for i, state in enumerate(states) if isclose(conc, state, rel_tol=STATE_RTOL)), None)
+
+
+def _comparison_keys(batch: _BatchFile) -> set[str]:
+    present = {
+        "compare": bool(batch.compare), "reference": bool(batch.reference), "diagnostic": bool(batch.diagnostic),
+        "width_compare": bool(batch.width_compare), "nano": batch.nano is not None, "trap": batch.trap is not None,
+        "interference": batch.interference is not None, "pattern": batch.pattern is not None,
+        "read_check": batch.read_check is not None,
+    }
+    return {key for key, used in present.items() if used}
+
+
+def _read_view(structure: Structure) -> dict:
+    """읽기 대조 쌍에서 같아야 하는 표: 구조 dump에서 name·solve·device.gate를 뛴 것."""
+    return structure.model_dump(exclude={"name": True, "solve": True, "device": {"gate"}})
+
+
+def _pattern_view(structure: Structure) -> dict:
+    """pattern 자식끼리 같아야 하는 표: ``_read_view``에서 charges conc도 뛴 것."""
+    dump = _read_view(structure)
+    for box in dump.get("charges") or []:
+        box.pop("conc")
+    return dump
+
+
+def _pattern_child_issues(loc: str, structure: Structure, states: tuple[float, ...]) -> tuple[str | None, list[Issue]]:
+    """pattern 자식 하나의 코드(WL y 아래끝 오름차순의 상태 번호 숫자열)와 거부. 코드를 못 정하면 None이다."""
+    read = structure.solve[0].read
+    if read is None:
+        return None, [Issue(loc, _NOT_READ)]
+    cells = _ordered_word_lines(structure)
+    if set(read.cells) != set(cells):
+        return None, [Issue(loc, f"읽기 cells가 WL 전부가 아니다(WL {len(cells)}개, 읽기 {len(read.cells)}개)")]
+    concs = wl_concs(structure.model_dump(), cells)
+    digits = [state_index(states, conc) for conc in concs]
+    issues = [Issue(loc, f"WL '{wl}' conc {conc:g}가 states에 없다")
+              for wl, conc, digit in zip(cells, concs, digits, strict=True) if digit is None]
+    return (None if issues else "".join(str(d) for d in digits)), issues
+
+
+def _pattern_options(batch: _BatchFile, children: Sequence[BatchChild]) -> tuple[PatternEntry | None, list[Issue]]:
+    """pattern 블록을 검사한다. 위치는 ``pattern``(다른 비교 키와 함께 씀), ``pattern.states``, ``pattern.children.<i>``(자식 번호)다.
+
+    기대 패턴 p_k(식 S10a)가 목록에 없어도 거부하지 않는다(추출이 null과 까닭을 낸다).
+    """
+    block = batch.pattern
+    if block is None:
+        return None, []
+    entry = PatternEntry(tuple(block.states), block.judge)
+    if _comparison_keys(batch) - {"pattern"}:
+        return entry, [Issue("pattern", PATTERN_CONFLICT)]
+    if len(entry.states) < 2 or any(isclose(a, b, rel_tol=STATE_RTOL) for a, b in combinations(entry.states, 2)):
+        return entry, [Issue("pattern.states", "states는 서로 다른 conc 둘 이상이다")]
+    if len(entry.states) > _MAX_STATES:
+        return entry, [Issue("pattern.states", f"states는 {_MAX_STATES}개 이하다(코드 한 자리 = 상태 하나)")]
+    issues: list[Issue] = []
+    first: dict | None = None
+    seen: dict[str, str] = {}
+    for i, child in enumerate(children):
+        loc = f"pattern.children.{i}"
+        code, problems = _pattern_child_issues(loc, child.structure, entry.states)
+        issues.extend(problems)
+        if child.structure.solve[0].read is None:
+            continue
+        view = _pattern_view(child.structure)
+        if first is None:
+            first = view
+        elif (diff := _first_difference(first, view)) is not None:
+            issues.append(Issue(loc, f"첫 자식과 charges conc·name·solve·device.gate 밖에서 다르다: {diff}"))
+        if code is not None and code in seen:
+            issues.append(Issue(loc, f"패턴 '{code}'이 '{seen[code]}'과 겹친다"))
+        elif code is not None:
+            seen[code] = child.label
+    return entry, issues
+
+
+def _unknown_labels(loc: str, roles: Sequence[tuple[str, str]], children: Mapping[str, Structure]) -> list[Issue]:
+    """(역할 위치 꼬리, 레이블) 가운데 목록에 없는 레이블의 거부. 꼬리가 빈 문자열이면 위치는 ``loc`` 그대로다."""
+    return [Issue(f"{loc}.{role}" if role else loc, f"없는 자식 레이블이다: {label!r}")
+            for role, label in roles if label not in children]
+
+
+def _read_sweep_issues(loc: str, labels: tuple[str, str], children: Mapping[str, Structure]) -> list[Issue]:
+    if unknown := _unknown_labels(loc, list(zip(("read", "sweep"), labels, strict=True)), children):
+        return unknown
+    read, sweep = (children[label] for label in labels)
+    problems = []
+    if read.solve[0].read is None:
+        problems.append(Issue(f"{loc}.read", _NOT_READ))
+    if sweep.solve[0].read is not None or _trap_gate_problem(sweep) is not None:
+        problems.append(Issue(f"{loc}.sweep", "MOSFET gate 스윕 하나여야 한다"))
+    if problems:
+        return problems
+    if sweep.device.gate not in read.solve[0].read.cells:
+        return [Issue(loc, f"스윕 gate '{sweep.device.gate}'이 읽기 cells에 없다")]
+    if (diff := _first_difference(_read_view(read), _read_view(sweep))) is not None:
+        return [Issue(loc, f"name·solve·device.gate 밖에서 두 자식 구조가 다르다: {diff}")]
+    return []
+
+
+def _read_order_issues(loc: str, labels: tuple[str, str], children: Mapping[str, Structure]) -> list[Issue]:
+    if unknown := _unknown_labels(loc, [("", label) for label in labels], children):
+        return unknown
+    a, b = (children[label] for label in labels)
+    if a.solve[0].read is None or b.solve[0].read is None:
+        return [Issue(loc, _NOT_READ)]
+    if set(a.solve[0].read.cells) != set(b.solve[0].read.cells):
+        return [Issue(loc, "두 자식의 읽기 cells 집합이 다르다")]
+    if (diff := _first_difference(_read_view(a), _read_view(b))) is not None:
+        return [Issue(loc, f"name·solve·device.gate 밖에서 두 자식 구조가 다르다: {diff}")]
+    return []
+
+
+def _read_check_options(batch: _BatchFile, children: Mapping[str, Structure]) -> tuple[ReadCheckEntry | None, list[Issue]]:
+    """read_check 블록을 검사한다. 위치는 ``read_check``, ``read_check.sweep.<i>[.read|.sweep]``, ``read_check.order.<i>``다."""
+    block = batch.read_check
+    if block is None:
+        return None, []
+    entry = ReadCheckEntry(tuple((p.read, p.sweep) for p in block.sweep), tuple(block.order))
+    if _comparison_keys(batch) - {"read_check"}:
+        return entry, [Issue("read_check", READ_CHECK_CONFLICT)]
+    if not entry.sweep and not entry.order:
+        return entry, [Issue("read_check", "read_check에는 sweep이나 order가 하나 이상 필요하다")]
+    issues = [issue for i, labels in enumerate(entry.sweep) for issue in _read_sweep_issues(f"read_check.sweep.{i}", labels, children)]
+    issues += [issue for i, labels in enumerate(entry.order) for issue in _read_order_issues(f"read_check.order.{i}", labels, children)]
+    return entry, issues
+
+
 def load_batch(path: str | Path) -> BatchSpec:
     """목록 파일을 읽어 자식으로 나눈다. 거부하면 ``StructureError``(위치 ``children.<i>``는 목록의 i번째 구조 파일)."""
     source = str(path)
@@ -755,6 +932,7 @@ def load_batch(path: str | Path) -> BatchSpec:
         raise StructureError(source, [Issue("(최상위)", "최상위는 키와 값을 가진 표여야 한다")])
 
     batch, issues = _parse_list(data)
+    reads_allowed = data.get("pattern") is not None or data.get("read_check") is not None
     children: list[BatchChild] = []
     seen: set[str] = set()
     entries = data.get("children")
@@ -776,6 +954,9 @@ def load_batch(path: str | Path) -> BatchSpec:
         for child in split:
             if child.label in _RESERVED_LABELS or child.label.endswith(".error.txt"):
                 issues.append(Issue(loc, f"{child_path.name}: 자식 이름이 배치 출력 파일 이름과 부딪치는 예약 이름이다: {child.label}"))
+            # 읽기 자식은 solve[0].sweep이 없다: sweep을 읽는 비교 블록 검사보다 먼저 거부한다.
+            if child.structure.solve[0].read is not None and not reads_allowed:
+                issues.append(Issue(loc, f"{child_path.name}: {READ_CHILD_REJECT}"))
             if child.label in seen:
                 issues.append(Issue("children", f"자식 이름이 겹친다: {child.label}"))
             seen.add(child.label)
@@ -784,6 +965,11 @@ def load_batch(path: str | Path) -> BatchSpec:
         raise StructureError(source, issues)
     assert batch is not None
     structures = {child.label: child.structure for child in children}
+    # 읽기 자식은 solve[0].sweep이 없다: 충돌을 여기서 먼저 거부해 sweep을 읽는 다른 블록 검사에 닿지 않게 한다.
+    pattern, issues = _pattern_options(batch, children)
+    read_check, read_issues = _read_check_options(batch, structures)
+    if issues or read_issues:
+        raise StructureError(source, issues + read_issues)
     interference, issues = _interference_options(batch, structures)
     if issues:
         raise StructureError(source, issues)
@@ -799,4 +985,5 @@ def load_batch(path: str | Path) -> BatchSpec:
     compare, reference, diagnostic, issues = _compare_options(batch, structures, Path(path).parent)
     if issues:
         raise StructureError(source, issues)
-    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare, nano, trap, interference)
+    return BatchSpec(batch.name, tuple(children), text, compare, reference, diagnostic, width_compare, nano, trap, interference,
+                     pattern, read_check)

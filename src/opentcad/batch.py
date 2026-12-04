@@ -17,6 +17,8 @@
 배치 카드를 SM1(``verify.cards_multicell``의 ``run_cards_trap``)로 바꾼다.
 스트링 간섭 배치(``interference``가 있는 목록, 멀티셀 M2)는 배치 추출을 ``write_interference_extraction``(batch-extract.json
 ``interference``), 배치 카드를 SM2(``run_cards_interference``)로 바꾼다.
+셀 패턴·읽기 대조 배치(``pattern``·``read_check``가 있는 목록, 멀티셀 M3)는 배치 추출을 ``write_pattern_extraction``·
+``write_read_check_extraction``(batch-extract.json ``pattern``·``read_check``)으로 바꾼다. 읽기(read) solve 자식은 이 두 배치에만 둔다.
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 작업은 큰 것부터 띄우고(LPT) ``threads``를 주지 않으면 돌고 있는 자식의 스레드 수를 띄울 때·끝날 때마다 공유 값으로 다시 나눠
@@ -68,14 +70,20 @@ from opentcad.results.batch import (
     write_trap_extraction,
     write_width_extraction,
 )
+from opentcad.results.batch_pattern import write_pattern_extraction, write_read_check_extraction
 from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
 from opentcad.structure.batch import (
     _RESERVED_LABELS,
     INTERFERENCE_CONFLICT,
+    PATTERN_CONFLICT,
+    READ_CHECK_CONFLICT,
+    READ_CHILD_REJECT,
     TRAP_CONFLICT,
     InterferenceEntry,
     NanoEntry,
+    PatternEntry,
+    ReadCheckEntry,
     TrapEntry,
     WidthEntry,
 )
@@ -562,6 +570,24 @@ def _interference_cards(batch_dir: Path) -> list[Card]:
     return cards
 
 
+def _pattern_cards(batch_dir: Path) -> list[Card]:
+    """셀 패턴 배치 카드(SM3-2)를 만들고 verify.json을 쓴다(``_trap_cards``와 같은 꼴)."""
+    from opentcad.verify.cards_pattern import run_cards_pattern, write_verify_pattern
+
+    cards = run_cards_pattern(batch_dir)
+    write_verify_pattern(batch_dir, cards)
+    return cards
+
+
+def _read_check_cards(batch_dir: Path) -> list[Card]:
+    """읽기 대조 배치 카드(SM3-1a·SM3-1b)를 만들고 verify.json을 쓴다(``_trap_cards``와 같은 꼴)."""
+    from opentcad.verify.cards_pattern import run_cards_read_check, write_verify_read_check
+
+    cards = run_cards_read_check(batch_dir)
+    write_verify_read_check(batch_dir, cards)
+    return cards
+
+
 def run_batch(
     children: Sequence[BatchChild],
     out_dir: str | Path,
@@ -578,6 +604,8 @@ def run_batch(
     nano: NanoEntry | None = None,
     trap: TrapEntry | None = None,
     interference: InterferenceEntry | None = None,
+    pattern: PatternEntry | None = None,
+    read_check: ReadCheckEntry | None = None,
 ) -> BatchResult:
     """자식 목록을 ``<out_dir>/<name>``에 풀고 배치 추출·카드·리포트까지 만든다(E-7·E-8).
 
@@ -600,6 +628,10 @@ def run_batch(
     ``interference``(``BatchSpec``의 같은 이름 필드)가 있으면 스트링 간섭 배치다: batch.json에
     ``interference: {pairs: [{reference, charged}], single, mirror, symmetric}``를 남기고 배치 추출·카드는
     interference 쪽(``write_interference_extraction``, SM2 카드)이다. 다른 비교 키(trap 포함)와 함께 주면 ValueError다.
+    ``pattern``·``read_check``(``BatchSpec``의 같은 이름 필드)가 있으면 셀 패턴·읽기 대조 배치다: batch.json에
+    ``pattern: {states, judge}``·``read_check: {sweep: [{read, sweep}], order: [[a, b]]}``를 남기고 배치 추출은
+    ``write_pattern_extraction``·``write_read_check_extraction``, 카드는 SM3-2·SM3-1a·SM3-1b(``verify.cards_pattern``)다. 다른 비교 키나 서로와 함께 주면 ValueError다.
+    읽기(read) solve 자식이 있는데 둘 다 없으면 ValueError다(모든 자식을 돌린 뒤 추출에서 실패하지 않게).
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
@@ -613,6 +645,14 @@ def run_batch(
         raise ValueError(TRAP_CONFLICT)
     if interference is not None and (comparing or width_compare or nano is not None or trap is not None):
         raise ValueError(INTERFERENCE_CONFLICT)
+    others = comparing or width_compare or nano is not None or trap is not None or interference is not None
+    if pattern is not None and (others or read_check is not None):
+        raise ValueError(PATTERN_CONFLICT)
+    if read_check is not None and others:
+        raise ValueError(READ_CHECK_CONFLICT)
+    reads = [f"children.{i}: {READ_CHILD_REJECT}" for i, child in enumerate(children) if child.structure.solve[0].read is not None]
+    if reads and pattern is None and read_check is None:
+        raise ValueError("; ".join(reads))
     targets = mesh_targets(children) if mesh_check else []
     if mesh_check and not targets:
         raise ValueError("mesh_check는 dimension 2 MOSFET 자식이 있어야 한다")
@@ -687,6 +727,11 @@ def run_batch(
             "single": interference.single, "mirror": [list(m) for m in interference.mirror],
             "symmetric": list(interference.symmetric),
         }
+    if pattern is not None:
+        meta["pattern"] = {"states": list(pattern.states), "judge": pattern.judge}
+    if read_check is not None:
+        meta["read_check"] = {"sweep": [{"read": a, "sweep": b} for a, b in read_check.sweep],
+                              "order": [[a, b] for a, b in read_check.order]}
     write_batch_meta(batch_dir, meta)
     try:
         _run_pool(schedule, jobs, None if dynamic else threads)
@@ -726,6 +771,12 @@ def run_batch(
         elif interference is not None:
             write_interference_extraction(batch_dir)
             cards = _interference_cards(batch_dir)
+        elif pattern is not None:
+            write_pattern_extraction(batch_dir)
+            cards = _pattern_cards(batch_dir)
+        elif read_check is not None:
+            write_read_check_extraction(batch_dir)
+            cards = _read_check_cards(batch_dir)
         else:
             write_batch_extraction(batch_dir)
             cards = run_cards_batch(batch_dir)

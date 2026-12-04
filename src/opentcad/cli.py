@@ -71,13 +71,21 @@ def _position(structure_axis: str, value: float | tuple[float, float]) -> str:
     return f"{structure_axis} = {format_length(value)}"
 
 
-def _requested_points(entry) -> int:
-    """요청 점 수(n_requested): 격자 점 수에 격자 앞 점(고정 바이어스 D-9, from ≠ 0 H-10)이 더해진다(runner와 같은 규칙)."""
+def _requested_points(entry) -> int | None:
+    """요청 점 수(n_requested): 격자 점 수에 격자 앞 점(고정 바이어스 D-9, from ≠ 0 H-10)이 더해진다(runner와 같은 규칙).
+    읽기 항목(read)은 정해진 격자가 없어 None."""
+    if entry.read is not None:
+        return None
     return point_count(entry.sweep.start, entry.sweep.segment_list()) + leading_points(entry.bias, entry.sweep.start)
 
 
 def _sweep_line(entry) -> str:
-    """스윕 한 줄. 점 수는 요청 점 수(``_requested_points``)."""
+    """스윕 한 줄. 점 수는 요청 점 수(``_requested_points``). 읽기 항목은 셀·시작 전압·bias."""
+    if entry.read is not None:
+        r = entry.read
+        bias = ", ".join(f"{name} {v:g} V" for name, v in (entry.bias or {}).items())
+        starts = ", ".join(f"{v:g}" for v in r.start)
+        return f"  {entry.name}: 읽기 {', '.join(r.cells)}(시작 {starts} V), bias {bias}"
     s = entry.sweep
     points = _requested_points(entry)
     if s.segments is None and not entry.bias:
@@ -272,18 +280,18 @@ def _child_line(child: BatchChild) -> str:
     다이오드(1D): 레이블, 스윕 전극, 1D 노드 수, 요청 점 수."""
     structure = child.structure
     entry = structure.solve[0]
-    points = _requested_points(entry)
+    points = f"읽기 {len(entry.read.cells)}셀" if entry.read is not None else f"{_requested_points(entry)}점"
     if batch.is_mosfet(child):
         drain = structure.device.drain
-        if entry.sweep.contact == drain:
+        if entry.read is None and entry.sweep.contact == drain:
             bias = "drain 스윕"
         else:
             bias = f"drain {(entry.bias or {}).get(drain, 0.0):g} V"
         stats = _semiconductor_stats(structure)
         return (f"  {child.label}: L = {format_length(mosfet_geometry(structure).L)}, {bias}, "
-                f"Si 노드 {' × '.join(str(s.n_nodes) for s in stats.values())}, {points}점")
+                f"Si 노드 {' × '.join(str(s.n_nodes) for s in stats.values())}, {points}")
     nodes = line_nodes([(line.at, line.spacing) for line in structure.mesh.x])
-    return f"  {child.label}: 스윕 전극 {entry.sweep.contact}, 1D 노드 {len(nodes)}, {points}점"
+    return f"  {child.label}: 스윕 전극 {entry.sweep.contact}, 1D 노드 {len(nodes)}, {points}"
 
 
 def _load_batch(path: str) -> BatchSpec | None:
@@ -327,6 +335,12 @@ def _check(args: argparse.Namespace) -> int:
                 print(f"  interference.mirror: {a} {b}")
             for label in spec.interference.symmetric:
                 print(f"  interference.symmetric: {label}")
+        if spec.pattern is not None:
+            states = ", ".join(f"{s:g}" for s in spec.pattern.states)
+            line = f"  pattern: 상태 {len(spec.pattern.states)}({states}), 읽기 자식 {len(spec.children)}"
+            print(line + (", judge" if spec.pattern.judge else ""))
+        if spec.read_check is not None:
+            print(f"  read_check: 스윕 대조 {len(spec.read_check.sweep)}, 차례 대조 {len(spec.read_check.order)}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -371,8 +385,15 @@ def _run(args: argparse.Namespace) -> int:
 
     print(f"{structure.name}: 실행 {meta['status']} -> {out_dir}")
     for sweep in meta["sweeps"]:
-        reason = (sweep["failure"] or {}).get("reason")
-        line = f"스윕 {sweep['name']}: {sweep['status']}, {sweep['n_converged']}/{sweep['n_requested']}점"
+        reason = pipeline.failure_reason(sweep)
+        if "read" in sweep:  # 읽기 항목(format.md "셀 읽기(read)"): 셀 결과 수와 평가점 수
+            results = sweep["read"]["results"]
+            n_ok = sum(1 for r in results if r["status"] == "ok")
+            n_points = sum(r["n_points"] for r in results)
+            line = (f"읽기 {sweep['name']}: {sweep['status']}, 셀 {n_ok}/{len(sweep['read']['cells'])}"
+                    f"(평가 {n_points}점)")
+        else:
+            line = f"스윕 {sweep['name']}: {sweep['status']}, {sweep['n_converged']}/{sweep['n_requested']}점"
         print(f"{line}  ({reason})" if reason else line)
     for card in cards:
         print(_card_line(card))
@@ -381,11 +402,20 @@ def _run(args: argparse.Namespace) -> int:
     return pipeline.exit_code(meta["status"], cards, mesh_half_failed)
 
 
+def _sweep_points(sweep: dict) -> str:
+    """스윕은 `<수렴>/<요청>점`, 읽기 항목(n_requested null)은 `읽기 <ok 셀>/<셀 수>셀, <저장 점>점`."""
+    if sweep["n_requested"] is None:
+        read = sweep["read"]
+        n_ok = sum(1 for r in read["results"] if r["status"] == "ok")
+        return f"읽기 {n_ok}/{len(read['cells'])}셀, {sweep['n_converged']}점"
+    return f"{sweep['n_converged']}/{sweep['n_requested']}점"
+
+
 def _batch_child_line(batch_dir: Path, child: dict) -> str:
-    """배치 자식 한 줄: 레이블, 상태, 수렴 점, 까닭(있으면). run.json을 못 읽으면 수렴 점은 -다."""
+    """배치 자식 한 줄: 레이블, 상태, 수렴 점(읽기 항목은 셀 수와 저장 점), 까닭(있으면). run.json을 못 읽으면 수렴 점은 -다."""
     try:
         sweeps = json.loads((batch_dir / child["path"] / "run.json").read_text(encoding="utf-8"))["sweeps"]
-        points = ", ".join(f"{s['n_converged']}/{s['n_requested']}점" for s in sweeps)
+        points = ", ".join(_sweep_points(s) for s in sweeps)
     except (OSError, ValueError, KeyError, TypeError):
         points = "-"
     line = f"  {child['label']}: {child['status']}, {points}"
@@ -410,7 +440,7 @@ def _batch(args: argparse.Namespace) -> int:
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
                 width_compare=spec.width_compare, nano=spec.nano, trap=spec.trap,
-                interference=spec.interference,
+                interference=spec.interference, pattern=spec.pattern, read_check=spec.read_check,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)

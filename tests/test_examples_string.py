@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from opentcad.multicell.patterns import codes, reference_code
 from opentcad.multicell.string import MACARONI, sweep_window
 from opentcad.structure import load_structure
+from opentcad.structure.batch import load_batch
 from opentcad.structure.geometry import mosfet_geometry
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples" / "multicell"
@@ -51,3 +53,39 @@ def test_child_sweep_window_is_s6(name):
     assert float(sweep["from"].split()[0]) == pytest.approx(start)
     assert float(sweep["to"].split()[0]) == pytest.approx(stop)
     assert float(sweep["step"].split()[0]) == pytest.approx(step * 1000)
+
+
+def test_read_children_listed_once():
+    names = make_strings.READ_CHILDREN
+    assert len(names) == len(set(names)) == 7 + 64
+    assert not set(names) & (set(make_strings.CHILDREN) | set(make_strings.LISTS))
+
+
+def _batch_codes(name: str) -> list[str]:
+    batch = load_batch(EXAMPLES / f"{name}.yaml")
+    return [c.label.removeprefix("string3-s30-read-").removesuffix(".read") for c in batch.children]
+
+
+def test_read_check_list_loads():
+    batch = load_batch(EXAMPLES / "string-read-check.yaml")
+    assert len(batch.children) == 6 + 7
+    assert len(batch.read_check.sweep) == 6
+    assert len(batch.read_check.order) == 1
+
+
+def test_judge_list_is_all_codes():
+    batch = load_batch(EXAMPLES / "string-patterns.yaml")
+    assert batch.pattern.judge
+    assert _batch_codes("string-patterns") == codes(3, len(batch.pattern.states))
+
+
+def test_seq_list_closes_on_reference_codes():
+    batch = load_batch(EXAMPLES / "string-patterns-seq.yaml")
+    assert not batch.pattern.judge
+    states = batch.pattern.states
+    seq = _batch_codes("string-patterns-seq")
+    assert len(seq) == len(set(seq))
+    assert {reference_code(c, k) for c in seq for k in range(3)} <= set(seq)
+    assert {c[k] for c in seq for k in range(3)} == set("0123"[: len(states)])
+    assert all({c[k] for c in seq} == set("0123"[: len(states)]) for k in range(3))
+    assert set(seq) <= set(_batch_codes("string-patterns"))

@@ -1,6 +1,6 @@
 """접합형 NAND 스트링(원통 2D) 구조 생성기: 셀 템플릿과 스트링 규칙에서 구조 YAML을 만든다.
 
-유도 노트: string.md(식 S1–S6). 길이 인자는 nm(float), 도핑·전하는 cm^-3, 전압은 V이고, 구조 YAML에는 단위를 붙여 쓴다.
+유도 노트: string.md(식 S1–S6, 읽기 규칙 식 S9). 길이 인자는 nm(float), 도핑·전하는 cm^-3, 전압은 V이고, 구조 YAML에는 단위를 붙여 쓴다.
 devsim을 import하지 않는다. verify.analytic(자기 전하 ΔV_th)에 의존하므로 structure/ 밖의 패키지에 둔다.
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -89,6 +90,7 @@ class StringRule:
     sweep: tuple[float, float, float] | None = None  # (from, to, step) V, None이면 식 S6
     name: str | None = None
     wl_names: tuple[str, ...] | None = None
+    read: tuple[int, ...] | None = None  # 읽을 WL 번호(읽는 차례). 주면 solve가 읽기 항목 하나다(식 S9)
 
 
 def _cells(length: float, p: float) -> int | None:
@@ -115,6 +117,13 @@ def _check(t: CellTemplate, r: StringRule) -> None:
         problems.append(f"end_length {t.end_length:g} nm가 fine_w {z.fine_w:g} nm보다 작다")
     if r.wl_names is not None and (len(r.wl_names) != r.n_wl or len(set(r.wl_names)) != r.n_wl):
         problems.append(f"wl_names {r.wl_names}는 서로 다른 이름 {r.n_wl}개여야 한다")
+    if r.read is not None:
+        if not r.read or len(set(r.read)) != len(r.read) or not all(0 <= k < r.n_wl for k in r.read):
+            problems.append(f"read {r.read}는 0–{r.n_wl - 1} 안의 서로 다른 WL 번호여야 한다")
+        elif r.selected != r.read[0]:
+            problems.append("read 규칙의 selected는 read[0]이어야 한다")
+        if r.sweep is not None:
+            problems.append("read 규칙에는 sweep을 줄 수 없다")
     if z.style == "m1" and r.n_wl != 1:
         problems.append(f"z 메쉬 m1은 WL 하나만 받는다(WL {r.n_wl})")
     if problems:
@@ -127,7 +136,8 @@ def _wl_names(r: StringRule) -> tuple[str, ...]:
 
 def rule_name(t: CellTemplate, r: StringRule) -> str:
     pattern = "".join("p" if c != 0 else "e" for c in r.charges)
-    return r.name or f"string{r.n_wl}-s{t.spacing:g}-c{r.selected}-{pattern}"
+    kind = "read" if r.read is not None else f"c{r.selected}"
+    return r.name or f"string{r.n_wl}-s{t.spacing:g}-{kind}-{pattern}"
 
 
 def z_layout(t: CellTemplate, r: StringRule) -> dict:
@@ -252,15 +262,27 @@ def _span(a: float, b: float) -> list[str]:
     return [_q(a), _q(b)]
 
 
+def _solve(t: CellTemplate, r: StringRule, names: tuple[str, ...]) -> dict:
+    """solve 항목 하나: 읽기 규칙이면 모든 WL 통과 + 셀별 시작점(식 S9), 아니면 선택 WL 스윕(식 S6)."""
+    if r.read is not None:
+        bias = {name: f"{r.pass_bias:g} V" for name in names}
+        bias["drain"] = f"{r.drain_bias:g} V"
+        starts = [round(vth_estimate(t, r, k) - 0.3, 2) + 0.0 for k in r.read]  # 식 S9(+0.0: −0 표기 없음)
+        return {"name": "read", "bias": bias, "read": {"cells": [names[k] for k in r.read],
+                                                     "start": [f"{v:g} V" for v in starts]}}
+    start, stop, step = r.sweep or sweep_window(t, r)
+    bias = {names[k]: f"{r.pass_bias:g} V" for k in range(r.n_wl) if k != r.selected}
+    bias["drain"] = f"{r.drain_bias:g} V"
+    return {"name": "idvg", "bias": bias, "sweep": {"contact": names[r.selected], "from": f"{start:g} V",
+                                                 "to": f"{stop:g} V", "step": f"{step * 1000:g} mV"}}
+
+
 def string_raw(t: CellTemplate, r: StringRule) -> dict:
-    """구조 YAML 값(dict, 손 파일과 같은 키 순서). 식 S1 배치, S2 메쉬, S3 접합, S6 스윕."""
+    """구조 YAML 값(dict, 손 파일과 같은 키 순서). 식 S1 배치, S2 메쉬, S3 접합, S6 스윕 또는 S9 읽기."""
     lay = z_layout(t, r)
     wls, total = lay["wls"], lay["total"]
     names, ch, trap = _wl_names(r), t.layer(t.channel), t.layer(t.trap)
     gate_r = t.layers[-1].r_out
-    start, stop, step = r.sweep or sweep_window(t, r)
-    bias = {names[k]: f"{r.pass_bias:g} V" for k in range(r.n_wl) if k != r.selected}
-    bias["drain"] = f"{r.drain_bias:g} V"
     body = {"region": ch.name, "species": "acceptor", "profile": "uniform", "conc": t.body_acceptor,
             "x": _span(ch.r_in, ch.r_out), "y": _span(0, total)}
     return {
@@ -283,16 +305,21 @@ def string_raw(t: CellTemplate, r: StringRule) -> dict:
         + [{"name": "source", "type": "ohmic", "x": _span(ch.r_in, ch.r_out), "y": _q(0)},
            {"name": "drain", "type": "ohmic", "x": _span(ch.r_in, ch.r_out), "y": _q(total)}],
         "physics": {"models": list(t.models)},
-        "solve": [{"name": "idvg", "bias": bias, "sweep": {"contact": names[r.selected], "from": f"{start:g} V",
-                                                         "to": f"{stop:g} V", "step": f"{step * 1000:g} mV"}}],
+        "solve": [_solve(t, r, names)],
     }
 
 
 def _header(t: CellTemplate, r: StringRule, raw: dict) -> str:
     stack = ", ".join(f"{x.name} {x.material} {x.r_in:g}–{x.r_out:g}" for x in t.layers)
     v_est = vth_estimate(t, r)
-    sweep = raw["solve"][0]["sweep"]
-    source = "규칙이 준 값" if r.sweep else "식 S6: from = round(V_est − 0.3, 2), to = from + 0.6 V"
+    step = raw["solve"][0]
+    if r.read is not None:
+        estimates = ", ".join(f"{vth_estimate(t, r, k):.4f}" for k in r.read)
+        window = (f"읽기: 셀 {step['read']['cells']} 차례, 시작 {step['read']['start']}"
+                  f" (식 S9: start_k = round(V_est(k) − 0.3, 2), V_est(k) = [{estimates}] V, 셀마다 새 소자 재시작).")
+    else:
+        source = "규칙이 준 값" if r.sweep else "식 S6: from = round(V_est − 0.3, 2), to = from + 0.6 V"
+        window = f"스윕: from {step['sweep']['from']}, to {step['sweep']['to']}, step {step['sweep']['step']} ({source})."
     n_x = len(axis_nodes([(a * NM, p * NM) for a, p in t.x_mesh]))
     n_y = len(axis_nodes([(a * NM, p * NM) for a, p in z_mesh_lines(t, r)]))
     lines = [
@@ -303,7 +330,7 @@ def _header(t: CellTemplate, r: StringRule, raw: dict) -> str:
         f" 드레인 {r.drain_bias:g} V.",
         f"V_est(식 S5) = {v_est:.4f} V: vth0 {t.vth0:g} V + ΔV_cyl {dvth_self(t, r.charges[r.selected]) + 0.0:.4f} V"
         f" − {t.pass_coupling:g}/V·Σ V_pass·exp(−s/λ), λ = {decay_length(t):.2f} nm.",
-        f"스윕: from {sweep['from']}, to {sweep['to']}, step {sweep['step']} ({source}).",
+        window,
         f"노드 수: x {n_x} × y {n_y}.",
     ]
     return "".join(f"# {line}\n" for line in lines)
@@ -318,20 +345,24 @@ def string_structure(t: CellTemplate, r: StringRule) -> Structure:
     return validate_structure(string_raw(t, r), rule_name(t, r))
 
 
-def write_string_batch(
-    out_dir: Path, t: CellTemplate, rules: list[StringRule], *, name: str, interference: dict | None = None
-) -> Path:
-    """자식 ``<규칙 이름>.yaml``과 목록 ``<name>.yaml``(batch_version 1)을 쓰고 목록 경로를 돌려준다."""
-    labels = [rule_name(t, r) for r in rules]
+def write_batch(out_dir: Path, children: Sequence[tuple[CellTemplate, StringRule]], *, name: str, keys: dict) -> Path:
+    """자식 ``<규칙 이름>.yaml``과 목록 ``<name>.yaml``(batch_version 1, children 뒤 ``keys``)을 쓰고 목록 경로를 돌려준다."""
+    labels = [rule_name(t, r) for t, r in children]
     if len(set(labels)) != len(labels):
         raise ValueError(f"규칙 이름이 겹친다: {labels}")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    for label, r in zip(labels, rules, strict=True):
+    for label, (t, r) in zip(labels, children, strict=True):
         (out_dir / f"{label}.yaml").write_text(string_yaml(t, r), encoding="utf-8")
-    batch: dict = {"batch_version": 1, "name": name, "children": [f"{label}.yaml" for label in labels]}
-    if interference is not None:
-        batch["interference"] = interference
+    batch = {"batch_version": 1, "name": name, "children": [f"{label}.yaml" for label in labels], **keys}
     path = out_dir / f"{name}.yaml"
     path.write_text(yaml.safe_dump(batch, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return path
+
+
+def write_string_batch(
+    out_dir: Path, t: CellTemplate, rules: list[StringRule], *, name: str, interference: dict | None = None
+) -> Path:
+    """한 템플릿의 스트링 규칙들로 ``write_batch``(주면 ``interference`` 키)."""
+    keys = {} if interference is None else {"interference": interference}
+    return write_batch(out_dir, [(t, r) for r in rules], name=name, keys=keys)

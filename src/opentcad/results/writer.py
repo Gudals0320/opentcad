@@ -153,6 +153,8 @@ class RunWriter:
                 "bias": decl.get("bias"),
                 "segments": decl.get("segments"),
                 **({"extract_vth_ss": False} if decl.get("extract_vth_ss", True) is False else {}),
+                # 읽기 항목만(format.md "셀 읽기(read)"): 셀 결과 목록은 finish_sweep이 채운다. 스윕 항목에는 키가 없다
+                **({"read": {**decl["read"], "results": []}} if decl.get("read") else {}),
                 "field_points": [],
                 "n_converged": 0,
                 "status": "running",
@@ -374,11 +376,18 @@ class RunWriter:
             self._fields_seen[kind] |= seen[kind]
         self._sweeps[sweep]["field_points"] = sorted({*self._sweeps[sweep]["field_points"], point})
 
-    def finish_sweep(self, name: str, status: str, failure: dict | None = None) -> None:
+    def finish_sweep(
+        self, name: str, status: str, failure: dict | None = None, read_results: list[dict] | None = None
+    ) -> None:
+        """스윕(또는 읽기 항목)을 닫는다. ``read_results``는 읽기 항목의 셀 결과 목록(run.json ``read.results``)이다."""
         if name not in self._sweeps:
             raise ValueError(f"선언하지 않은 스윕: {name}")
         if status not in ("ok", "failed"):
             raise ValueError(f"스윕 status는 ok 또는 failed여야 한다: {status!r}")
+        if read_results is not None:
+            if "read" not in self._sweeps[name]:
+                raise ValueError(f"스윕 {name}은 읽기 항목이 아니라 셀 결과를 쓸 수 없다")
+            self._sweeps[name]["read"]["results"] = read_results
         self._iv_path(name)
         self._sweeps[name]["status"] = status
         self._sweeps[name]["failure"] = failure
