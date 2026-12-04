@@ -392,6 +392,26 @@ def test_sm2_not_applicable_with_two_spacings(tmp_path):
     assert cards["SM2-1b"].details["reason"] == cards["SM2-3"].details["reason"] == NO_SPACING_GROUP
 
 
+def test_sm2_bound_direction_is_lower_for_sm2_3_in_every_state(sm2_batch, tmp_path):
+    """details.bound: SM2-3은 통과·해당 없음·판정 못 함 모두 lower, 다른 SM2 카드는 upper."""
+    def directions(cards):
+        return {c.id: c.details["bound"] for c in cards}
+
+    def expected(cards):
+        return {c.id: "lower" if c.id.split("/")[0] == "SM2-3" else "upper" for c in cards}
+
+    judged = run_cards_interference(sm2_batch)
+    assert judged[-1].passed is True and directions(judged) == expected(judged)
+    not_applicable_cards = run_cards_interference(_sm2_batch(tmp_path / "two", SPACINGS[:2]))
+    assert [c.passed for c in not_applicable_cards if c.id == "SM2-3"] == [None]
+    assert directions(not_applicable_cards) == expected(not_applicable_cards)
+    copy = _edited(sm2_batch, tmp_path, lambda doc: None)
+    (copy / "batch-extract.json").unlink()
+    unjudged_cards = run_cards_interference(copy)
+    assert [c.passed for c in unjudged_cards if c.id == "SM2-3"] == [False]
+    assert directions(unjudged_cards) == expected(unjudged_cards)
+
+
 def test_sm2_1a_not_applicable_without_single(sm2_batch, tmp_path):
     copy = _edited(sm2_batch, tmp_path, lambda doc: doc.update(single=None, mirror=[], symmetric=[]))
     cards = _by_id(run_cards_interference(copy))

@@ -276,9 +276,45 @@ def test_interference_report_marks_a_lower_bound_limit(interference_batch):
     html = build_batch_report(interference_batch).read_text(encoding="utf-8")
     head, *rows = section_tables(html, "cards")[0]
     column = len(head) - 3  # 값 다음 칸(허용). 카드 표 머리는 report.html이 정한다
-    lower = ["nearest_at_least_limit" in (card["details"].get("checks") or {}) for card in _verify(interference_batch)["cards"]]
+    lower = [card["details"]["bound"] == "lower" for card in _verify(interference_batch)["cards"]]
     assert any(lower) and not all(lower)
     assert [row[column].startswith("≥") for row in rows] == lower
+
+
+def _lower_bound_cells(batch_dir: Path) -> dict[str, bool]:
+    """카드 id -> 허용 칸이 "≥"로 시작하는가(리포트 카드 표)."""
+    html = build_batch_report(batch_dir).read_text(encoding="utf-8")
+    head, *rows = section_tables(html, "cards")[0]
+    ids = _card_row_ids(html)
+    assert len(ids) == len(rows)
+    return {card_id: row[len(head) - 3].startswith("≥") for card_id, row in zip(ids, rows, strict=True)}
+
+
+def test_lower_bound_mark_holds_for_not_applicable_and_unjudged_sm2_3(tmp_path):
+    """간격 점 2개(SM2-3 해당 없음)와 batch-extract.json이 없는 사본(판정 못 함)에서도 SM2-3 한도 칸만 하한이다."""
+    spacings = SPACINGS_NM[:2]
+    vth = {}
+    for s, shift in zip(spacings, NEIGHBOR_SHIFTS, strict=False):
+        ref = f"string3-s{s}-epe"
+        vth[ref] = structure(ref).model_dump(by_alias=True)["solve"][0]["sweep"]["from"] + 0.25
+        vth[f"string3-s{s}-ppe"] = vth[ref] + shift
+    vth[EPP30] = vth[EPE30] + 1.02 * NEIGHBOR_SHIFTS[0]
+    vth[SINGLE] = vth[f"string3-s{spacings[-1]}-epe"] - 0.003
+    pairs = [(f"string3-s{s}-epe", f"string3-s{s}-ppe") for s in spacings]
+    block = {"pairs": [{"reference": _label(r), "charged": _label(c)} for r, c in pairs], "single": _label(SINGLE),
+             "mirror": [[_label(PPE30), _label(EPP30)]], "symmetric": [_label(EPE30)]}
+    batch_dir = make_interference_batch(tmp_path, vth, block)
+    write_interference_extraction(batch_dir)
+    for copy in (batch_dir, tmp_path / "no-extract"):
+        if copy != batch_dir:
+            shutil.copytree(batch_dir, copy)
+            (copy / "batch-extract.json").unlink()
+        cards = run_cards_interference(copy)
+        write_verify_interference(copy, cards)
+        assert [card.passed for card in cards if card.id == "SM2-3"] in ([None], [False])
+        cells = _lower_bound_cells(copy)
+        assert cells and "SM2-3" in cells
+        assert cells == {card.id: card.id.split("/")[0] == "SM2-3" for card in cards}
 
 
 def test_interference_series_follows_the_groups(interference_batch):

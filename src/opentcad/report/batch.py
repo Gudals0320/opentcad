@@ -58,7 +58,7 @@ from opentcad.results.extraction import BIAS_TOLERANCE, LINEAR_DRAIN_VOLTAGE, fi
 from opentcad.structure import load_structure
 from opentcad.verify.analytic import liu_inputs, liu_reference, trap_inputs
 from opentcad.verify.cards_compare import BGN, DG_DIODE_RANGE, FD, VS, VS_FULLJAC, VTH_L0P50_LIN
-from opentcad.verify.cards_multicell import CARDS_SM2
+from opentcad.verify.cards_multicell import CARDS_SM2, LOWER_BOUND
 from opentcad.verify.cards_width import S5_1_LIMIT
 from opentcad.verify.compare import compare_currents
 
@@ -1402,8 +1402,6 @@ MV_PER_V = 1e3
 SPACING_FIGURE = "interference_vs_spacing"  # 그림 상자 id `fig-<키>`
 # 쌍 행에서 표에 싣는 값: (batch-extract.json 키, 표 단위로 바꾸는 배수)(열 순서). 간격 nm, V_th V, ΔV_th mV.
 PAIR_VALUES = (("spacing", NM_PER_CM), ("vth_ref", 1.0), ("vth", 1.0), ("dvth", MV_PER_V))
-# 하한을 판정하는 카드(SM2-3)가 details.checks에 남기는 키(verify.cards_multicell `_card_spacing`). 이 키가 있으면 허용 칸이 "≥ 한도"다.
-LOWER_BOUND_CHECK = "nearest_at_least_limit"
 
 
 def _interference_extract(batch_dir: Path) -> tuple[dict, str | None]:
@@ -1418,10 +1416,9 @@ def _interference_extract(batch_dir: Path) -> tuple[dict, str | None]:
 
 
 def _bound_card_row(card: dict) -> str:
-    """카드 절의 행. 하한을 판정하는 카드(details.checks에 `LOWER_BOUND_CHECK`)는 허용 칸을 "≥ 한도"로 적는다."""
+    """카드 절의 행. 한도가 하한인 카드(details.bound가 `LOWER_BOUND`, 상태와 무관)는 허용 칸을 "≥ 한도"로 적는다."""
     row = _card_row(card)
-    checks = (card.get("details") or {}).get("checks")
-    if not isinstance(checks, dict) or LOWER_BOUND_CHECK not in checks:
+    if (card.get("details") or {}).get("bound") != LOWER_BOUND:
         return row
     limit = f'{_sci(card["limit"])} {_esc(card["unit"])}</td>'
     return row.replace(f'<td class="num">{limit}', f'<td class="num">≥ {limit}', 1)

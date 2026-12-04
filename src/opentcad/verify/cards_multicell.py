@@ -51,6 +51,8 @@ CARDS_SM2: dict[str, tuple] = {
     "SM2-3": ("간격 단조", 1e-2, "V"),
 }
 _TABLES = {**CARDS_SM1, **CARDS_SM2}
+LOWER_BOUND_CARD = "SM2-3"  # 허용치가 하한인 SM2 카드(나머지는 상한)
+LOWER_BOUND, UPPER_BOUND = "lower", "upper"  # SM2 카드 details.bound 값
 
 _card_run = card_factory(CARDS_SM1)
 
@@ -256,8 +258,17 @@ def _card_sm2_2s(row: dict, batch_dir: Path) -> Card:
 
 
 def run_cards_interference(batch_dir: str | Path) -> list[Card]:
-    """스트링 간섭 배치 폴더를 읽어 SM2-1a, SM2-1b/<키>, SM2-2/<a>, SM2-2s/<label>, SM2-3/<키> 순으로 만든다."""
-    batch_dir = Path(batch_dir)
+    """스트링 간섭 배치 폴더를 읽어 SM2-1a, SM2-1b/<키>, SM2-2/<a>, SM2-2s/<label>, SM2-3/<키> 순으로 만든다.
+
+    모든 카드 details에 한도 방향 `bound`가 있다: SM2-3은 상태와 무관하게 "lower"(값 ≥ 한도), 나머지는 "upper".
+    """
+    cards = _sm2_cards(Path(batch_dir))
+    for card in cards:
+        card.details["bound"] = LOWER_BOUND if card.id.split("/")[0] == LOWER_BOUND_CARD else UPPER_BOUND
+    return cards
+
+
+def _sm2_cards(batch_dir: Path) -> list[Card]:
     try:
         meta = load_batch_meta(batch_dir)
     except ResultsError as exc:
