@@ -118,6 +118,22 @@ def test_rejects_bad_input(template: s.CellTemplate, rule: s.StringRule) -> None
         s.string_raw(template, rule)
 
 
+@pytest.mark.parametrize(
+    ("rule", "message"),
+    [
+        (s.StringRule(3, (0.0,) * 3, 0, read=(0, 3)), "서로 다른 WL 번호"),
+        (s.StringRule(3, (0.0,) * 3, 0, read=(0, 0)), "서로 다른 WL 번호"),
+        (s.StringRule(3, (0.0,) * 3, 0, read=()), "서로 다른 WL 번호"),
+        (s.StringRule(3, (0.0,) * 3, 1, read=(0, 1)), "selected는 read\\[0\\]"),
+        (s.StringRule(3, (0.0,) * 3, 0, read=(0,), sweep=(0.0, 0.6, 0.01)), "sweep"),
+    ],
+)
+def test_rejects_bad_read(rule: s.StringRule, message: str) -> None:
+    """(i) 식 S9 읽기 규칙: 범위 밖·겹침·빈 read, selected ≠ read[0], sweep과 함께는 ValueError."""
+    with pytest.raises(ValueError, match=message):
+        s.string_raw(s.MACARONI, rule)
+
+
 @pytest.mark.parametrize("interference", [None, {"pairs": [["a", "b"]]}])
 def test_write_string_batch(tmp_path: Path, interference: dict | None) -> None:
     """(h) 자식 파일과 목록 파일을 쓰고 목록 키가 기대와 같다."""

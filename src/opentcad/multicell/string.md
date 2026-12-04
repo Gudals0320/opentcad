@@ -143,6 +143,63 @@ from = round(V_est − 0.3, 2), to = round(from + 0.6, 2), step 0.01 V(10 mV). (
 계획 단계 어림(SS_loc 0.459 V/dec): s240 ≈ 3.0 mV(실측 V_th − 단일 셀 3.11 mV), s120 ≈ 2.2 mV(실측 2.07 mV).
 진단 양이다: 선형 차수 어림이라 실측과 10–20% 다를 수 있다.
 
+## 식 S9 읽기 규칙과 시작점
+
+`StringRule.read`(읽을 WL 번호, 읽는 차례)를 주면 solve는 읽기 항목 `read` 하나다: bias는 모든 WL = 통과 전압(선언 순서) 뒤
+drain, `read.cells` = 읽는 차례의 WL 이름, `read.start`는 셀마다
+
+start_k = round(V_est(k) − 0.3 V, 2), V_est(k) = 식 S5를 셀 k에 쓴 값(자기 전하 N_k, 이웃 수는 k의 위치). (S9)
+
+- 시작점은 식 S6 스윕 창의 from과 같은 규칙이다. 식 S5의 V_est는 P 셀에서 실측보다 약 0.1 V 높고(표 S5-1·W8-1),
+  지움 셀에서 수십 mV 안이라, 시작점은 실측 V_th보다 0.2–0.3 V 아래(부임계)다. 목표 풀이(`run/target.md`)는 그 아래에서 오른쪽으로
+  구간을 잡고, 외삽 걸음 상한 step_max 0.3 V가 이 여유와 같은 크기다.
+- 셀 진입은 셀마다 새 소자 + H-10b 재시작(그 셀 gate = start_k에서 열평형) + B′(나머지 WL을 통과 전압까지 1/4씩 네 계단)
+  뒤 drain ramp다. 그래서 같은 셀 V_th는 읽는 차례·다른 셀의 유무와 무관하다(근거와 실측은 `run/target.md`
+  "셀마다 재시작": 진입 433 s 대 125 s, 차례·동시 수 비트 무관, 같은 소자 경로와 차 ≤ 0.39 µV). 시작점이 셀마다 다른 것은
+  이 재시작이 셀마다 따로이기 때문이다.
+- 읽기 규칙의 selected는 read[0]이고 device.gate = 그 WL이다(소자 기하·구조 검사가 쓰는 셀). read는 0–n−1 안의 서로
+  다른 번호이고 sweep과 함께 주지 않는다(어기면 `ValueError`). 기본 이름은 `string{n}-s{s}-read-{패턴}`(패턴은 스윕과 같은 p/e).
+- 생성 머리 주석은 읽는 셀, 시작점, 셀마다의 V_est(k)를 적는다.
+
+## 식 S10 패턴·간섭·마진
+
+패턴 코드 p는 WL 순서(wl0 = source 쪽)의 상태 번호 숫자열이고, 숫자 d는 질화막 전하 states[d]다(0번 = 기준 지움).
+`multicell/patterns.py`의 `codes(n, m)`는 모든 코드를 사전순으로, `pattern_rule`은 코드의 읽기 규칙(모든 셀, 기본 차례 0..n−1,
+이름 `string{n}-s{s}-read-{코드}`)을 만든다.
+
+ΔV_th(p, k) = V_th(p, k) − V_th(p_k, k), p_k = p에서 셀 k만 남기고 나머지를 0으로 둔 코드(`reference_code(p, k)`). (S10a)
+
+ΔV_th는 같은 자기 상태에서 이웃 상태가 옮기는 양(간섭)이다. p = p_k이면 0이다.
+
+인접 상태 i, i+1(i = 0..m−2)의 읽기 마진과 읽기 전압은
+
+M_i = min V_th(상태 i+1) − max V_th(상태 i), V_read,i = (min V_th(상태 i+1) + max V_th(상태 i))/2. (S10b)
+
+min·max는 그 상태인 셀의 V_th 전부에서 잰다. 위치별(셀 k마다 그 위치 셀만)과 전체(모든 위치)를 따로 낸다.
+끝 셀은 통과 이웃이 하나라 가운데보다 프린지 하나만큼 높아(식 S5, 표 W8-2), 전체 마진은 위치별 마진보다 작다.
+
+표 S10-1 분포 모양 사전 어림(시뮬 전). 판정 패턴 집합: WL 3, s30, MACARONI, states = (0, −3.33e18, −6.67e18, −1e19) cm^-3
+(상태 E, P1, P2, P3), 코드 64개. 근거는 계획 단계 실측, 표 C-1·W8-1·W8-2, 식 S5의 ΔV_cyl(conc에 비례)이다.
+시뮬 열은 판정 배치 뒤에 채운다.
+
+| 양 | 사전 어림 | 근거 | 시뮬 |
+|---|---|---|---|
+| 가운데 셀 V_th(이웃 지움) E | −0.49 V | 계획 단계 실측 | |
+| 가운데 셀 V_th(이웃 지움) P1 · P2 | E + 0.712 V · E + 1.425 V | ΔV_cyl이 conc에 비례 | |
+| 가운데 셀 V_th(이웃 지움) P3 | 1.643 V(E + 2.137 V) | ΔV_cyl(−1e19) | |
+| 끝 셀 − 가운데 셀(같은 상태) | +0.10 – +0.105 V | 식 S5 프린지 하나, 표 W8-2 | |
+| 이웃 하나 ΔV_th, 이웃 P3 | 15.4 mV(source 쪽) / 14.9 mV(drain 쪽) | 표 C-1·C-3 | |
+| 이웃 하나 ΔV_th, 이웃 P1 · P2 | 약 5.1 · 10.3 mV | conc 비례 | |
+| ΔV_th 범위, 가운데 셀(이웃 16조합) | 0 – 30.3 mV | 이웃 둘 합 | |
+| ΔV_th 범위, 끝 셀(이웃 4조합) | 0 – 15.4 mV | 이웃 하나 | |
+| 상태마다 V_th 폭 | 위치별 ΔV_th 폭과 같다, 전체는 끝 셀 0.1 V가 더해진 두 무리 | 위 두 줄 | |
+| 인접 상태 마진 M_i, 가운데 위치 | 약 0.68 V(0.712 − 0.030) | 식 S10b | |
+| 인접 상태 마진 M_i, 끝 위치 | 약 0.70 V | 식 S10b | |
+| 인접 상태 마진 M_i, 전체 | 약 0.59 V(0.712 − 0.105 − 0.015) | 식 S10b | |
+| 거울 쌍(코드 뒤집기) 끝 셀 차 | 수 mV | M2 c0 ppeee − c4 eeepp 2.7 mV | |
+| 거울 쌍 가운데 셀 차 | 약 0.5 mV + 0.1–0.3 mV | V_d 비대칭(표 C-3) + 직렬 저항 이동(표 W8-1) | |
+| 중첩 잔차 | 수십 µV | 표 S7-2 0.043 mV | |
+
 ## 간섭·직렬 저항 어림 대 시뮬 대조
 
 시뮬 값은 slow 판정(`tests/multicell/test_sm2.py`)의 string-spacing·string-wl5 배치 추출(batch-extract.json, DEVSIM 2.12.0,
@@ -257,4 +314,8 @@ PeakPagedMemorySize64 3.52 GiB). slow 시험에는 넣지 않았다(비용). V_t
 physics, solve)의 dict, `string_yaml`은 머리 주석(템플릿·규칙·V_est·창 근거·노드 수) 뒤 YAML, `string_structure`는
 `validate_structure`를 거친 `Structure`, `write_string_batch`는 자식 `<규칙 이름>.yaml`들과 목록 `<name>.yaml`
 (`batch_version: 1`, `name`, `children`, 주면 `interference`)을 쓴다. 규칙 이름 기본값은 `string{n}-s{s}-c{선택}-{패턴}`
-(패턴은 WL마다 전하 ≠ 0이면 p, 아니면 e).
+(패턴은 WL마다 전하 ≠ 0이면 p, 아니면 e), 읽기 규칙이면 `string{n}-s{s}-read-{패턴}`(식 S9).
+
+목록 쓰기는 `write_batch`(자식마다 템플릿·규칙 쌍, children 뒤 키) 하나가 맡는다. `patterns.write_pattern_batch`는 코드마다 읽기
+자식과 `pattern: {states, judge}`를, `patterns.write_read_check_batch`는 스윕·읽기 자식과
+`read_check: {sweep: [{read, sweep}], order: [[a, b]]}`(값은 배치 레이블 `<자식>.read`·`<자식>.idvg`, 빈 쪽 키는 쓰지 않음)를 쓴다.
