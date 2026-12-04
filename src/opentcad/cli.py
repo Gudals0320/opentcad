@@ -71,13 +71,21 @@ def _position(structure_axis: str, value: float | tuple[float, float]) -> str:
     return f"{structure_axis} = {format_length(value)}"
 
 
-def _requested_points(entry) -> int:
-    """요청 점 수(n_requested): 격자 점 수에 격자 앞 점(고정 바이어스 D-9, from ≠ 0 H-10)이 더해진다(runner와 같은 규칙)."""
+def _requested_points(entry) -> int | None:
+    """요청 점 수(n_requested): 격자 점 수에 격자 앞 점(고정 바이어스 D-9, from ≠ 0 H-10)이 더해진다(runner와 같은 규칙).
+    읽기 항목(read)은 정해진 격자가 없어 None."""
+    if entry.read is not None:
+        return None
     return point_count(entry.sweep.start, entry.sweep.segment_list()) + leading_points(entry.bias, entry.sweep.start)
 
 
 def _sweep_line(entry) -> str:
-    """스윕 한 줄. 점 수는 요청 점 수(``_requested_points``)."""
+    """스윕 한 줄. 점 수는 요청 점 수(``_requested_points``). 읽기 항목은 셀·시작 전압·bias."""
+    if entry.read is not None:
+        r = entry.read
+        bias = ", ".join(f"{name} {v:g} V" for name, v in (entry.bias or {}).items())
+        starts = ", ".join(f"{v:g}" for v in r.start)
+        return f"  {entry.name}: 읽기 {', '.join(r.cells)}(시작 {starts} V), bias {bias}"
     s = entry.sweep
     points = _requested_points(entry)
     if s.segments is None and not entry.bias:
@@ -272,18 +280,18 @@ def _child_line(child: BatchChild) -> str:
     다이오드(1D): 레이블, 스윕 전극, 1D 노드 수, 요청 점 수."""
     structure = child.structure
     entry = structure.solve[0]
-    points = _requested_points(entry)
+    points = f"읽기 {len(entry.read.cells)}셀" if entry.read is not None else f"{_requested_points(entry)}점"
     if batch.is_mosfet(child):
         drain = structure.device.drain
-        if entry.sweep.contact == drain:
+        if entry.read is None and entry.sweep.contact == drain:
             bias = "drain 스윕"
         else:
             bias = f"drain {(entry.bias or {}).get(drain, 0.0):g} V"
         stats = _semiconductor_stats(structure)
         return (f"  {child.label}: L = {format_length(mosfet_geometry(structure).L)}, {bias}, "
-                f"Si 노드 {' × '.join(str(s.n_nodes) for s in stats.values())}, {points}점")
+                f"Si 노드 {' × '.join(str(s.n_nodes) for s in stats.values())}, {points}")
     nodes = line_nodes([(line.at, line.spacing) for line in structure.mesh.x])
-    return f"  {child.label}: 스윕 전극 {entry.sweep.contact}, 1D 노드 {len(nodes)}, {points}점"
+    return f"  {child.label}: 스윕 전극 {entry.sweep.contact}, 1D 노드 {len(nodes)}, {points}"
 
 
 def _load_batch(path: str) -> BatchSpec | None:

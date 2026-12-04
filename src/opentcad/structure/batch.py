@@ -776,6 +776,9 @@ def load_batch(path: str | Path) -> BatchSpec:
         for child in split:
             if child.label in _RESERVED_LABELS or child.label.endswith(".error.txt"):
                 issues.append(Issue(loc, f"{child_path.name}: 자식 이름이 배치 출력 파일 이름과 부딪치는 예약 이름이다: {child.label}"))
+            # 읽기 자식은 solve[0].sweep이 없다: sweep을 읽는 비교 블록 검사보다 먼저 거부한다.
+            if child.structure.solve[0].read is not None:
+                issues.append(Issue(loc, f"{child_path.name}: 읽기(read) solve 자식은 pattern·read_check 목록에서만 쓴다"))
             if child.label in seen:
                 issues.append(Issue("children", f"자식 이름이 겹친다: {child.label}"))
             seen.add(child.label)
