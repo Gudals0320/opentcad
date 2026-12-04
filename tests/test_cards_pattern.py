@@ -200,6 +200,43 @@ def test_sm3_1_unjudged(tmp_path):
     assert {c.passed for c in run_cards_read_check(batch_dir)} == {None}
 
 
+# --- batch-extract.json을 못 읽거나 필요한 키가 없으면 판정 못 함(SM2와 같은 규칙, E-14 종료 4) ------
+
+
+def _break_extract(batch_dir: Path, how: str, drop: tuple[str, ...]) -> None:
+    path = batch_dir / "batch-extract.json"
+    if how == "missing":
+        path.unlink()
+    elif how == "invalid-json":
+        path.write_text("{\"kind\": ", encoding="utf-8")
+    else:
+        _edit_extract(batch_dir, lambda doc: [doc.pop(key) for key in drop])
+
+
+@pytest.mark.parametrize("how", ["missing", "invalid-json", "missing-key"])
+def test_sm3_2_unjudged_on_unreadable_extract(judge_batch, tmp_path, how):
+    copy = _copy(judge_batch, tmp_path)
+    _break_extract(copy, how, ("margin",))
+    (card,) = run_cards_pattern(copy)
+    assert (card.id, card.passed, card.value, card.details["bound"]) == ("SM3-2", False, None, "lower")
+    assert card.details["reason"]
+    assert _exit(copy, [card]) == batch.EXIT_CARD == 4
+    write_verify_pattern(copy, [card])
+    (written,) = json.loads((copy / "verify.json").read_text(encoding="utf-8"))["cards"]
+    assert (written["passed"], written["value"]) == (False, None)
+
+
+@pytest.mark.parametrize("how", ["missing", "invalid-json", "missing-key"])
+def test_sm3_1_unjudged_on_unreadable_extract(tmp_path, how):
+    batch_dir = _read_check_batch(tmp_path, 0.0, 0.0)
+    _break_extract(batch_dir, how, ("sweep", "order"))
+    cards = run_cards_read_check(batch_dir)
+    assert [(c.id, c.passed, c.value, c.details["bound"]) for c in cards] == [("SM3-1a", False, None, "upper"),
+                                                                             ("SM3-1b", False, None, "upper")]
+    assert all(c.details["reason"] for c in cards)
+    assert _exit(batch_dir, cards) == batch.EXIT_CARD == 4
+
+
 # --- 재계산·대조 도우미 ----------------------------------------------------------------------
 
 

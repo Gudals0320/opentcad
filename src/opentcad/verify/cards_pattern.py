@@ -56,6 +56,11 @@ def _extract(batch_dir: Path, kind: str) -> dict:
     return doc
 
 
+def _malformed(exc: Exception) -> str:
+    """batch-extract.json에 카드가 읽는 키·모양이 없을 때(SM2와 같은 규칙: 판정 못 함)."""
+    return (f"batch-extract.json에 필요한 항목이 없거나 모양이 다르다: {type(exc).__name__} {exc}")
+
+
 def _meta_block(batch_dir: Path, key: str, ids: tuple[str, ...]) -> tuple[dict | None, list[Card]]:
     """batch.json의 key 블록. 못 읽으면 판정 못 함 카드, 키가 없으면 해당 없음 카드를 함께 돌려준다."""
     try:
@@ -95,8 +100,11 @@ def run_cards_read_check(batch_dir: str | Path) -> list[Card]:
     cards = []
     for card_id, section, key, absent in (("SM3-1a", "sweep", "diff", "목록에 read_check.sweep이 없다"),
                                           ("SM3-1b", "order", "max_abs_diff", "목록에 read_check.order가 없다")):
-        rows = doc.get(section) or []
-        cards.append(_card_max(card_id, rows, key, batch_dir) if rows else not_applicable(CARDS_SM3, card_id, absent))
+        try:
+            rows = doc[section]
+            cards.append(_card_max(card_id, rows, key, batch_dir) if rows else not_applicable(CARDS_SM3, card_id, absent))
+        except (KeyError, TypeError) as exc:
+            cards.append(unjudged(CARDS_SM3, card_id, _malformed(exc)))
     return _with_bound(cards)
 
 
@@ -140,7 +148,10 @@ def run_cards_pattern(batch_dir: str | Path) -> list[Card]:
         doc = _extract(batch_dir, PATTERN_KIND)
     except _Unjudged as exc:
         return _with_bound([unjudged(CARDS_SM3, "SM3-2", str(exc))])
-    return _with_bound([_card_sm3_2(doc)])
+    try:
+        return _with_bound([_card_sm3_2(doc)])
+    except (KeyError, TypeError, IndexError) as exc:
+        return _with_bound([unjudged(CARDS_SM3, "SM3-2", _malformed(exc))])
 
 
 def write_verify_pattern(batch_dir: str | Path, cards: list[Card]) -> Path:
