@@ -520,6 +520,12 @@ def word_lines(structure: Structure) -> list[str]:
     ]
 
 
+def cell_geometry(structure: Structure, cell: str) -> MosfetGeometry:
+    """읽기 항목의 셀(WL) 하나의 기하: device.gate를 ``cell``로 바꾼 구조의 ``mosfet_geometry``. 셀별 I_crit의 L·W가 여기서 나온다."""
+    device = structure.device.model_copy(update={"gate": cell})
+    return mosfet_geometry(structure.model_copy(update={"device": device}))
+
+
 def mosfet_geometry(structure: Structure) -> MosfetGeometry:
     """채널 길이 L, 산화막 두께 t_ox, 접합 깊이 x_j, 도핑 n_a·n_d를 구조에서 정한다(D-13).
 

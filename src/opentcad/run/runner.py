@@ -9,7 +9,10 @@
 (고정 바이어스 ramp의 시도도 모두 point 빈 칸, 점 번호는 ``leading_points``). 2D gate 스윕의 from ≠ 0(H-10b, 원통·전하 구조)은
 점 0을 저장한 뒤 소자를 새로 조립해 열평형을 gate = from에서 다시 풀고(``_restart_at``) 거기서 고정 바이어스·스윕을 2D 규칙으로 잇는다.
 고정 바이어스에 oxide 전극(스트링 통과 WL)이 있으면 그 재시작의 전위만 단계에서 그 전극들을 목표의 1/4씩 네 계단으로 올리고(B′)
-뒤의 고정 바이어스 ramp는 나머지(ohmic) 전극만 올린다. DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
+뒤의 고정 바이어스 ramp는 나머지(ohmic) 전극만 올린다.
+읽기 항목(solve의 ``read``, format.md "셀 읽기(read)")은 점 0 뒤 셀마다 소자를 새로 조립해 그 셀 = 시작 전압, 통과 WL = 목표에서
+열평형을 다시 풀고(H-10b + B′) 나머지 고정 바이어스를 올린 다음, ``target.find_crossing``이 고르는 전압마다 풀어 평가점을 저장한다(``_run_read``).
+DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
 3D는 2D와 같은 필드 점 규칙을 따른다. 3D(그리고 2D ``mesh.mesher: gmsh``)는 메쉬를 결과 폴더의 ``mesh.msh``로 쓰고 읽는다.
@@ -47,8 +50,9 @@ from opentcad.results.writer import KIND
 from opentcad.run import extract
 from opentcad.run.device import DeviceInfo, build_device, structure_spec, uses_gmsh
 from opentcad.run.sweep import SolveOutcome, grid, leading_points, ramp
+from opentcad.run.target import find_crossing
 from opentcad.structure import Structure, mosfet_geometry
-from opentcad.structure.geometry import word_lines
+from opentcad.structure.geometry import cell_geometry, word_lines
 
 # 두 열평형 solve와 0 V 복원 solve의 반복 상한. 전위만 푸는 단계가 11회 반복하므로(lib-check)
 # 스윕용 ``solver.max_iterations``를 작게 줘도 열평형은 풀린다.
@@ -66,6 +70,8 @@ RESTART_HINT = "from을 V_th 쪽으로 옮겨 보라(gate = from이 떠 있는 �
 # B′: H-10b 재시작의 통과 WL 계단 수와 solver_log contact 칸(전극 이름은 영문자로 시작하므로 겹치지 않는다)
 PASS_STEPS = 4
 PASS_CONTACT = "@pass"
+# 읽기 항목에 ok가 아닌 셀이 있을 때의 항목 failure reason(셀마다의 까닭은 run.json read.results)
+READ = "read"
 
 
 class _PassStepFailed(Exception):
@@ -160,6 +166,21 @@ def _segments(entry) -> list[dict] | None:
     return out
 
 
+def _read_declaration(entry) -> dict:
+    """run.json 읽기 항목 선언(format.md "셀 읽기(read)"): 스윕 키는 모두 null이고 ``read``에 셀과 시작 전압이 있다."""
+    return {
+        "name": entry.name,
+        "contact": None,
+        "from": None,
+        "to": None,
+        "step": None,
+        "n_requested": None,
+        "bias": dict(entry.bias) if entry.bias else None,
+        "segments": None,
+        "read": {"cells": list(entry.read.cells), "start": list(entry.read.start)},
+    }
+
+
 class _Run:
     """한 번의 실행. DEVSIM 호출은 모두 ``execute`` 안(``engine.log`` 리다이렉트 아래)에서 일어난다."""
 
@@ -189,7 +210,9 @@ class _Run:
         self.solver = structure.solver
         self.spec = structure_spec(structure)
         self.resolved = assemble.resolved_parameters(self.spec)
-        self.grids = {entry.name: grid(entry.sweep.start, entry.sweep.segment_list()) for entry in structure.solve}
+        self.grids = {
+            entry.name: grid(entry.sweep.start, entry.sweep.segment_list()) for entry in structure.solve if entry.sweep is not None
+        }
         mosfet = structure.device is not None and structure.device.kind == "mosfet"
         self.geometry = mosfet_geometry(structure) if mosfet else None
         self.info: DeviceInfo
@@ -285,6 +308,9 @@ class _Run:
         s = self.solver
         sweeps = []
         for entry in self.structure.solve:
+            if entry.read is not None:
+                sweeps.append(_read_declaration(entry))
+                continue
             points = self.grids[entry.name]
             bias = dict(entry.bias) if entry.bias else None
             sweeps.append(
@@ -357,7 +383,7 @@ class _Run:
         usable = self.state is not None
         for entry in self.structure.solve:
             if usable:
-                usable = self._run_sweep(entry)
+                usable = self._run_read(entry) if entry.read is not None else self._run_sweep(entry)
             else:
                 self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
         if not usable:
@@ -553,6 +579,115 @@ class _Run:
             self._finish(entry.name, "ok", None)
         return True
 
+    def _run_read(self, entry) -> bool:
+        """읽기 항목 하나(format.md "셀 읽기(read)"). 이어서 다음 solve 항목을 풀 수 있으면 True.
+
+        점 0은 스윕과 같이 모든 전극 0 V로 열평형 해를 되돌려 풀어 필드와 함께 저장한다. 그 뒤 셀마다 ``_read_cell``이 새 소자에서 읽고,
+        평가점은 셀 차례로 점 1부터 이어 센다. 한 셀이 실패해도 나머지 셀을 읽고, ok가 아닌 셀이 있으면 항목이 failure reason ``read``로
+        실패한다. 셀마다 새 소자라 셀 결과는 읽는 차례와 무관하고, 벽시계·스레드 수는 입력이 아니다(run/target.md "셀마다 재시작").
+        다음 solve 항목은 H-10b 재시작 뒤 스윕과 같이 보관한 0 V 열평형 해를 되돌려 점 0부터 푼다.
+        """
+        name = entry.name
+        for contact in self.info.contacts:
+            set_bias(self.ds, self.info.device, contact, 0.0)
+        extract.restore_solution(self.ds, self.info, self.state)
+        outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
+        self._record(name, 0, None, 0.0, 0.0, outcome)
+        if not outcome.converged:
+            self._rebuild()
+            if self.state is None:
+                self._fail_sweep(name, _failure(EQUILIBRIUM))
+                return False
+        zero = {c: 0.0 for c in self.info.contacts}
+        self.writer.add_point(name, 0, zero, extract.currents(self.ds, self.info), extract.fields(self.ds, self.info))
+        results: list[dict] = []
+        for k in range(len(entry.read.cells)):
+            results.append(self._read_cell(entry, k, 1 + sum(r["n_points"] for r in results)))
+        failed = [r["cell"] for r in results if r["status"] != "ok"]
+        if failed:
+            self._fail_sweep(name, {**_failure(READ), "details": {"cells": failed}}, results)
+        else:
+            self._finish(name, "ok", None, results)
+        if results[-1]["status"] == EQUILIBRIUM_AT_GATE:
+            # 실패한 재시작은 소자를 전위만 조립한 채로 둘 수 있다: 다음 solve 항목이 쓸 소자(0 V 열평형)를 되살린다(_run_sweep과 같다)
+            self._rebuild()
+            return self.state is not None
+        return True
+
+    def _read_cell(self, entry, k: int, first: int) -> dict:
+        """읽기 셀 ``entry.read.cells[k]`` 하나를 읽고 run.json 셀 결과를 돌려준다. ``first``는 이 셀 첫 평가점의 점 번호다.
+
+        새 소자에서 그 셀 = start, 나머지 oxide 고정 바이어스 전극(통과 WL) = 목표로 열평형을 다시 풀고(H-10b + B′, ``_restart_at``)
+        나머지 고정 바이어스(drain)를 올린 뒤 start에서 한 번 풀어 첫 평가점으로 삼는다. 그다음 ``find_crossing``(run/target.md 식 T1–T4)이
+        고르는 전압마다 ``ramp``로 옮겨 drain 전류를 잰다. 평가점마다 iv 행(필드 없음)과 그 점 번호의 solver_log 행을 쓴다.
+        점 번호는 그 평가점에 닿아 수렴한 시도에만 붙인다(닿지 못한 시도의 번호가 다음 셀의 첫 평가점 번호와 겹치지 않게).
+        I_crit는 그 셀의 기하(``cell_geometry``)에서 정한다.
+        """
+        name, cell, start = entry.name, entry.read.cells[k], entry.read.start[k]
+        fixed = dict(entry.bias)
+        types = self.info.contact_types
+        g = cell_geometry(self.structure, cell)
+        i_crit = extraction.critical_current(g.L, g.W)
+        n_points = 0
+
+        def result(status: str, failure: dict | None) -> dict:
+            points = [first, first + n_points - 1] if n_points else None
+            return {"cell": cell, "status": status, "i_crit": i_crit, "points": points, "n_points": n_points, "failure": failure}
+
+        passes = {c: v for c, v in fixed.items() if types[c] == "oxide" and c != cell}
+        stage = self._restart_at(name, cell, start, passes)
+        if stage is not None:
+            return result(EQUILIBRIUM_AT_GATE, {"reason": EQUILIBRIUM_AT_GATE, "details": stage})
+        ramped = self._ramp_bias(name, {c: v for c, v in fixed.items() if types[c] != "oxide"}, labeled=False)
+        if ramped is not None:
+            return result(ramped.failure["reason"], ramped.failure)
+        outcome = self._solve(self.solver.max_iterations)
+        self._record(name, first if outcome.converged else None, cell, start, 0.0, outcome)
+        if not outcome.converged:  # 목표 풀이의 solve_failed와 같은 꼴(run/target.md "실패")
+            return result("solve_failed", {"reason": "solve_failed", "bias": start})
+
+        drain = self.structure.device.drain
+        voltage = start
+        ramp_failure: dict | None = None
+
+        def store(value: float) -> float:
+            """지금 풀린 평가점(셀 = ``value``)의 iv 행을 쓰고 drain 전류를 돌려준다."""
+            nonlocal n_points
+            currents = extract.currents(self.ds, self.info)
+            biases = {**{c: 0.0 for c in self.info.contacts}, **fixed, cell: value}
+            self.writer.add_point(name, first + n_points, biases, currents, {})
+            n_points += 1
+            return currents[drain][2]
+
+        def solve_at(value: float) -> SolveOutcome:
+            set_bias(self.ds, self.info.device, cell, value)
+            return self._solve(self.solver.max_iterations)
+
+        def log(point: int | None, bias: float, step: float, outcome: SolveOutcome) -> None:
+            self._record(name, point if outcome.converged else None, cell, bias, step, outcome)
+
+        def evaluate(target: float) -> float | None:
+            nonlocal voltage, ramp_failure
+            moved = ramp(
+                solve_at,
+                voltage,
+                [target],
+                min_step=self.solver.min_step,
+                max_retries=self.solver.max_retries,
+                first_point=first + n_points,
+                log=log,
+                on_point=lambda point, value: None,
+            )
+            if moved.status == "failed":
+                ramp_failure = moved.failure
+                return None
+            voltage = target
+            return store(target)
+
+        found = find_crossing(evaluate, start, store(start), i_crit)
+        failure = found.failure if ramp_failure is None else {**found.failure, "details": ramp_failure}
+        return result(found.status, failure)
+
     def _ramp_bias(self, sweep: str, bias: dict[str, float], labeled: bool = True):
         """D-10: 고정 바이어스를 선언 순서대로 전극마다 0 V에서 올린다. 모두 닿으면 None, 실패하면 그 ``RampResult``.
 
@@ -646,13 +781,13 @@ class _Run:
                 **base, region=region, equation=equation, abs_error=abs_error, rel_error=rel_error
             )
 
-    def _finish(self, sweep: str, status: str, failure: dict | None) -> None:
-        self.writer.finish_sweep(sweep, status, failure)
+    def _finish(self, sweep: str, status: str, failure: dict | None, read_results: list[dict] | None = None) -> None:
+        self.writer.finish_sweep(sweep, status, failure, read_results)
         self._finished.add(sweep)
 
-    def _fail_sweep(self, sweep: str, failure: dict) -> None:
+    def _fail_sweep(self, sweep: str, failure: dict, read_results: list[dict] | None = None) -> None:
         self.failed = True
-        self._finish(sweep, "failed", failure)
+        self._finish(sweep, "failed", failure, read_results)
 
 
 class _FieldPoints:

@@ -52,8 +52,10 @@ class Mesh:
 
 @dataclass
 class Sweep:
+    """run.json sweeps 항목 하나와 그 iv.csv. 읽기 항목(format.md "셀 읽기(read)")은 스윕 전극이 없어 ``contact``가 None이다."""
+
     name: str
-    contact: str
+    contact: str | None
     status: str
     failure: dict | None
     columns: dict[str, np.ndarray]

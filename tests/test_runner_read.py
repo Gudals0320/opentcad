@@ -1,0 +1,261 @@
+"""읽기 항목 실행(멀티셀 M3 할 일 3, format.md "셀 읽기(read)"·"run.json"·"읽기 계약").
+
+- 기본 묶음(DEVSIM 없음): ``cell_geometry``가 셀마다 그 WL의 L·W를 주고(셀별 I_crit의 입력), 읽기 항목 선언(스윕 키 null + ``read``)이
+  writer → reader 왕복에서 run.json 키·셀 결과·iv 행 수로 남는다. 스윕 항목에는 ``read`` 키가 없다.
+- slow: 생성기로 만든 WL1 읽기 자식을 ``sim run``으로 돌려 셀 하나가 ok이고, iv 행 = 점 0 + 평가점, solver_log에 통과 WL 계단
+  (``@pass``) 행이 없고 평가점마다 수렴한 point 행이 있는지 본다.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from opentcad import cli
+from opentcad.multicell.string import MACARONI, StringRule, string_yaml
+from opentcad.results import RunWriter, load_run
+from opentcad.results.extraction import critical_current
+from opentcad.results.writer import SWEEP_DECLARATION_KEYS
+from opentcad.run import runner
+from opentcad.run.target import SETTINGS, TargetResult, find_crossing
+from opentcad.structure import Structure, load_structure
+from opentcad.structure.geometry import cell_geometry
+
+READ3 = Path(__file__).resolve().parent / "data" / "multicell" / "string3-read.yaml"
+REGION = "ch"
+N_NODES, N_EDGES = 5, 4
+# 합성 곡선의 V_th = start + MARGIN: 읽기 시작 여유(start = V_est − 0.3 V, string3-read.yaml 머리) 안쪽이고 목표 풀이의
+# 첫 걸음 상한(step_max 0.3 V)과 다르다(첫 걸음이 근에 정확히 닿지 않게)
+MARGIN = 0.25
+# 합성 곡선의 곡률 κ(1/V): run/target.md 식 T5의 κ ≈ 0.72/V. log10 I가 실제처럼 오목해 외삽·할선이 근에 정확히 닿지 않는다
+KAPPA = 0.72
+
+
+def test_cell_geometry는_셀마다_그_WL의_L과_W를_준다():
+    structure = load_structure(READ3)
+    contacts = {c.name: c for c in structure.contacts}
+    radius = next(r.x[1] for r in structure.regions if r.material == "Si")
+    cells = structure.solve[0].read.cells
+    assert structure.device.gate != cells[0]  # 선택 WL이 아닌 셀도 읽는다
+
+    geometries = [cell_geometry(structure, cell) for cell in cells]
+
+    assert [g.cell for g in geometries] == cells
+    assert structure.device.gate == "wl1"  # 구조는 그대로다
+    for cell, g in zip(cells, geometries, strict=True):
+        y0, y1 = contacts[cell].y
+        assert g.L == pytest.approx(y1 - y0, rel=1e-12)
+        assert g.W == pytest.approx(2 * math.pi * radius, rel=1e-12)
+        assert critical_current(g.L, g.W) == pytest.approx(1e-7 * 2 * math.pi * radius / (y1 - y0), rel=1e-12)
+        assert g.L == pytest.approx(geometries[0].L, rel=1e-12)
+        assert g.W == pytest.approx(geometries[0].W, rel=1e-12)
+
+
+def _region() -> dict[str, np.ndarray]:
+    edges = np.stack([np.arange(N_EDGES), np.arange(1, N_NODES)], axis=1)
+    return {
+        "coords": np.stack([np.linspace(0.0, 1e-6, N_NODES), np.zeros(N_NODES)], axis=1),
+        "edges": edges,
+        "elements": edges.copy(),
+        "NodeVolume": np.full(N_NODES, 1e-18),
+        "EdgeCouple": np.ones(N_EDGES),
+        "EdgeLength": np.full(N_EDGES, 2.5e-7),
+        "NetDoping": np.zeros(N_NODES),
+        "Donors": np.zeros(N_NODES),
+        "Acceptors": np.zeros(N_NODES),
+    }
+
+
+def _writer(path: Path, structure: Structure, sweeps: list[dict]) -> RunWriter:
+    """합성 메쉬(영역 하나, 전극은 구조 파일의 이름·type)를 쓴 writer."""
+    writer = RunWriter(
+        path,
+        {
+            "name": structure.name,
+            "solver": "devsim",
+            "role": "primary",
+            "dimension": 2,
+            "units": {"length": "cm", "potential": "V", "concentration": "cm^-3",
+                      "edge_current_density": "A/cm^2", "terminal_current": "A"},
+            "current_method": "contact_current",
+            "sweeps": sweeps,
+        },
+    )
+    writer.write_mesh(
+        {REGION: _region()},
+        {c.name: {REGION: np.array([k])} for k, c in enumerate(structure.contacts)},
+        region_materials={REGION: "Si"},
+        contact_types={c.name: c.type for c in structure.contacts},
+    )
+    return writer
+
+
+def _i_crit(structure: Structure, cell: str) -> float:
+    g = cell_geometry(structure, cell)
+    return critical_current(g.L, g.W)
+
+
+def synthetic_points(start: float, i_crit: float) -> TargetResult:
+    """합성 I(V)에 목표 풀이를 돌린 평가점(실행이 저장하는 것과 같은 꼴).
+
+    x = V − (start + MARGIN)에서 log10(I/I_crit) = x/S · (1 − κ x/2), S = ``SETTINGS.slope``: V_th = start + MARGIN이고 근에서
+    f″/f′ = −κ인 오목 곡선이다(|x| < 1/κ에서 단조 증가).
+    """
+
+    def current(v: float) -> float:
+        x = v - start - MARGIN
+        return i_crit * 10.0 ** (x / SETTINGS.slope * (1.0 - KAPPA * x / 2.0))
+
+    return find_crossing(current, start, current(start), i_crit)
+
+
+def write_read_run(path: Path, structure: Structure, failed: frozenset[str] = frozenset()) -> list[dict]:
+    """읽기 항목 하나(``structure.solve[0]``)의 합성 실행 폴더를 쓰고 셀 결과 목록을 돌려준다(DEVSIM 없음).
+
+    점 0(필드 포함) 뒤 셀마다 ``synthetic_points``의 평가점을 이어 쓴다. ``failed``의 셀은 재시작 실패(평가점 없음)로 쓴다.
+    """
+    entry = structure.solve[0]
+    drain, source = structure.device.drain, structure.device.source
+    zero = {c.name: 0.0 for c in structure.contacts}
+    writer = _writer(path, structure, [runner._read_declaration(entry)])
+
+    def add(point: int, bias: dict[str, float], i_d: float, fields: dict) -> None:
+        currents = {name: (0.0, 0.0, 0.0) for name in zero}
+        currents[drain], currents[source] = (i_d, 0.0, i_d), (-i_d, 0.0, -i_d)
+        writer.add_point(entry.name, point, bias, currents, fields)
+
+    add(0, zero, 0.0, {REGION: {"Potential": np.zeros(N_NODES)}})
+    results: list[dict] = []
+    point = 1
+    for cell, start in zip(entry.read.cells, entry.read.start, strict=True):
+        result = {"cell": cell, "i_crit": _i_crit(structure, cell)}
+        if cell in failed:
+            reason = runner.EQUILIBRIUM_AT_GATE
+            result |= {"status": reason, "points": None, "n_points": 0, "failure": {"reason": reason, "details": {}}}
+        else:
+            found = synthetic_points(start, result["i_crit"])
+            for k, (v, i_d) in enumerate(found.points):
+                add(point + k, {**zero, **entry.bias, cell: v}, i_d, {})
+            n = len(found.points)
+            result |= {"status": found.status, "points": [point, point + n - 1], "n_points": n, "failure": found.failure}
+            point += n
+        results.append(result)
+    bad = [r["cell"] for r in results if r["status"] != "ok"]
+    failure = {**runner._failure(runner.READ), "details": {"cells": bad}} if bad else None
+    status = "failed" if bad else "ok"
+    writer.finish_sweep(entry.name, status, failure, read_results=results)
+    writer.close(status)
+    return results
+
+
+def test_읽기_항목_선언은_스윕_키가_null이고_격자가_없다():
+    structure = load_structure(READ3)
+    entry = structure.solve[0]
+
+    run = runner._Run(None, structure, Path("."), "", mesh="base", role="primary", parallel={})
+    declaration = runner._read_declaration(entry)
+
+    assert run.grids == {}
+    assert {key: declaration[key] for key in SWEEP_DECLARATION_KEYS} == {
+        **dict.fromkeys(SWEEP_DECLARATION_KEYS), "name": entry.name
+    }
+    assert declaration["segments"] is None
+    assert declaration["bias"] == entry.bias
+    assert declaration["read"] == {"cells": entry.read.cells, "start": entry.read.start}
+
+
+def test_읽기_항목이_writer에서_reader로_왕복한다(tmp_path):
+    structure = load_structure(READ3)
+    entry = structure.solve[0]
+    cells, starts = entry.read.cells, entry.read.start
+    failed = cells[1]
+
+    results = write_read_run(tmp_path / "run", structure, failed=frozenset({failed}))
+
+    run = load_run(tmp_path / "run")
+    (meta,) = run.meta["sweeps"]
+    sweep = run.sweeps[entry.name]
+    assert sweep.contact is None
+    assert [meta[key] for key in ("contact", "from", "to", "step", "n_requested", "segments")] == [None] * 6
+    assert meta["read"] == {"cells": cells, "start": starts, "results": results}
+    assert meta["field_points"] == [0]
+    assert (meta["status"], meta["failure"]["reason"], meta["failure"]["details"]) == ("failed", runner.READ, {"cells": [failed]})
+
+    # iv 행 = 점 0 + 셀마다의 평가점(실패 셀은 없음), 셀 결과의 points가 그 행을 가리킨다
+    expected = {cell: synthetic_points(start, _i_crit(structure, cell)).points
+                for cell, start in zip(cells, starts, strict=True) if cell != failed}
+    n_points = sum(len(points) for points in expected.values())
+    assert meta["n_converged"] == 1 + n_points
+    assert sweep.columns["point"].tolist() == list(range(1 + n_points))
+    by_cell = {r["cell"]: r for r in results}
+    assert (by_cell[failed]["points"], by_cell[failed]["n_points"]) == (None, 0)
+    for cell, points in expected.items():
+        first, last = by_cell[cell]["points"]
+        rows = slice(first, last + 1)  # 점 번호 = 행 번호(빠진 점이 없다)
+        assert by_cell[cell]["n_points"] == len(points) == last - first + 1
+        assert sweep.columns[f"V_{cell}"][rows].tolist() == [v for v, _ in points]
+        assert sweep.columns[f"I_{structure.device.drain}"][rows].tolist() == [i for _, i in points]
+        for other, value in entry.bias.items():
+            if other != cell:
+                assert set(sweep.columns[f"V_{other}"][rows].tolist()) == {value}
+
+
+def test_스윕_항목에는_read_키가_없고_셀_결과를_받지_않는다(tmp_path):
+    structure = load_structure(READ3)
+    gate = structure.device.gate
+    declaration = {"name": "idvg", "contact": gate, "from": 0.0, "to": 0.1, "step": 0.1, "n_requested": 2}
+    writer = _writer(tmp_path / "run", structure, [declaration])
+
+    with pytest.raises(ValueError, match="idvg"):
+        writer.finish_sweep("idvg", "ok", None, read_results=[])
+    writer.finish_sweep("idvg", "ok")
+    writer.close("ok")
+
+    (meta,) = load_run(tmp_path / "run").meta["sweeps"]
+    assert "read" not in meta
+    assert meta["contact"] == gate
+
+
+@pytest.mark.slow
+def test_WL1_읽기_자식을_sim_run으로_읽는다(tmp_path):
+    rule = StringRule(n_wl=1, charges=(-1e19,), selected=0, read=(0,))
+    source = tmp_path / "read1.yaml"
+    source.write_text(string_yaml(MACARONI, rule), encoding="utf-8")
+    structure = load_structure(source)
+    entry = structure.solve[0]
+    (cell,), (start,) = entry.read.cells, entry.read.start
+
+    assert cli.main(["run", str(source), "--out", str(tmp_path / "out")]) == 0
+
+    run = load_run(tmp_path / "out" / structure.name)
+    (meta,) = run.meta["sweeps"]
+    (result,) = meta["read"]["results"]
+    n = result["n_points"]
+    assert (run.meta["status"], meta["status"], meta["failure"]) == ("ok", "ok", None)
+    assert (result["cell"], result["status"], result["failure"]) == (cell, "ok", None)
+    assert result["points"] == [1, n]
+    assert result["i_crit"] == critical_current(run.device["L"], run.device["W"])
+
+    # iv 행 = 점 0 + 평가점. 필드는 점 0만이고, 평가점은 bias에서 그 셀만 평가 전압이다
+    columns = run.sweeps[entry.name].columns
+    assert columns["point"].tolist() == list(range(1 + n))
+    assert (meta["n_converged"], meta["field_points"]) == (1 + n, [0])
+    assert columns[f"V_{cell}"][1] == start
+    drain = structure.device.drain
+    assert set(columns[f"V_{drain}"][1:].tolist()) == {entry.bias[drain]}
+    i_d = columns[f"I_{drain}"][1:]
+    assert i_d.min() < result["i_crit"] <= i_d.max()  # ok면 평가점이 I_crit를 끼운다
+
+    # solver_log: WL1은 통과 WL이 없어 @pass 행이 없고, 평가점마다 그 전압에서 수렴한 point 행이 하나씩 있다
+    log = run.solver_log()
+    totals = (log["region"] == "") & (log["sweep"] == entry.name)
+    assert runner.PASS_CONTACT not in set(log["contact"].tolist())
+    assert log["converged"][totals & (log["point"] == 0)].tolist() == [True]
+    evaluated = totals & (log["point"] >= 1)
+    assert log["point"][evaluated].tolist() == list(range(1, 1 + n))
+    assert log["converged"][evaluated].all()
+    assert set(log["contact"][evaluated].tolist()) == {cell}
+    assert log["bias"][evaluated].tolist() == columns[f"V_{cell}"][1:].tolist()

@@ -49,7 +49,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `structure` | 검증된 구조의 내부 단위 dump |
 | `mesh` | `{file: "mesh.npz", regions: [{name, material, n_nodes, n_edges}], contacts: [{name, type, regions, n_nodes}]}`. `contacts` 순서가 iv.csv 전극 열 순서. `n_nodes`는 전극이 영역마다 차지하는 노드 수의 합 |
 | `fields` | `{node: [...], edge: [...]}`. 실제로 저장한 양만 |
-| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points" |
+| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], [read], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points". 읽기 항목(구조 파일 solve의 `read`)은 `contact`·`from`·`to`·`step`·`n_requested`·`segments`가 null이고 `read: {cells, start, results}`를 더한다(아래 "셀 읽기(read)"). 스윕 항목에는 `read` 키가 없다 |
 | `children` | `[{label, path, role}]` |
 | `diagnostics` | 자유 dict(선택, 예: 참조 솔버 edge_spread) |
 | `geometry_check` | 원통 좌표이거나 고정 전하(`structure.charges`)가 있는 실행에만 있는 키(그 밖의 run.json에는 없다). 소자 조립 뒤 기하 검사 값이라 run.json을 닫을 때 쓴다. 원통: `region_volume`·`contact_area`·`interface_area`(이름마다 해석 회전체 값 대비 상대 오차), `node_volume_max`(노드별 Pappus 대 중점 상자 최대 상대 차), `max_rel`(전체 최댓값), physics/cylindrical.md. 전하: `charge_total`(상자마다 총전하 항등식의 상대 오차, physics/fixed_charge.md 식 3) |
@@ -61,6 +61,8 @@ H-10b 재시작(아래 "점 번호와 고정 바이어스")이 수렴하지 않�
 `details: {gate, from, hint}`를 더한다(`hint`는 from을 V_th 쪽으로 옮겨 보라는 안내). 그 스윕만 실패하고 다음 스윕은 나머지와 같이 푼다.
 통과 WL 계단(아래 "점 번호와 고정 바이어스")이 수렴하지 않으면 같은 reason에 `details: {gate, from, stage: "pass-step", fraction, hint}`(`fraction`은 실패한 계단 비율 k/4)다.
 재시작은 수렴했지만 점 1에 닿기 전 고정 바이어스 ramp가 실패하면 `reason`은 그대로(`min_step`·`max_retries`)이고 같은 `details`를 더한다.
+읽기 항목에 ok가 아닌 셀이 있으면 `reason`이 `"read"`, `target_bias`·`last_converged_bias`·`last_step`이 null, `attempts`가 0이고
+`details: {cells: [ok가 아닌 셀 이름]}`을 더한다. 셀마다의 까닭은 `read.results`에 있다(아래 "셀 읽기(read)").
 
 ## `<sweep>.iv.csv`
 
@@ -68,6 +70,7 @@ H-10b 재시작(아래 "점 번호와 고정 바이어스")이 수렴하지 않�
 전극마다 `In_<c>, Ip_<c>, I_<c>` 세 열을 차례로 쓴다. 수렴한 요청 점만 한 줄씩 있다. `point`는 요청 격자 번호이고,
 빠진 번호는 그 점이 수렴하지 않았거나 저장되지 않았다는 뜻이다. 실수는 `format(x, ".17g")`(왕복 정확)로 쓴다.
 단위는 `run.json`의 `units`를 따른다. `Sweep.columns`는 열 이름 → numpy 배열(`point`는 int64, 나머지 float64)이다.
+읽기 항목의 iv.csv는 점 0과 셀마다의 평가점이고 격자가 없다. 평가점 행은 평가한 차례라 셀 전압이 오름차순이 아니다(아래 "셀 읽기(read)").
 
 ## `solver_log.csv`
 
@@ -78,6 +81,10 @@ long 형식, 머리줄 `sweep, attempt, point, contact, bias, step, converged, i
 H-10b 재시작(아래 "점 번호와 고정 바이어스")의 고정 바이어스에 oxide 전극(스트링 통과 WL)이 있으면 재시작의 gate 전위 전용 행 뒤에
 통과 WL 계단 네 시도가 있다: `sweep` = 그 스윕 이름, `point` 빈 칸, `contact` = `@pass`(전극 이름은 영문자로 시작하므로 겹치지 않는다),
 `bias` = 계단 비율 k/4(k = 1..4, 모든 통과 WL을 목표·k/4에 두고 전위만 푼다).
+읽기 항목(아래 "셀 읽기(read)")의 행은 `sweep` = 그 항목 이름이다. 점 0 행은 `contact`가 빈 칸이다. 셀마다 재시작 행(`point` 빈 칸,
+`contact` = 그 셀, `bias` = 시작 전압)과 `@pass` 계단, 고정 바이어스 ramp 행(`point` 빈 칸)이 있고, 그 뒤 평가점마다 `point` = 그 점 번호,
+`contact` = 그 셀, `bias` = 평가 전압인 행이 하나씩 있다. 평가점 번호는 그 점에 닿아 수렴한 시도에만 붙는다. 닿지 못한 시도와
+반분 중간 시도는 `point`가 빈 칸이다(스윕은 목표로 간 시도면 수렴하지 않아도 그 점 번호를 적는다).
 반분 중간 점은 `point`가 빈 칸이다. 불리언은 `true`/`false`, 실수는 `.17g`,
 `inf`·`nan`은 그대로 쓴다(CSV라서 허용). 행마다 바로 디스크에 쓰므로 실행이 죽어도 그때까지의 기록이 남는다.
 
@@ -111,7 +118,8 @@ H-10b 재시작(아래 "점 번호와 고정 바이어스")의 고정 바이어�
 
 ## 읽기 계약
 
-`load_run(path) -> Run(path, meta, mesh, sweeps)`. `Run.fields(sweep, point) -> Fields(meta, node, edge)`(`node`·`edge`는
+`load_run(path) -> Run(path, meta, mesh, sweeps)`. `Run.sweeps[이름]`은 `Sweep(name, contact, status, failure, columns)`이고 읽기 항목은 `contact`가 None이다.
+`Run.fields(sweep, point) -> Fields(meta, node, edge)`(`node`·`edge`는
 `{영역: {양: 배열}}`, 지연 로드), `Run.solver_log() -> {열: 배열}`(문자열 열은 빈 칸 "", `attempt`·`point`·`iterations`는 int64이고
 빈 칸 -1, `bias`·`step`·`abs_error`·`rel_error`는 float64이고 빈 칸 nan, `converged`는 bool이고 총계 행만 값이 있어 빈 칸 False), `Run.child(label) -> Run`. 형식이 어긋나면 `ResultsError(path, reason)`:
 
@@ -170,6 +178,58 @@ solver_log `@pass` 행). 통과 WL은 재시작에서 이미 목표에 있어 �
 solver_log 행은 그 마지막 전극이 목표에 닿는 시도다. 고정 바이어스가 oxide 전극뿐이면 점 1의 solver_log 행이 없다(iv.csv 점 1은 있다.
 스트링 생성기는 늘 drain bias를 둔다). from = 0인 스윕은 지금처럼 고정 바이어스 ramp가 통과 WL도 0 V에서 올린다.
 
+### 셀 읽기(read)
+
+구조 파일 solve 항목이 `sweep` 대신 `read: {cells, start}`를 쓰면 그 항목은 격자 스윕이 아니라 셀(WL)마다의 V_th 목표 풀이다
+(run/target.md). `run.json` `sweeps[]`의 그 항목은 스윕 항목과 같은 키를 갖되 `contact`·`from`·`to`·`step`·`n_requested`·`segments`가
+null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 그대로다(읽는 셀을 포함한 WL의 통과 전압과 drain).
+
+```
+"read": {"cells": [셀 이름], "start": [셀마다 시작 gate 전압 V],
+         "results": [{"cell", "status", "i_crit", "points": [첫, 끝] | null, "n_points", "failure": null | {...}}]}
+```
+
+`results`는 항목이 끝날 때 채우며(그 전에는 빈 목록) `cells`와 같은 차례다.
+
+순서:
+
+1. 점 0은 스윕과 같다: 모든 전극 0 V로 보관한 열평형 해를 되돌려 한 번 풀고 필드와 함께 저장한다.
+2. `cells` 차례로 셀마다 소자를 새로 조립해, 그 셀 = `start`, `bias`의 다른 oxide 전극(통과 WL) = 그 값, 나머지 0 V에서 열평형을
+   다시 푼다. 위 H-10b 재시작과 같은 solve이고 통과 WL은 B′ 계단으로 올린다(통과 WL이 없으면 `@pass` 행이 없다).
+3. `bias`의 나머지 전극(drain)을 0 V에서 올린다(solver_log `point` 빈 칸).
+4. 그 상태(셀 = `start`)에서 한 번 풀어 그 셀의 첫 평가점으로 저장한다. 그다음 목표 풀이(`find_crossing`, run/target.md 식 T1–T4)가
+   고르는 전압마다 셀 전극을 지금 전압에서 그 전압으로 옮겨(스윕과 같은 반분 재시도, `min_step`·`max_retries`는 solver 값) 풀고
+   평가점 하나를 저장한다. 반분 중간 시도와 그 전압에 닿지 못한 시도는 solver_log에만 `point` 빈 칸으로 남는다.
+5. 다음 solve 항목은 스윕과 같이 보관한 0 V 열평형 해에서 점 0부터 푼다.
+
+점 번호: 점 0은 열평형이고, 평가점은 셀 차례·평가 차례로 1부터 이어 센다. 셀 결과의 `points`는 그 셀 평가점의 [첫, 끝] 점 번호
+(평가점이 없으면 null), `n_points`는 그 수다. iv.csv에는 점 0 행과 평가점 행이 있고, 평가점 행의 `V_<c>`는 `bias`에서 읽는 셀만
+평가 전압으로 바꾼 값이다(`bias`에 없는 전극은 0 V). `n_converged` = 저장한 점 수 = 1 + Σ `n_points`이고 `n_requested`는 null이다.
+`i_crit`는 그 셀의 I_crit = 1e-7 A × W/L(A)이고 L·W는 `device.gate`를 그 셀로 바꿔 본 기하다(아래 "device"의 스트링 정의).
+셀 V_th 값은 run.json에 없다. 그 셀 평가점 행을 셀 전압 오름차순으로 정렬해 `extraction.threshold_voltage(V, I_drain, i_crit)`로
+구한다(run/target.md 식 T3).
+
+필드는 점 0만 저장한다(`field_points` = [0]). 평가점은 iv.csv 행과 solver_log 행만 있다.
+
+실패 규칙: 한 셀이 실패해도 나머지 셀을 읽는다. 셀 결과의 `status`와 `failure`는 아래와 같다.
+
+| `status` | 뜻 | `failure` |
+| --- | --- | --- |
+| `ok` | 목표 풀이가 멈춤 조건을 채웠다 | null |
+| `equilibrium-at-gate` | 재시작(순서 2)이 수렴하지 않았다 | `{reason, details}`. `details`는 통과 WL 계단 실패면 `{stage: "pass-step", fraction}`, 그 밖은 `{}` |
+| `min_step`·`max_retries` | 고정 바이어스 ramp(순서 3)가 실패했다 | 스윕 failure와 같은 `{target_bias, last_converged_bias, last_step, attempts, reason}` |
+| `solve_failed` | 평가점에 닿지 못했다 | `{reason, bias[, details]}`. `bias`는 닿지 못한 전압, `details`는 셀 전극 ramp의 스윕 failure 꼴 dict(첫 평가점 solve가 수렴하지 않은 경우에는 없다) |
+| `non_monotonic`·`nonpositive_current`·`max_points` | 목표 풀이가 멈추지 못했다(run/target.md "실패") | `{reason, bias}`. `bias`는 마지막 평가점 전압 |
+
+ok가 아닌 셀이 하나라도 있으면 그 항목의 `status`는 failed, `failure.reason`은 `"read"`이고(위 "run.json"의 failure) 실행 `status`도
+failed다. 실패한 셀의 평가점 행은 그때까지 저장한 것이 남는다. 점 0이 수렴하지 않고 열평형을 다시 풀어도 안 되면 스윕과 같이
+`failure.reason`이 `"equilibrium"`이고 `results`는 빈 목록이다. 마지막 셀의 재시작이 실패하면 다음 solve 항목이 쓸 0 V 열평형을
+다시 푼다(solver_log `equilibrium` 행이 더 생긴다. 재시작이 실패한 스윕과 같다).
+
+바이트 불변 대상은 스윕 실행과 같다(아래 "바이트 불변과 `parallel`"): 읽기 항목의 iv.csv, 점 0 필드 npz, solver_log.csv는 스레드 수·동시 실행 수가
+달라도 같아야 한다. 목표 풀이는 전류 값만 입력으로 쓰고 벽시계·스레드 수를 쓰지 않는다. 셀마다 새 소자에서 시작하므로 한 셀의 평가 전압과
+전류는 읽는 차례와 다른 셀의 유무에 달리지 않고, 점 번호만 차례에 달린다(run/target.md "셀마다 재시작").
+
 ## 스윕 선언의 bias·segments·field_points
 
 스윕 선언(`run.json` `sweeps[]`)에 키 셋을 더한다(키 추가는 뜻을 바꾸지 않으므로 `schema_version`은 1 그대로).
@@ -178,6 +238,7 @@ solver_log 행은 그 마지막 전극이 목표에 닿는 시도다. 고정 바
 - `segments`: `[{from, to, step}]` 구간 스윕 또는 null. 있으면 `to`는 마지막 목표이고 `step`은 null이다.
 - `field_points`: 필드 npz를 쓴 점 번호 목록(오름차순). writer가 필드를 쓴 점으로 채운다. 1D는 필드를 저장한 수렴 점 전부다.
 - `extract_vth_ss`: 구조 파일 solve의 `extract_vth_ss: false`일 때만 `false`로 있고 true(기본값)면 키가 없다(기본값 실행의 run.json은 키 추가 전과 같다). false면 2D 필드는 점 0·마지막 점만 남고, `extract.json`의 그 스윕 `vth`·`ss`·`mu_ext`·`vth_max_gm`은 `{"error": "extract_vth_ss false: 0.1 V 격자, §0.8 간격 밖(head 결정 Q-cost)"}`이다.
+- `read`: 읽기 항목에만 있다(위 "셀 읽기(read)"). 스윕 항목의 run.json은 키 추가 전과 같다.
 
 1D는 `bias`·`segments`가 null이다. writer는 선언에 두 키가 없으면 null로 쓴다.
 
