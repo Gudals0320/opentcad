@@ -93,10 +93,17 @@ def _wl5_list() -> tuple[str, dict]:
                   "interference": interference}
 
 
+def _wl8_list() -> tuple[str, dict]:
+    """WL8 셀별 V_th 진단 목록: 선택 셀 c0…c7(선택 셀만 P). interference 키 없음(일반 배치 추출의 자식별 V_th 표)."""
+    head = "# WL8 셀별 V_th 진단 목록(일반 배치, make_strings.py 생성). 결과는 src/opentcad/multicell/string.md \"WL8 셀별 V_th\" 절.\n"
+    return head, {"batch_version": 1, "name": "string-wl8-cells",
+                  "children": [f"string8-c{k}.yaml" for k in range(8)]}
+
+
 def render_lists() -> dict[str, str]:
     """목록 이름 -> YAML 문자열(자식은 모두 CHILDREN에 있다)."""
     out = {}
-    for head, doc in (_spacing_list(), _wl5_list()):
+    for head, doc in (_spacing_list(), _wl5_list(), _wl8_list()):
         assert all(c.removesuffix(".yaml") in CHILDREN for c in doc["children"])
         out[doc["name"]] = head + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
     return out

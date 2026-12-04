@@ -1,0 +1,12 @@
+# WL8 셀별 V_th 진단 목록(일반 배치, make_strings.py 생성). 결과는 src/opentcad/multicell/string.md "WL8 셀별 V_th" 절.
+batch_version: 1
+name: string-wl8-cells
+children:
+- string8-c0.yaml
+- string8-c1.yaml
+- string8-c2.yaml
+- string8-c3.yaml
+- string8-c4.yaml
+- string8-c5.yaml
+- string8-c6.yaml
+- string8-c7.yaml
