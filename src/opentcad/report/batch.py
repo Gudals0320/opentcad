@@ -1565,11 +1565,17 @@ def build_batch_report(batch_dir: Path) -> Path:
     """batch_dir/report.html을 쓰고 경로를 돌려준다. batch.json·batch-extract.json·verify.json이 있어야 한다(모델 비교 배치는 비교 추출이 있어야 한다).
 
     스트링 간섭 배치(batch.json `interference`)는 batch-extract.json을 못 읽어도 verify.json 카드로 페이지를 만든다.
+    셀 패턴·읽기 대조 배치(batch.json `pattern`·`read_check`, 멀티셀 M3)의 페이지는 `report.batch_pattern`이 만들고 같은 규칙이다.
     """
     batch_dir = Path(batch_dir)
     meta = load_batch_meta(batch_dir)
     if meta.get("interference"):
         return _write_report(batch_dir, _interference_page(batch_dir, meta, _verify_cards(batch_dir)))
+    if meta.get("pattern") or meta.get("read_check"):
+        from opentcad.report import batch_pattern  # 그 모듈이 이 모듈의 페이지 틀을 쓴다(순환 import를 피해 여기서 부른다)
+
+        page = batch_pattern.pattern_page if meta.get("pattern") else batch_pattern.read_check_page
+        return _write_report(batch_dir, page(batch_dir, meta, _verify_cards(batch_dir)))
     extract = _read_json(batch_dir / "batch-extract.json")
     cards = _verify_cards(batch_dir)
     if extract.get("kind") == MODEL_COMPARE_KIND:
