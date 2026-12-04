@@ -10,7 +10,7 @@ trap-short 458 s(합 50분), 감시 없는 ``uv run pytest -m slow -n 0 tests/mu
 string-spacing(자식 13개, jobs 2): 배치 벽시계 2838 s(관문 실측), ``-k spacing`` 판정 한 번 2725 s,
 자식 최대 PeakPagedMemorySize64 2.66 GiB(2026-12 실측).
 string-wl5(자식 7개, jobs 2): ``-k wl5`` 판정 한 번 2544 s(자식 564–654 s), 자식 최대 PeakPagedMemorySize64 2.86 GiB
-(2026-12 실측). 한도는 그 전에 계획 단계 WL5 자식 실측 최대 1171 s로 잡았다(아래 BATCH_TIMEOUT_S).
+(2026-12 실측). 한도는 할 일 11 실측 벽시계 2573.7 s × 1.5의 올림으로 잡았다(아래 BATCH_TIMEOUT_S).
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ EXAMPLES = REPO / "examples" / "multicell"
 # 못 미쳤다. 실측 자식 최대 약 2.05 GiB라 4면 약 8.2 GiB다. 아래 한도는 jobs 2 실측이다.
 JOBS = 2
 # 배치별 하위 프로세스 한도 = 2026-12 실측 벽시계(jobs 2: 1160 s, 1385 s, 458 s, 2838 s) × 1.5.
-# string-wl5는 배치 실측 전에 잡았다: 1.5 × ceil(자식 7 / jobs 2) × WL5 자식 최대 1171 s = 7026 s.
-BATCH_TIMEOUT_S = {"trap-long": 1740, "planar": 2080, "trap-short": 690, "string-spacing": 4257, "string-wl5": 7026}
+# string-wl5 = 할 일 11 실측 벽시계 2573.7 s × 1.5의 올림(3861 s).
+BATCH_TIMEOUT_S = {"trap-long": 1740, "planar": 2080, "trap-short": 690, "string-spacing": 4257, "string-wl5": 3861}
 PROC_FILE = "batch-proc.json"
 
 
