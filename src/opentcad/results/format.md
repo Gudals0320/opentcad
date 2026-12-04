@@ -668,6 +668,114 @@ WL의 conc는 그 WL y 구간과 겹치는 전하 상자 conc의 합이다.
 
 batch.json의 `interference`가 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다.
 
+### 패턴(pattern)
+
+셀 패턴 배치는 패턴 코드마다 읽기(read) 자식 하나(모든 WL을 읽음, 위 "셀 읽기(read)")를 돌려 셀 V_th의 위치·상태별 분포,
+간섭 ΔV_th, 인접 상태 마진을 낸다(multicell/string.md 식 S10). 목록 파일에 쓴다(자식과 목록은 `multicell.patterns.write_pattern_batch`가 쓴다):
+
+```yaml
+pattern:
+  states: [0, -3.33e18, -6.67e18, -1e19]   # 상태 번호 = 위치, 0번이 기준(지움). 서로 다른 conc 둘 이상(10개 이하)
+  judge: true                              # 선택(기본 false): SM3-2를 판정한다
+```
+
+batch.json에는 `pattern: {"states": [float], "judge": bool}`이 남는다. 자식의 코드는 WL(y 아래끝 오름차순, wl0이 source 쪽)마다
+그 WL y 구간과 겹치는 전하 상자 conc의 합(`structure.batch.wl_concs`)을 states에 상대 1e-9로 맞춘 상태 번호의 숫자열이다.
+읽기 solve 자식은 pattern·read_check 목록에만 쓸 수 있다(그 밖의 목록은 `children.<i>`에서 거부, `run_batch`는 폴더를 건드리기 전 ValueError).
+
+`load_batch`의 검사(위치 `pattern`, `pattern.states`, `pattern.children.<i>`, i는 자식 번호):
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `pattern은 compare·reference·diagnostic·width_compare·nano·trap·interference·read_check와 함께 쓸 수 없다` | 다른 비교 키와 함께 썼다 |
+| `states는 서로 다른 conc 둘 이상이다` | states가 둘 미만이거나 상대 1e-9 안에서 같은 둘이 있다 |
+| `states는 10개 이하다(코드 한 자리 = 상태 하나)` | states가 10개를 넘는다 |
+| `읽기(read) solve 자식이 아니다` | pattern 목록의 자식은 모두 읽기다 |
+| `읽기 cells가 WL 전부가 아니다(WL <n>개, 읽기 <m>개)` | 읽기 cells 집합이 WL 집합과 다르다 |
+| `WL '<wl>' conc <c>가 states에 없다` | WL conc가 어느 상태와도 상대 1e-9 안에 없다 |
+| `첫 자식과 charges conc·name·solve·device.gate 밖에서 다르다: <키 경로>` | 첫 읽기 자식과 구조 dump가 다르다 |
+| `패턴 '<코드>'이 '<레이블>'과 겹친다` | 같은 코드의 자식이 둘이다 |
+
+기준 패턴 p_k(식 S10a)가 목록에 없어도 거부하지 않는다(추출이 null과 까닭을 낸다).
+
+`write_pattern_extraction`(`opentcad.results.batch_pattern`)이 `extract_pattern`의 결과를 `batch-extract.json`에 원자적으로 쓴다.
+
+```
+{"schema_version": 1, "kind": "pattern", "states": [float], "cells": [wl],
+ "children": [{"label", "code", "vth": [float|null], "dvth": [float|null], "i_crit": [float|null], "n_points": [int|null], "errors": [str]}],
+ "positions": [{"cell", "vth": {"<상태 번호>": stats}, "dvth": {"<상태 번호>": stats}}],
+ "states_summary": {"vth": {"<상태>": stats}, "dvth": {"<상태>": stats}},
+ "margin": {"positions": [{"cell", "pairs": [m]}], "all": [m]},
+ "mirror": {"pairs": int, "diff": stats} | null, "superposition": {"count": int, "residual": stats} | null, "errors": [str]}
+stats = {"count", "n_missing", "min", "max", "mean", "std", "p05", "p25", "p50", "p75", "p95"}
+m = {"low": i, "high": i+1, "max_low", "min_high", "margin": min_high − max_low, "v_read": (min_high + max_low)/2, "complete": bool}
+```
+
+- `children`: batch.json `children` 순서(목록 순서). `cells`는 첫으로 읽힌 자식 run.json `device.cells`이고 모든 목록은 이 차례다.
+  `code`는 자식 run.json `structure`의 WL conc를 states에 맞춘 코드(못 맞추면 null). 셀 `vth`·`i_crit`·`n_points`(평가점 수)는
+  자식 extract.json `reads`의 유일한 항목에서 읽는다(자식 status와 무관하게 읽어 실패한 셀만 null이다). 셀이 없거나 `vth`가 error면 셋 다 null이고
+  까닭 `<레이블> <셀>: <까닭>`이 `errors`에 든다.
+- `dvth`(식 S10a): ΔV_th(p, k) = V_th(p, k) − V_th(p_k, k), p_k = `reference_code(p, k)` 자식. p_k 자식이 없으면 null과
+  `<레이블> <셀>: 기준 패턴 <코드> 없음`, 둘 중 V_th가 null이면 null이다. p = p_k이면 0이다.
+- stats: null을 빼고 값을 오름차순 정렬해 count(값 수), n_missing(null 수), min, max, mean = `math.fsum`/n,
+  std = sqrt(fsum((x − mean)²)/(n − 1))(n < 2면 null), 백분위 p는 h = (n − 1)·p/100, k = floor(h), x[k] + (h − k)(x[min(k+1, n−1)] − x[k])
+  (numpy `percentile`의 `method="linear"`과 같다). count 0이면 값은 null이다. 정렬 뒤 계산하므로 자식 순서와 무관하다
+  (`positions`·`states_summary`·`margin`·`mirror`·`superposition`은 batch.json `children` 순서를 바꿔도 바이트가 같다).
+- `positions`: WL마다 그 위치 셀이 상태 s인 자식들의 V_th·ΔV_th stats(모든 상태 번호가 키로 있다). `states_summary`: 모든 위치를 합친 상태별 stats.
+- `margin`(식 S10b): 상태 번호 순서의 인접 쌍 (i, i+1)마다 `max_low` = 상태 i V_th의 max, `min_high` = 상태 i+1 V_th의 min
+  (위치별은 `positions`의 stats, `all`은 `states_summary`의 stats). 한쪽이 비면 `margin`·`v_read`는 null이고, 비거나 null(누락)이
+  있으면 `complete`는 false다.
+- `mirror`(진단): 코드 c와 뒤집은 코드가 둘 다 있고 c < 뒤집은 c(사전순, 회문 제외)인 쌍마다 셀 k와 n−1−k의
+  V_th(c, k) − V_th(뒤집은 c, n−1−k) stats. `pairs`는 쌍 수. 쌍이 없으면 null.
+- `superposition`(진단): 셀 k 말고 지움이 아닌 셀이 둘 이상인 (c, k)마다 잔차 = ΔV_th(c, k) − Σ_j ΔV_th(q_kj, k)
+  (q_kj = 셀 k와 j만 c와 같고 나머지가 0인 코드). 항이 하나라도 없으면 뺀다. `count`는 계산한 잔차 수, 하나도 없으면 null.
+- `errors`: 자식 `errors`를 차례로 잇고 배치 수준 까닭(WL 목록을 읽은 자식이 없다, 같은 코드의 자식이 둘이다: 앞 자식을 쓴다)을 더한다.
+
+batch.json의 `pattern`이 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다. 카드·리포트는 아직 없다.
+
+### 읽기 대조(read_check)
+
+읽기 대조 배치는 같은 셀을 읽기(목표 풀이)와 gate 스윕(정전류법)으로 잔 V_th, 또는 읽는 차례만 다른 두 읽기 자식의 셀 V_th를
+견준다. 목록 파일에 쓴다(`multicell.patterns.write_read_check_batch`):
+
+```yaml
+read_check:
+  sweep: [{read: <읽기 레이블>, sweep: <스윕 레이블>}]   # 둘 중 하나 이상
+  order: [[<읽기 레이블>, <읽기 레이블>]]
+```
+
+batch.json에는 `read_check: {"sweep": [{"read", "sweep"}], "order": [[a, b]]}`가 남는다.
+
+`load_batch`의 검사(위치 `read_check`, `read_check.sweep.<i>[.read|.sweep]`, `read_check.order.<i>`):
+
+| 거부 문구 | 조건 |
+| --- | --- |
+| `read_check는 compare·reference·diagnostic·width_compare·nano·trap·interference·pattern과 함께 쓸 수 없다` | 다른 비교 키와 함께 썼다 |
+| `read_check에는 sweep이나 order가 하나 이상 필요하다` | 둘 다 비었다 |
+| `없는 자식 레이블이다: '<이름>'` | 목록의 자식에 없는 레이블이다 |
+| `읽기(read) solve 자식이 아니다` | sweep의 read 또는 order의 자식이 읽기가 아니다 |
+| `MOSFET gate 스윕 하나여야 한다` | sweep의 sweep 자식이 읽기이거나 MOSFET gate 스윕이 아니다 |
+| `스윕 gate '<wl>'이 읽기 cells에 없다` | 스윕 자식의 device.gate를 읽기 자식이 읽지 않는다 |
+| `두 자식의 읽기 cells 집합이 다르다` | order 쌍의 읽기 cells 집합이 다르다 |
+| `name·solve·device.gate 밖에서 두 자식 구조가 다르다: <키 경로>` | 두 구조 dump가 다르다(charges conc 포함) |
+
+`write_read_check_extraction`이 `extract_read_check`의 결과를 `batch-extract.json`에 원자적으로 쓴다.
+
+```
+{"schema_version": 1, "kind": "read_check",
+ "sweep": [{"read", "sweep", "cell", "vth_read", "vth_sweep", "diff", "errors": [str]}],
+ "order": [{"a", "b", "cells": [wl], "vth_a": [float|null], "vth_b": [float|null], "max_abs_diff", "errors": [str]}],
+ "errors": [str]}
+```
+
+- `sweep`: `cell`은 스윕 자식 run.json `structure.device.gate`, `vth_sweep`은 스윕 자식 extract.json의 유일한 게이트 스윕 `vth.value`
+  (status가 ok인 자식만), `vth_read`는 읽기 자식 extract.json `reads`의 그 셀 V_th, `diff` = vth_read − vth_sweep(V).
+- `order`: `cells`는 a의 읽기 차례, `vth_a`·`vth_b`는 그 차례의 셀 V_th, `max_abs_diff` = max |vth_a − vth_b|(둘 다 값인 셀에서, 없으면 null).
+- 못 구한 값은 null이고 까닭은 행 `errors`에 `<역할> <레이블>[ <셀>]: <까닭>`(sweep 행) 또는 `<레이블>[ <셀>]: <까닭>`(order 행)으로,
+  최상위 `errors`는 행 까닭을 차례로 잇는다.
+
+batch.json의 `read_check`가 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다.
+
 ## 확장 방침
 
 2D·3D는 같은 형식을 쓴다. `coords`가 (N, dim)이고 영역마다 키가 따로 있으며 edge 연결이 들어 있으므로, 새 키를 더하되

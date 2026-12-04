@@ -335,6 +335,12 @@ def _check(args: argparse.Namespace) -> int:
                 print(f"  interference.mirror: {a} {b}")
             for label in spec.interference.symmetric:
                 print(f"  interference.symmetric: {label}")
+        if spec.pattern is not None:
+            states = ", ".join(f"{s:g}" for s in spec.pattern.states)
+            line = f"  pattern: 상태 {len(spec.pattern.states)}({states}), 읽기 자식 {len(spec.children)}"
+            print(line + (", judge" if spec.pattern.judge else ""))
+        if spec.read_check is not None:
+            print(f"  read_check: 스윕 대조 {len(spec.read_check.sweep)}, 차례 대조 {len(spec.read_check.order)}")
         return EXIT_OK
     structure = _load(args.structure)
     if structure is None:
@@ -396,11 +402,20 @@ def _run(args: argparse.Namespace) -> int:
     return pipeline.exit_code(meta["status"], cards, mesh_half_failed)
 
 
+def _sweep_points(sweep: dict) -> str:
+    """스윕은 `<수렴>/<요청>점`, 읽기 항목(n_requested null)은 `읽기 <ok 셀>/<셀 수>셀, <저장 점>점`."""
+    if sweep["n_requested"] is None:
+        read = sweep["read"]
+        n_ok = sum(1 for r in read["results"] if r["status"] == "ok")
+        return f"읽기 {n_ok}/{len(read['cells'])}셀, {sweep['n_converged']}점"
+    return f"{sweep['n_converged']}/{sweep['n_requested']}점"
+
+
 def _batch_child_line(batch_dir: Path, child: dict) -> str:
-    """배치 자식 한 줄: 레이블, 상태, 수렴 점, 까닭(있으면). run.json을 못 읽으면 수렴 점은 -다."""
+    """배치 자식 한 줄: 레이블, 상태, 수렴 점(읽기 항목은 셀 수와 저장 점), 까닭(있으면). run.json을 못 읽으면 수렴 점은 -다."""
     try:
         sweeps = json.loads((batch_dir / child["path"] / "run.json").read_text(encoding="utf-8"))["sweeps"]
-        points = ", ".join(f"{s['n_converged']}/{s['n_requested']}점" for s in sweeps)
+        points = ", ".join(_sweep_points(s) for s in sweeps)
     except (OSError, ValueError, KeyError, TypeError):
         points = "-"
     line = f"  {child['label']}: {child['status']}, {points}"
@@ -425,7 +440,7 @@ def _batch(args: argparse.Namespace) -> int:
                 mesh_check=args.mesh_check, source_text=spec.source_text,
                 compare=spec.compare, reference=spec.reference, diagnostic=spec.diagnostic,
                 width_compare=spec.width_compare, nano=spec.nano, trap=spec.trap,
-                interference=spec.interference,
+                interference=spec.interference, pattern=spec.pattern, read_check=spec.read_check,
             )
         except OutputDirExistsError as e:
             print(f"sim batch: {e}", file=sys.stderr)
