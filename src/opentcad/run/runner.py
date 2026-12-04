@@ -446,7 +446,12 @@ class _Run:
             return {"stage": "pass-step", "fraction": failed.fraction}
 
     def _restart_passes(self, bias: dict[str, float]) -> dict[str, float]:
-        """B′: 고정 바이어스 가운데 oxide 전극(스트링 통과 WL)만. 전류가 없어 재시작 열평형에서 곧바로 목표에 둔다."""
+        """B′: 스트링(기하 ``cell``이 있다)의 고정 바이어스 가운데 oxide 전극(통과 WL)만. 전류가 없어 재시작 열평형에서 곧바로 목표에 둔다.
+
+        스트링이 아니면 oxide 고정 바이어스 전극이 있어도 빈 dict다(재시작 뒤 다른 고정 바이어스와 함께 ramp).
+        """
+        if self.geometry.cell is None:
+            return {}
         return {c: v for c, v in bias.items() if self.info.contact_types[c] == "oxide"}
 
     def _fresh_device(self) -> None:
