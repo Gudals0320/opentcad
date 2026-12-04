@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 멀티셀 M3(스트링 읽기와 패턴 배치: 64개 이상 패턴에서 셀별 V_th·ΔV_th 분포, 병렬 결과 = 순차 결과) 브리프: head가 쓰고 OMO ulw-plan이 계획한다. M2 자식 비용(WL 5 약 11분, WL 8 약 16분, 자식 최대 3.5 GiB)이면 64 패턴 스윕이 수 시간이라 V_th 목표 풀이(`docs/research/multicell.md` 5절, 2D에서 7.7배)를 먼저 본다
+- 멀티셀 M3 실행(계획 `.omo/plans/mc-m3.md`, 검토 2회 통과, 실행 넷): 셀 읽기 목표 풀이(셀마다 새 소자 + H-10b·B′ 재시작), 패턴 배치(WL 3 × 상태 4, 64패턴·셀 192개)와 분포·마진 추출, SM3 카드. 시제품에서 목표 풀이는 M2 스윕 V_th와 13구조 모두 9.2 µV 안이고, 셀마다 재시작하면 읽는 차례·동시 수와 무관하게 V_th 비트가 같다
 
 ## 다음
 
@@ -20,3 +20,4 @@
 - 6단계 단채널 배치 리포트 다시 만들기: 다음 단채널 판정 때(사람 결정). 지금 리포트는 FinFET을 판정 못 함으로 보인다(판정은 −0.2 V 재실행으로 통과)
 - 후속 묶음 후보(막지 않음): 비공개 이름 import 둘(`tests/test_batch_spec.py` `_mosfet_conditions`, `tests/test_report_mosfet.py` `_summary`)과 `validate.py`의 `_LENGTH_REL_TOL` 별칭. 멀티셀에서 남은 것: H-10b의 "gate = from 열평형 실패" 경로는 단위 시험만 있다, B′는 통과 6 V에서만 실측했다, 250줄 넘는 모듈 분리(run/device.py·runner.py·structure/validate.py·geometry.py·verify/cards_mosfet.py, 배치 모듈 structure/batch.py·results/batch.py·report/batch.py), 코드 주석의 `.omo/records` 포인터(커밋하지 않는 기록), trap 표 375 px·간섭 표 1280 px 가로 스크롤, `tests/_devsim_src._checkout`이 `.git`만 보고 캐시를 믿는다. 다음 묶음에 넣을지 정한다
 - 기본 묶음 시간: 예산 60 s 언저리에서 회차마다 ±5 s 흔들린다(멀티셀 M2 끝 7735909 중앙값 60.2 s, 직전 3923046 66.6 s, 같은 기계에서 번갈아 3회). M1에서 늘어난 몫(f6a4c39 대비 +7.27 s)은 귀속하지 못했다. 직렬 `--durations` 대조로 귀속할지, `--dist worksteal`(−4.0 s, 채택 기준 5 s 못 미침, `docs/experiments/devsim-parallel.md`)을 다시 잴지 정한다
+- 멀티셀 M3 뒤 진단: 읽기 전압의 스트링 전류(셀마다 풀이가 더 든다)와 WL 6 × 상태 2 패턴 분포(jobs 2 약 10시간)를 돌릴지 정한다
