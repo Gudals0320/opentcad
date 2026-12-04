@@ -4,7 +4,7 @@
 
 ## 지금
 
-- 멀티셀 M2 실행(NAND 스트링 3–8 WL 정전기, 판정 SM2-1…SM2-4): 계획은 `.atrium/records/omo-mc2-plan-u0cb581/mc-m2.md`(할 일 13, 실행 넷: 기반 / 관문·배치·카드·리포트 / slow 판정·진단 / 인계·최종). OMO mass-ulw가 돌리고 실행마다 head가 검토한다. 사람 승인 카드가 열려 있다
+- 멀티셀 M2 실행(NAND 스트링 3–8 WL 정전기, 판정 SM2-1…SM2-4): 계획은 `.atrium/records/omo-mc2-plan-u0cb581/mc-m2.md`(할 일 13, 실행 넷: 기반 / 관문·배치·카드·리포트 / slow 판정·진단 / 인계·최종). 사람이 계획과 기본값을 승인했고, OMO mass-ulw가 돌리고 실행마다 head가 검토한다(실행 1 승인)
 
 ## 다음
 
