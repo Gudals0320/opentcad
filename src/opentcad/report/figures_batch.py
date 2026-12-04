@@ -6,6 +6,7 @@ figures.py와 같은 RC·FIGSIZE·색 토큰·`_render`를 써서 같은 입력�
 x축은 L(µm) 로그, 값이 없는 L은 그 곡선에서 빠진다. 곡선이 하나도 없는 그림은 "no data"로 비우고 한글 까닭은 HTML이 그림 아래에 보인다.
 전류 축의 단위는 자식 run.json `units.terminal_current`다(2D 직교 A/cm, 원통·3D A).
 갇힌 전하 배치(멀티셀 M1)는 쌍의 기준·전하 자식 I_d–V_g 겹침 그림 하나(`id_vg_trap`)를 쓴다.
+스트링 간섭 배치(멀티셀 M2)는 |ΔV_th| 대 WL 간격 그림 하나(`interference_vs_spacing`)를 쓰고 그리는 값은 `interference_series`가 만든다.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from matplotlib.ticker import NullLocator
 from opentcad.report.figures import COLOR_DEVSIM, COLOR_FINE, COLOR_LIMIT, COLOR_REF, GRID, LEGEND, UM_PER_CM, _empty, _legend
 from opentcad.report.figures import _render as _render_shared
 from opentcad.results import Run, extraction
+from opentcad.verify.cards_multicell import CARDS_SM2
 
 
 def _render(draw: Callable[[Axes], None]) -> bytes:
@@ -210,6 +212,54 @@ def id_vg_trap(curves: Sequence[GateCurve]) -> bytes:
         ax.set_yscale("log")
         ax.set_xlabel("$V_g$ (V)")
         ax.set_ylabel(f"$|I_d|$ ({', '.join(unit_label(unit) for unit in units)})")
+        ax.grid(True, **GRID)
+        ax.legend(loc="lower left", bbox_to_anchor=(0.0, 1.02, 1.0, 0.2), mode="expand", ncols=TRAP_LEGEND_COLUMNS,
+                  borderaxespad=0.0, **LEGEND)
+
+    return _render(draw)
+
+
+# 스트링 간섭 ------------------------------------------------------------------------------
+
+NM_PER_CM = 1e7
+MV_PER_V = 1e3
+SPACING_MARKERS = ("o", "s", "^", "D")  # 색만으로 구분하지 않게 묶음마다 표식도 돈다
+# 카드 한도 수평선: (CARDS_SM2 id, 범례 글자, 선 꼴). SM2-1b는 최원 간격 값의 상한, SM2-3은 최근접 간격 값의 하한이다.
+SPACING_LIMITS = (("SM2-1b", "SM2-1b limit (farthest, max)", ":"), ("SM2-3", "SM2-3 limit (nearest, min)", "--"))
+
+
+def interference_series(groups: Sequence[dict]) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    """batch-extract.json `groups`의 묶음마다 (이름, 간격 nm, |ΔV_th| mV). 간격 오름차순은 추출이 정한 그대로다.
+
+    이름은 `n<n_wl>c<selected>p<programmed>`(이웃 하나인 묶음은 SM2 카드 키와 같다). 간격이나 ΔV_th가 없는 점과 ΔV_th = 0인 점
+    (로그 축에 못 그린다)은 빼고, 남는 점이 없는 묶음도 뺀다.
+    """
+    series = []
+    for group in groups:
+        points = [(s * NM_PER_CM, abs(dv) * MV_PER_V) for s, dv in zip(group["spacing"], group["dvth"], strict=True)
+                  if s is not None and dv]
+        if points:
+            name = f"n{group['n_wl']}c{group['selected']}p{','.join(str(p) for p in group['programmed'])}"
+            series.append((name, np.array([s for s, _ in points]), np.array([dv for _, dv in points])))
+    return series
+
+
+def interference_vs_spacing(groups: Sequence[dict]) -> bytes:
+    """|ΔV_th|(mV, 로그) 대 WL 간격(nm). 묶음마다 한 선과 점, SM2-1b·SM2-3 한도(`CARDS_SM2`)는 수평선이다."""
+    series = interference_series(groups)
+
+    def draw(ax: Axes) -> None:
+        if not series:
+            _empty(ax)
+            return
+        for k, (name, spacing, dvth) in enumerate(series):
+            ax.plot(spacing, dvth, color=TRAP_COLORS[k % len(TRAP_COLORS)], marker=SPACING_MARKERS[k % len(SPACING_MARKERS)],
+                    markersize=4, linestyle="-", label=name)
+        for card_id, label, linestyle in SPACING_LIMITS:
+            ax.axhline(CARDS_SM2[card_id][1] * MV_PER_V, color=COLOR_LIMIT, linestyle=linestyle, linewidth=1.0, label=label)
+        ax.set_yscale("log")
+        ax.set_xlabel("WL spacing (nm)")
+        ax.set_ylabel("$|\\Delta V_{th}|$ (mV)")
         ax.grid(True, **GRID)
         ax.legend(loc="lower left", bbox_to_anchor=(0.0, 1.02, 1.0, 0.2), mode="expand", ncols=TRAP_LEGEND_COLUMNS,
                   borderaxespad=0.0, **LEGEND)

@@ -11,6 +11,9 @@ k*는 다시 구하지 않고 기록된 값만 쓴다(extract.json mu_ext.point,
 
 원통 실행(run.json device.coordinates cylindrical)은 단면 맵의 축 라벨이 r·z다. 고정 전하 영역이 있는 실행(mesh.npz
 `FixedCharge`)은 맵 넷 뒤에 고정 전하 단면 맵 하나를 더한다. 직교·전하 없는 실행의 그림 목록과 바이트는 그대로다.
+
+스트링 실행(run.json device.cells)은 r–z 단면 맵마다 WL gate 구간(`wl_marks`)을 gate r 위치의 선분으로 겹쳐 그리고 선택 WL은
+색이 다르다. cells가 없는 실행의 그림 바이트는 그대로다.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ NO_SECTION_FACES = "단면 층에 놓인 사면체 면이 없다"
 NO_GATE_REGION = "3D 채널 가로 단면에는 메쉬에 있는 run.json device.gate_region이 필요하다"
 _TET_FACES = ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
 _AXIS_NAMES = "xyz"
+WL_LINEWIDTH = 4.0  # 맵 가장자리(gate r)에 겹치는 WL 선분의 굵기(pt)
 
 
 @dataclass(frozen=True)
@@ -308,6 +312,35 @@ def gm_vg(data: MosfetFigureData) -> bytes:
 # 단면 맵 ----------------------------------------------------------------------------------
 
 
+def _wl_contacts(run: Run) -> list[tuple[dict, bool]]:
+    """스트링 실행의 WL 전극(run.json structure.contacts 항목)과 선택 WL인가, device.cells 순서. 스트링이 아니면 빈 목록."""
+    device = run.device
+    cells = device.get("cells")
+    if not cells:
+        return []
+    contacts = {contact["name"]: contact for contact in run.meta["structure"]["contacts"]}
+    return [(contacts[name], name == device["cell"]) for name in cells]
+
+
+def wl_marks(run: Run) -> list[tuple[float, float, bool]]:
+    """스트링 실행의 WL마다 gate z 구간 (y0, y1, 선택 WL인가)(cm, device.cells 순서). 스트링이 아니면 빈 목록."""
+    return [(float(contact["y"][0]), float(contact["y"][1]), selected) for contact, selected in _wl_contacts(run)]
+
+
+def _draw_wl(ax: Axes, run: Run) -> None:
+    """WL gate 구간을 gate r 위치의 세로 선분으로 겹친다(선택 WL은 다른 색). 축 범위는 바꾸지 않는다.
+
+    gate r이 그린 r 범위 밖인 맵(반도체만 그리는 전자 농도 맵)은 가까운 가장자리에 그린다(축 밖 선분은 그림 배치를 무너뜨린다).
+    """
+    labels = {True: "selected WL", False: "WL"}
+    low, high = sorted(ax.get_xlim())
+    for contact, selected in _wl_contacts(run):
+        r = min(max(float(contact["x"]) * UM_PER_CM, low), high)
+        ax.plot([r, r], [float(y) * UM_PER_CM for y in contact["y"]], color=COLOR_REF if selected else COLOR_LIMIT, linewidth=WL_LINEWIDTH,
+                solid_capstyle="butt", clip_on=False, scalex=False, scaley=False, label=labels[selected])
+    _legend(ax)
+
+
 def _map(data: MosfetFigureData, values: dict[str, np.ndarray], *, log: bool, title: str, label: str,
          section: Section | None = None) -> bytes:
     """values는 영역 이름 -> 노드 값이다. section이 없으면 2D 메쉬 전체를, 있으면 그 단면의 삼각형만 그린다.
@@ -337,6 +370,8 @@ def _map(data: MosfetFigureData, values: dict[str, np.ndarray], *, log: bool, ti
             ax.set_ylim(float(y.max()), float(y.min()))
         else:
             ax.set_ylim(2.0 * device["x_j"] * UM_PER_CM, -device["t_ox"] * UM_PER_CM)  # y는 아래로 증가
+        if section is None and device.get("cells"):
+            _draw_wl(ax, run)
         ax.set_xlabel(f"${horizontal}$ ($\\mu$m)")
         ax.set_ylabel(f"${vertical}$ ($\\mu$m)")
         ax.set_title(title)

@@ -16,7 +16,7 @@
 갇힌 전하 배치(``trap``이 있는 목록, 멀티셀 M1)는 배치 추출을 ``write_trap_extraction``(batch-extract.json ``trap``),
 배치 카드를 SM1(``verify.cards_multicell``의 ``run_cards_trap``)로 바꾼다.
 스트링 간섭 배치(``interference``가 있는 목록, 멀티셀 M2)는 배치 추출을 ``write_interference_extraction``(batch-extract.json
-``interference``), 배치 카드를 SM2(``run_cards_interference``)로 바꾸고 아직 리포트는 만들지 않는다(간섭 리포트는 계획 mc-m2 할 일 9).
+``interference``), 배치 카드를 SM2(``run_cards_interference``)로 바꾼다.
 
 자식 프로세스 본체는 ``sim run --mesh-check``의 반분과 같은 ``pipeline.child_main``이다(모듈 수준이라 spawn이 import한다).
 작업은 큰 것부터 띄우고(LPT) ``threads``를 주지 않으면 돌고 있는 자식의 스레드 수를 띄울 때·끝날 때마다 공유 값으로 다시 나눠
@@ -599,7 +599,7 @@ def run_batch(
     배치 추출·카드는 trap 쪽(``write_trap_extraction``, SM1 카드)이다. 다른 비교 키와 함께 주면 ValueError다.
     ``interference``(``BatchSpec``의 같은 이름 필드)가 있으면 스트링 간섭 배치다: batch.json에
     ``interference: {pairs: [{reference, charged}], single, mirror, symmetric}``를 남기고 배치 추출·카드는
-    interference 쪽(``write_interference_extraction``, SM2 카드)이고 리포트는 없다. 다른 비교 키(trap 포함)와 함께 주면 ValueError다.
+    interference 쪽(``write_interference_extraction``, SM2 카드)이다. 다른 비교 키(trap 포함)와 함께 주면 ValueError다.
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
@@ -725,13 +725,12 @@ def run_batch(
             cards = _trap_cards(batch_dir)
         elif interference is not None:
             write_interference_extraction(batch_dir)
-            cards = _interference_cards(batch_dir)  # 리포트는 계획 mc-m2 할 일 9
+            cards = _interference_cards(batch_dir)
         else:
             write_batch_extraction(batch_dir)
             cards = run_cards_batch(batch_dir)
             write_verify_batch(batch_dir, cards)
-        if interference is None:
-            report = build_batch_report(batch_dir)
+        report = build_batch_report(batch_dir)
     except Exception as exc:
         meta["diagnostics"] = [f"배치 추출·카드·리포트 실패: {type(exc).__name__}: {' '.join(str(exc).split())}"]
     meta["provenance"]["wall_time_s"] = round(time.monotonic() - start, 3)
