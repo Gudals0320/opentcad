@@ -39,3 +39,22 @@ V_th는 testing.md §0.8 정전류(W_eff = 2π·채널 바깥 반지름, V_d = 0
 - 판정 목록은 `string-spacing.yaml`(자식 13: 단일 셀, WL 3 s20·30·60·120·240 nm의 epe·ppe, s30 epp·ppp)과 `string-wl5.yaml`(자식 7: 가운데 셀 거울 c2 eppee/eeppe, 끝 셀 거울 c0 ppeee/c4 eeepp, 대칭 c2 eepee. SM2-1a·1b·3은 해당 없음)이다.
 
 시험: SM2-1a…SM2-3은 `tests/multicell/test_sm2.py`(`-m slow -n 0`, jobs 2, `-k spacing` 약 45분, `-k wl5` 약 43분), SM2-4는 `tests/multicell/test_sm2_4.py`(slow, 약 3분), B′ 계단은 `tests/test_runner_string.py`(slow)다. 기본 묶음에는 생성기 시험(`tests/test_multicell_string.py`, DEVSIM 없음)과 예제 시험(`tests/test_examples_string.py`)만 둔다. WL 8 셀별 V_th(`string-wl8-cells.yaml`, jobs 1 약 2시간, 자식 최대 3.5 GiB)는 진단이라 시험에 넣지 않는다.
+
+## M3: 셀별 고정 전하 패턴
+
+WL 3 s30 접합형 스트링(M2 템플릿 MACARONI)에서 셀마다 상태를 바꿔 가며 셀 V_th를 읽는다. 상태 `STATES = (0.0, −3.33e18, −6.67e18, −1e19)` cm^-3(번호 0–3, 0 = 지움)은 질화막 고정 전하다. 패턴 코드는 WL 순서(아래 → 위, wl0이 source 쪽)의 상태 번호 숫자열이다. 셀 읽기는 `read:` 목표 풀이(셀마다 새 소자 + H-10b·B′ 재시작)다.
+
+| 번호 | 무엇 | 방법 | 한도 | 단위 | 방향 |
+|---|---|---|---|---|---|
+| SM3-1a | 읽기 대 스윕 V_th 차 | sweep 행 max\|읽기 V_th − 같은 셀 gate 스윕 V_th\| | 5e-5 | V | 상한 |
+| SM3-1b | 읽는 차례 V_th 차 | order 행 max(max_abs_diff), 읽는 차례만 다른 두 읽기의 셀 V_th 차 | 1e-9 | V | 상한 |
+| SM3-2 | 패턴 수(판정 집합) | 자식 행 수 ≥ 한도, V_th·ΔV_th 누락 0, 위치×상태 분포 count ≥ 1, 인접 상태 마진 모두 complete | 64 | 개 | 하한 |
+| SM3-3 | 병렬 = 순차(시험) | 부분 목록 16패턴 jobs 1 배치와 재계산을 판정 배치(jobs 2) 같은 자식과 바이트 대조 | 0 | 파일 | 바이트 같음 |
+| SM3-4 | 직교·M1·M2 불변(시험) | 1–6단계·M1·M2 결과 12입력, string3-s30-ppe sim run, trap-short 배치를 기준 대 최종 바이트 대조 | 0 | 파일 | 바이트 같음 |
+
+- 해당 없음: 목록에 `read_check`가 없으면 SM3-1a·1b, sweep·order 행이 없으면 그 카드, `pattern.judge`가 false면 SM3-2. batch.json·batch-extract.json을 못 읽으면 판정 못 함(passed False)이고 배치 종료 코드 4다. details.bound는 SM3-2 lower, 나머지 upper.
+- 패턴 집합: 판정 64 = 코드 `"000"`…`"333"` 사전순(`string-patterns.yaml`, 셀 192개). 부분 목록 16 `SEQ = ("000", "100", "200", "300", "010", "020", "030", "001", "002", "003", "111", "222", "333", "123", "321", "213")`(`string-patterns-seq.yaml`, 모든 위치에 모든 상태). 읽기 대조 목록은 `string-read-check.yaml`(자식 13).
+- 2026-12 실측(읽기 대조): SM3-1a 9.178e-6 V(한도 5e-5 V, 여유 5.45), SM3-1b 0 V(한도 1e-9 V).
+- 2026-12 실측(패턴): SM3-2 64패턴(하한 64), 누락 0. 인접 상태 마진 위치별 0.682–0.699 V, 전체 0.590–0.593 V. SM3-3 대조 대상 114개 differ 0, 할 일 10 단일 sim run 세 자식(read-123·231·312)과 판정 배치 자식 differ 0.
+- SM3-4: 기준 e5ba691 대 최종 496d4cd, 14입력 파일 316개 중 same 281, same-normalized 35, differ 0, 구조 덤프 differ 0. 정규화는 compare.py의 run.json 두 키, report.html 두 칸, batch.json 세 키만이다. SM2-4 slow 시험도 통과했다(2 passed).
+- 시험: 판정은 `MKL_NUM_THREADS=1 uv run pytest -m slow -n 0 tests/multicell/test_sm3.py -k check`(jobs 2, 4 passed 2401.5 s, 프로세스 트리 최대 2.867 GiB)와 `-m slow -n 2 --dist loadgroup tests/multicell/test_sm3.py -k "patterns or sequential"`(5 passed 8350.7 s: 판정 배치 8337.5 s jobs 2, 부분 목록 4126.1 s jobs 1을 함께, 트리 최대 3.049 GiB, 프로세스 하나 PeakPagedMemorySize64 최대 2.373 GiB). BATCH_TIMEOUT_S = 실측 × 1.5: string-read-check 3600 s, string-patterns 12507 s, string-patterns-seq 6190 s. pytest 9.2 + xdist 3.8에서 xdist_group은 적용되지 않고 워커 배정은 시험 정의 순서를 따른다.
