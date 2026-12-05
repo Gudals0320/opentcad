@@ -1,6 +1,6 @@
 """멀티셀 M3 카드 SM3-1a·SM3-1b·SM3-2(계획 mc-m3 할 일 7). devsim을 import하지 않는다.
 
-카드는 배치 폴더의 batch-extract.json(`results.batch_pattern`, format.md "패턴(pattern)"·"읽기 대조(read_check)")만 읽는다.
+카드는 배치 폴더의 batch-extract.json(`results.batch_pattern`·`results.batch_read_check`, format.md "패턴(pattern)"·"읽기 대조(read_check)")만 읽는다.
 SM3-1a(read_check): 값 = sweep 행 max |diff|(읽기 V_th − 같은 셀 gate 스윕 V_th). 행이 없으면 해당 없음, diff가 null인 행이 있으면 판정 못 함.
 SM3-1b(read_check): 값 = order 행 max(max_abs_diff)(읽는 차례만 다른 두 읽기의 셀 V_th 차). 행이 없으면 해당 없음.
 SM3-2(pattern, judge true일 때만): 값 = 패턴 수(자식 행 수), 한도는 하한이다. 통과 = 값 ≥ 한도, V_th·ΔV_th 누락 0,
@@ -16,7 +16,8 @@ from pathlib import Path
 
 from opentcad.results import ResultsError
 from opentcad.results.batch import load_batch_meta
-from opentcad.results.batch_pattern import PATTERN_KIND, READ_CHECK_KIND
+from opentcad.results.batch_pattern import PATTERN_KIND
+from opentcad.results.batch_read_check import READ_CHECK_KIND
 from opentcad.verify.card import Card, not_applicable, unjudged
 from opentcad.verify.cards_compare import scrub, write_verify_compare
 from opentcad.verify.cards_multicell import LOWER_BOUND, UPPER_BOUND
@@ -54,6 +55,11 @@ def _extract(batch_dir: Path, kind: str) -> dict:
     if not isinstance(doc, dict) or doc.get("kind") != kind:
         raise _Unjudged(f"batch-extract.json이 {kind} 형식이 아니다")
     return doc
+
+
+def _malformed(exc: Exception) -> str:
+    """batch-extract.json에 카드가 읽는 키·모양이 없을 때(SM2와 같은 규칙: 판정 못 함)."""
+    return (f"batch-extract.json에 필요한 항목이 없거나 모양이 다르다: {type(exc).__name__} {exc}")
 
 
 def _meta_block(batch_dir: Path, key: str, ids: tuple[str, ...]) -> tuple[dict | None, list[Card]]:
@@ -95,8 +101,11 @@ def run_cards_read_check(batch_dir: str | Path) -> list[Card]:
     cards = []
     for card_id, section, key, absent in (("SM3-1a", "sweep", "diff", "목록에 read_check.sweep이 없다"),
                                           ("SM3-1b", "order", "max_abs_diff", "목록에 read_check.order가 없다")):
-        rows = doc.get(section) or []
-        cards.append(_card_max(card_id, rows, key, batch_dir) if rows else not_applicable(CARDS_SM3, card_id, absent))
+        try:
+            rows = doc[section]
+            cards.append(_card_max(card_id, rows, key, batch_dir) if rows else not_applicable(CARDS_SM3, card_id, absent))
+        except (KeyError, TypeError) as exc:
+            cards.append(unjudged(CARDS_SM3, card_id, _malformed(exc)))
     return _with_bound(cards)
 
 
@@ -140,7 +149,10 @@ def run_cards_pattern(batch_dir: str | Path) -> list[Card]:
         doc = _extract(batch_dir, PATTERN_KIND)
     except _Unjudged as exc:
         return _with_bound([unjudged(CARDS_SM3, "SM3-2", str(exc))])
-    return _with_bound([_card_sm3_2(doc)])
+    try:
+        return _with_bound([_card_sm3_2(doc)])
+    except (KeyError, TypeError, IndexError) as exc:
+        return _with_bound([unjudged(CARDS_SM3, "SM3-2", _malformed(exc))])
 
 
 def write_verify_pattern(batch_dir: str | Path, cards: list[Card]) -> Path:

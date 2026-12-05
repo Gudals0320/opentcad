@@ -20,19 +20,19 @@ from opentcad.report.batch import (
     COMPARE_CSS,
     MISSING,
     MV_PER_V,
+    _batch_extract,
     _bound_card_row,
     _child_row,
     _finite,
     _headers,
-    _read_json,
     _scaled,
     _summary,
     _table,
     _value_cell,
 )
 from opentcad.report.html import CSS, MOSFET_CSS, _badge, _esc, _figure, _sci
-from opentcad.results import ResultsError
-from opentcad.results.batch_pattern import PATTERN_KIND, READ_CHECK_KIND
+from opentcad.results.batch_pattern import PATTERN_KIND
+from opentcad.results.batch_read_check import READ_CHECK_KIND
 
 PATTERN_PAGE = Template(_PAGE_HEAD + "$body\n" + _PAGE_CHILDREN)
 # 열이 많은 표: 좁은 열에서 한글 낱말이 글자마다 꺾이지 않게 한다(좁은 화면은 overflow-x 상자 안에서 가로로 민다).
@@ -41,6 +41,8 @@ UV_PER_V = 1e6
 STATS = ("mean", "std", "min", "max", "p05", "p50", "p95")  # 통계 표의 값 열(batch-extract.json stats 키, count 다음 순서)
 MARGIN_VALUES = ("max_low", "min_high", "margin", "v_read")  # 마진 표의 값 열(batch-extract.json 마진 키)
 ALL_POSITIONS = "전체"
+UNREADABLE = "batch-extract.json을 읽지 못함: "  # batch-extract.json을 못 읽은 까닭 앞에 붙인다
+KIND_MISMATCH = "{kind} 형식이 아니다"  # UNREADABLE 뒤에 붙는 까닭이라 파일 이름을 다시 쓰지 않는다
 FIGURES = {
     "vth_by_position": (figures_pattern.vth_by_position, "위치별 V_th 점·상자 그래프",
                         "WL 위치마다 셀 V_th(V). 상태마다 색과 표식이 다르다. 점은 그 위치의 셀이 그 상태인 패턴 하나이고 "
@@ -48,17 +50,6 @@ FIGURES = {
     "dvth_histogram": (figures_pattern.dvth_histogram, "상태별 ΔV_th 히스토그램",
                        f"상태마다 한 패널의 ΔV_th(mV) 분포(모든 위치). 구간 폭 {figures_pattern.BIN_MV:g} mV, n은 값의 수."),
 }
-
-
-def _extract(batch_dir: Path, kind: str) -> tuple[dict, str | None]:
-    """batch-extract.json(그 kind)과 못 읽은 까닭. 못 읽으면 빈 문서다(페이지는 카드 절과 빈 표로 만든다)."""
-    try:
-        doc = _read_json(batch_dir / "batch-extract.json")
-    except ResultsError as exc:
-        return {}, f"batch-extract.json을 읽지 못함: {exc.reason}"
-    if doc.get("kind") != kind:
-        return {}, f"batch-extract.json을 읽지 못함: {kind} 형식이 아니다"
-    return doc, None
 
 
 def _why(errors: list[str] | None) -> str:
@@ -149,14 +140,14 @@ def _children_table(extract: dict) -> str:
 
 def pattern_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
     """셀 패턴 배치(batch.json `pattern`) 페이지."""
-    extract, unreadable = _extract(batch_dir, PATTERN_KIND)
+    extract, unreadable = _batch_extract(batch_dir, PATTERN_KIND, KIND_MISMATCH)
     states = [s for s in (meta.get("pattern") or {}).get("states") or [] if _finite(s) is not None]
     legend = ", ".join(f"{k} = {_sci(conc)}" for k, conc in enumerate(states))
     shown = {error for row in extract.get("children") or [] for error in row["errors"]}  # 자식 표 까닭 칸에 보이는 문구
     body = [
         '<section id="pattern">', "<h2>셀 패턴 V_th 분포</h2>",
         f'<p class="sub">셀 V_th는 읽기(read) 실행의 정전류법 값이다. 상태 번호와 전하 conc(cm^-3): {_esc(legend)}.</p>',
-        *([f'<p class="note">{_esc(unreadable)}</p>'] if unreadable else []),
+        *([f'<p class="note">{_esc(UNREADABLE + unreadable)}</p>'] if unreadable else []),
         *(f'<p class="note">{_esc(error)}</p>' for error in extract.get("errors") or [] if error not in shown),
         _figures(extract), _stats_table(extract), _margin_table(extract), _diagnostic_table(extract), _children_table(extract),
         "</section>",
@@ -190,11 +181,11 @@ def _order_table(rows: list[dict]) -> str:
 
 def read_check_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
     """읽기 대조 배치(batch.json `read_check`) 페이지."""
-    extract, unreadable = _extract(batch_dir, READ_CHECK_KIND)
+    extract, unreadable = _batch_extract(batch_dir, READ_CHECK_KIND, KIND_MISMATCH)
     sweep, order = extract.get("sweep") or [], extract.get("order") or []
     body = [
         '<section id="read-check">', "<h2>읽기 대조</h2>",
-        *([f'<p class="note">{_esc(unreadable)}</p>'] if unreadable else []),
+        *([f'<p class="note">{_esc(UNREADABLE + unreadable)}</p>'] if unreadable else []),
         _sweep_table(sweep), _order_table(order), "</section>",
     ]
     return _page(batch_dir, meta, cards, f"읽기 대조 배치 · 스윕 대조 {len(sweep)}쌍 · 차례 대조 {len(order)}쌍", body)
