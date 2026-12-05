@@ -13,8 +13,9 @@ string-spacing(자식 13개, jobs 2): 배치 벽시계 2838 s(관문 실측), ``
 string-wl5(자식 7개, jobs 2): ``-k wl5`` 판정 한 번 2544 s(자식 564–654 s), 자식 최대 PeakPagedMemorySize64 2.86 GiB
 (2026-12 실측). 한도는 할 일 11 실측 벽시계 2573.7 s × 1.5의 올림으로 잡았다(아래 BATCH_TIMEOUT_S).
 string-read-check(자식 13개, jobs 2): ``-k check`` 판정 한 번 2401.5 s(자식 20–646 s), 프로세스 트리 최대 PeakPagedMemorySize64
-2.87 GiB(2026-12 실측). string-patterns(자식 64개, jobs 2)·string-patterns-seq(자식 16개, jobs 1)의 한도는
-아직 어림 × 1.5다(멀티셀 M3 할 일 12가 실측 × 1.5로 고친다).
+2.87 GiB(2026-12 실측). string-patterns(자식 64개, jobs 2)와 string-patterns-seq(자식 16개, jobs 1)는
+``-k "patterns or sequential"`` ``-n 2`` 판정 한 번에 함께 돌아 8350.7 s(배치 벽시계 8337.5 s·4126.1 s), 프로세스 트리
+최대 PeakPagedMemorySize64 2.37 GiB, 트리 작업 집합 합 최대 3.05 GiB(2026-12 실측).
 """
 
 from __future__ import annotations
@@ -39,10 +40,11 @@ JOBS = 2
 BATCH_JOBS = {"string-patterns-seq": 1}
 # 배치별 하위 프로세스 한도 = 2026-12 실측 벽시계(jobs 2: 1160 s, 1385 s, 458 s, 2838 s) × 1.5.
 # string-wl5 = 할 일 11 실측 벽시계 2573.7 s × 1.5의 올림(3861 s).
-# M3 배치 = 어림(string-read-check 3000 s, string-patterns 8600 s, string-patterns-seq 4800 s) × 1.5. 멀티셀 M3 할 일 12가 실측 × 1.5로 고친다.
+# M3 배치 = 2026-12 실측 batch.json provenance.wall_time_s(string-read-check 2399.6 s, string-patterns 8337.5 s,
+# string-patterns-seq 4126.1 s) × 1.5의 올림.
 BATCH_TIMEOUT_S = {
     "trap-long": 1740, "planar": 2080, "trap-short": 690, "string-spacing": 4257, "string-wl5": 3861,
-    "string-read-check": 4500, "string-patterns": 12900, "string-patterns-seq": 7200,
+    "string-read-check": 3600, "string-patterns": 12507, "string-patterns-seq": 6190,
 }
 PROC_FILE = "batch-proc.json"
 
