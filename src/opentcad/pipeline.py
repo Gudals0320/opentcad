@@ -45,10 +45,13 @@ def exit_code(run_status: str, cards: list[Card], mesh_half_failed: bool = False
 
 
 def failure_reason(sweep: dict) -> str | None:
-    """스윕 선언(run.json sweeps 항목)의 실패 까닭 한 마디. 읽기 항목은 `read(<실패 셀, ...>)`, 실패가 없으면 None."""
+    """스윕 선언(run.json sweeps 항목)의 실패 까닭 한 마디. 읽기 항목은 `read(<실패 셀, ...>)`이고 닿지 못한 V_read가 있으면
+    `<셀>@<V> V`를 이어 적는다(`read(wl1@0.69 V)`). 실패가 없으면 None."""
     failure = sweep["failure"] or {}
     if failure.get("reason") == READ:
-        return f"{READ}({', '.join(failure['details']['cells'])})"
+        details = failure["details"]
+        items = [*details["cells"], *(f"{a['cell']}@{a['bias']:g} V" for a in details.get("at", ()))]
+        return f"{READ}({', '.join(items)})"
     return failure.get("reason")
 
 

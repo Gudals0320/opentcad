@@ -392,6 +392,9 @@ def _run(args: argparse.Namespace) -> int:
             n_points = sum(r["n_points"] for r in results)
             line = (f"읽기 {sweep['name']}: {sweep['status']}, 셀 {n_ok}/{len(sweep['read']['cells'])}"
                     f"(평가 {n_points}점)")
+            if "at" in sweep["read"]:  # V_read 전류: 닿은 (셀, V_read) 수 / 셀 수 × V_read 수
+                n_at = sum(1 for r in results for a in r["at"] if a["status"] == "ok")
+                line += f", V_read {n_at}/{len(results) * len(sweep['read']['at'])}"
         else:
             line = f"스윕 {sweep['name']}: {sweep['status']}, {sweep['n_converged']}/{sweep['n_requested']}점"
         print(f"{line}  ({reason})" if reason else line)

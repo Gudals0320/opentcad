@@ -316,12 +316,17 @@ ok가 아닌 셀이 하나라도 있거나 `status`가 `ok`·`skipped`가 아닌
     "mu_ext": {"value", "gm", "point", "points", "vg"} | {"error"},
     "vth_max_gm": {"value", "points"} | {"error"}}},
  ["reads": {<읽기 항목 이름>: {"v_d": float,
-    "cells": [{"cell", "i_crit", "points": [int], "vth": {"value", "points": [k0, k1]} | {"error"}}]}}]}
+    "cells": [{"cell", "i_crit", "points": [int], "vth": {"value", "points": [k0, k1]} | {"error"},
+               ["at": [{"bias": float, "i_drain": float} | {"bias": float, "error": str}]]}]}}]}
 ```
 
 `reads`는 읽기 항목(위 "셀 읽기(read)")이 있는 실행에만 있고, 스윕만 있는 실행의 extract.json은 키 추가 전과 같다.
 읽기 항목은 `sweeps`에 들지 않고 `linear_sweep`이 될 수 없다. `cells`는 run.json `read.results`와 같은 차례다. `v_d`는 그 항목
 `bias`의 drain 값, `i_crit`는 run.json 셀 결과 값 그대로, `points`는 그 셀 평가점의 point 번호(평가점이 없으면 빈 목록)다.
+`at`은 그 셀 결과(run.json `read.results[]`)에 `at`이 있을 때만 있고(읽기 선언에 `at`이 없으면 키가 없다) 같은 차례의 V_read마다 한 항목이다.
+닿았으면(`status` `ok`) `{"bias", "i_drain"}`(A, run.json 값 그대로), 아니면 `{"bias", "error": <status>}`
+(`skipped`·`min_step`·`max_retries`)이다. V_th 값은 `at`과 무관하다. 리포트 "셀 읽기" 표는 V_read마다 `I_d @ <V> V` 칸을 더하고,
+`sim run`의 읽기 줄은 `, V_read <닿은 수>/<셀 수 × V_read 수>`를 더한다.
 셀 `vth`는 그 평가점 행을 셀 전압 오름차순으로 정렬해 `threshold_voltage(V, I_drain, i_crit)`로 구한 값이고 `points`는 보간에 쓴
 두 점의 point 번호다. 셀 결과 `status`가 ok가 아니면 `{"error": "<status>: <failure.reason>"}`이고, ok인데 정의를 만족하지 못하면
 다른 양과 같이 `{"error": <사유 문구>}`다. 단일 실행 카드 S3-4는 값이 나온 셀 `vth.points`도 판정 점에 더한다(키 `<항목>#<point>`).

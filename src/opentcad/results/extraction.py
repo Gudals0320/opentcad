@@ -370,8 +370,13 @@ def _extract_read(run: Run, decl: Mapping) -> dict:
     for result in decl["read"]["results"]:
         span = result["points"]
         points = [] if span is None else [int(p) for p in point[(point >= span[0]) & (point <= span[1])]]
-        cells.append({"cell": result["cell"], "i_crit": result["i_crit"], "points": points,
-                      "vth": _cell_vth(run, decl, result)})
+        cell = {"cell": result["cell"], "i_crit": result["i_crit"], "points": points, "vth": _cell_vth(run, decl, result)}
+        if "at" in result:  # V_read 전류(format.md "셀 읽기(read)"): 닿았으면 i_drain, 아니면 그 status
+            cell["at"] = [
+                {"bias": a["bias"], "i_drain": a["i_drain"]} if a["status"] == "ok" else {"bias": a["bias"], "error": a["status"]}
+                for a in result["at"]
+            ]
+        cells.append(cell)
     v_d = float((decl.get("bias") or {}).get(run.device["roles"]["drain"], 0.0))
     return {"v_d": v_d, "cells": cells}
 
