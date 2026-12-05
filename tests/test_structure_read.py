@@ -14,6 +14,7 @@ import yaml
 
 from opentcad import cli
 from opentcad.structure import StructureError, load_batch, load_structure
+from opentcad.structure.validate import validate_structure
 from test_structure import DEL, apply_edits, base, base2d, issues_of
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +22,8 @@ READ = ROOT / "tests" / "data" / "multicell" / "string3-read.yaml"
 EXAMPLES = ["examples/multicell/string3-s30-ppe.yaml", "examples/mosfet2d.yaml", "examples/diode1d.yaml"]
 # 고치기 전(read 도입 전) 덤프의 solve 항목 키 순서.
 SWEEP_KEYS = ["name", "sweep", "bias", "extract_vth_ss"]
+# at(V_read) 없는 M3 읽기 예제: 덤프(run.json structure와 같은 호출)에 at 키가 없어야 한다
+READ_EPE = ROOT / "examples" / "multicell" / "string3-s30-read-epe.yaml"
 
 
 def string3_read() -> dict:
@@ -91,3 +94,33 @@ def test_목록_파일의_읽기_자식을_거부한다(tmp_path):
     assert [(i.loc, "읽기(read) solve 자식은 pattern·read_check 목록에서만" in i.message) for i in exc.value.issues] == [
         ("children.0", True)
     ]
+
+
+def test_읽기_at을_받아_덤프에_남긴다():
+    structure = validate_structure(apply_edits(string3_read(), {"solve.0.read.at": ["0.5 V", "0.75 V", "1 V"]}), "t.yaml")
+    assert structure.solve[0].read.at == [0.5, 0.75, 1.0]
+    for dump in (structure.model_dump(), structure.model_dump(mode="json", by_alias=True)):
+        assert list(dump["solve"][0]["read"]) == ["cells", "start", "at"]
+        assert dump["solve"][0]["read"]["at"] == [0.5, 0.75, 1.0]
+
+
+def test_at_없는_읽기_덤프에_at_키가_없다():
+    structure = load_structure(READ_EPE)
+    for dump in (structure.model_dump(), structure.model_dump(mode="json", by_alias=True)):
+        reads = [entry["read"] for entry in dump["solve"] if "read" in entry]
+        assert reads and [list(read) for read in reads] == [["cells", "start"]] * len(reads)
+
+
+# (id, at, 기대 loc, 메시지 조각): 순서·중복은 ReadSpec 검사(위치 solve.0.read, 메시지에 at.<j>), 형·빈 목록은 스키마
+AT_REJECTIONS = [
+    ("내림차순", ["2 V", "1.7 V"], "solve.0.read", "at.1"),
+    ("같은-값", ["1.7 V", "1.85 V", "1.85 V"], "solve.0.read", "at.2"),
+    ("빈-목록", [], "solve.0.read.at", ""),
+    ("단위-없음", ["1.7 V", 2], "solve.0.read.at.1", ""),
+]
+
+
+@pytest.mark.parametrize("at, loc, word", [pytest.param(a, loc, w, id=i) for i, a, loc, w in AT_REJECTIONS])
+def test_at_거부_위치(at, loc, word):
+    issues = issues_of(apply_edits(string3_read(), {"solve.0.read.at": at}))
+    assert any(issue.loc == loc and word in issue.message for issue in issues), issues

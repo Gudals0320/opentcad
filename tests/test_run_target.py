@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import math
 
-from opentcad.run.target import SETTINGS, crossing_estimate, find_crossing
+from opentcad.run.sweep import RampResult
+from opentcad.run.target import SETTINGS, crossing_estimate, find_crossing, read_currents
 
 I_TARGET = 5e-7  # A
 V0 = 1.6  # V, 해석 교차
@@ -109,3 +110,41 @@ def test_flat_curve_without_crossing_hits_max_points():
 def test_same_input_gives_same_points():
     # (h) 결과는 전류 값에만 달린다(R16)
     assert _solve(_concave, V0 - 0.2).points == _solve(_concave, V0 - 0.2).points
+
+
+def _fake_ramp(fail: dict[float, float]):
+    """가짜 ``ramp_to``: v가 ``fail``에 있으면 그 값(last_converged_bias)에서 멈춘 실패, 아니면 닿아 합성 곡선 전류. 호출 기록을 함께 준다."""
+    current = _curve(_exponential)
+    calls: list[tuple[float, float]] = []
+
+    def ramp_to(v_from: float, v: float):
+        calls.append((v_from, v))
+        if v in fail:
+            last = fail[v]
+            failure = {"target_bias": v, "last_converged_bias": last, "last_step": abs(v - last) / 2, "attempts": 2, "reason": "min_step"}
+            return RampResult(status="failed", failure=failure), None
+        return RampResult(points=[(0, v)]), current(v)
+
+    return ramp_to, calls, current
+
+
+def test_read_currents_all_reached_moves_in_order():
+    # (i) 식 T6: 모두 닿으면 다음 출발은 앞 V_read, 항목은 at 차례
+    ramp_to, calls, current = _fake_ramp({})
+    at = [V0 - 0.1, V0, V0 + 0.15]
+    rows = read_currents(ramp_to, V0 + 0.004, at)
+    assert calls == [(V0 + 0.004, at[0]), (at[0], at[1]), (at[1], at[2])]
+    assert rows == [{"bias": v, "status": "ok", "i_drain": current(v), "failure": None} for v in at]
+
+
+def test_read_currents_continues_from_last_converged_bias_after_failure():
+    # (j) 식 T6: 닿지 못하면 그 항목은 실패, 다음 V_read는 failure의 last_converged_bias에서 옮긴다
+    at = [V0 - 0.1, V0, V0 + 0.15]
+    last = (at[0] + at[1]) / 2
+    ramp_to, calls, current = _fake_ramp({at[1]: last})
+    rows = read_currents(ramp_to, V0, at)
+    assert [c[0] for c in calls] == [V0, at[0], last]
+    assert [c[1] for c in calls] == at
+    assert [r["status"] for r in rows] == ["ok", "min_step", "ok"]
+    assert (rows[1]["i_drain"], rows[1]["failure"]["last_converged_bias"]) == (None, last)
+    assert rows[2]["i_drain"] == current(at[2])

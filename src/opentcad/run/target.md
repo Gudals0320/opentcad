@@ -149,3 +149,47 @@ a·b를 직접 본다.
 | string5-s30-read-ppeee.read | wl0 | 1.764230180 | 1.764239178 | -0.00900 |
 | SM3-1a 값, 절대 차 최대 (V) | | | | 9.178e-06 |
 | SM3-1b 값 (V) | | | | 0 |
+
+## V_read 전류
+
+읽기 항목에 V_read 목록 `at`(구조 파일 `read.at`, 모든 셀에 같은 목록)이 있으면 셀 목표 풀이 뒤 같은 소자에서 V_read마다 drain 전류를 잰다.
+`read_currents(ramp_to, start, at)`는 DEVSIM을 모른다. 호출한 쪽의 `ramp_to(v_from, v)`가 셀 전극을 v_from에서 v로 옮겨
+(`sweep.ramp`, 스윕과 같은 반분 재시도, min_step·max_retries는 solver 값) (`RampResult`, 닿으면 I_d 아니면 None)을 돌려준다.
+
+**식 T6** (V_read 경로). at = [v_1 < v_2 < … < v_n](엄격히 오름차순, 경로가 한 가지로 정해지게), V_last = 목표 풀이의 마지막 평가 전압.
+
+    v_from,1 = V_last
+    (R_j, I_j) = ramp_to(v_from,j, v_j)
+    v_from,j+1 = v_j                               (R_j가 ok)
+               = R_j.failure.last_converged_bias   (R_j가 실패)
+
+- 목표 풀이가 ok일 때만 이 경로를 탄다. 아니면 모든 항목이 `skipped`(i_drain·failure null)다.
+- 닿지 못한 V_read의 항목은 status = ramp failure reason(`min_step`·`max_retries`), failure = ramp failure dict다. `ramp`는 반분 중간 점까지
+  옮긴 뒤 실패하고 해는 그 전압의 수렴 값으로 남으므로 다음 V_read는 `last_converged_bias`에서 옮긴다.
+- 셀마다 재시작하지 않는다. 재시작은 V_read 하나에 WL6에서 약 160 s다(아래 표).
+- 시도는 solver_log에만 point 빈 칸으로 남고 iv 행·점 번호를 만들지 않는다. 그래서 셀 V_th(식 T3의 평가점)와 `n_converged`가 그대로다.
+- 결과는 전류 값에만 달린다(시간·스레드 수·난수를 쓰지 않는다).
+
+V_read 전류는 검증 카드 밖의 진단 값이다(results/format.md "셀 읽기(read)").
+
+### 계획 단계 실측(mc-m3d 계획, 2026-12-05, DEVSIM 2.12.0, MACARONI 스트링 s30, MKL 스레드 1)
+
+표 T-3은 같은 소자 경로로 닿은 V_read 전류를 두 기준과 견준 것이다. 셀 재시작 = 새 소자에서 그 셀 = V_read로 H-10b + B′ 재시작 → drain ramp
+→ solve 한 번(경로 이력 없음). 스윕 = M3 보존 스윕 출력의 iv에서 같은 셀 전압 행.
+
+| 구조 | 비교 | 쌍 | 최대 상대 차 |
+|---|---|---|---|
+| WL6 P E E P P E | 경로 대 셀 재시작: 셀 6개 × 0.69 V, wl0·wl1 × 0.59·0.79 V | 10 | 0 (비트 같음) |
+| WL3 상태 4 (P3 E P2) | 경로 대 셀 재시작: 셀 3 × V_read 3(−0.0786, 0.6343, 1.3474 V) | 9 | 0 |
+| WL3 string3-s30-read-epe | 경로 대 셀 재시작: wl1 1.65 V | 1 | 0 |
+| WL1 string1-s30-read-p | 경로 대 셀 재시작: 1.70·1.85·2.00 V | 3 | 0 |
+| 위 넷 합 | 경로 대 셀 재시작 | 23 | 0 |
+| WL3 epe · WL1 p | 경로 대 스윕 iv 같은 전압 행(1.50·1.65·1.80 V, 1.70·1.85·2.00 V) | 6 | 0 |
+| WL3 epe · WL1 p | V_read를 붙인 실행의 셀 V_th 대 V_read 없는 읽기 셀 V_th | 4셀 | 0 |
+
+- 재시작(112–117 Newton 반복)과 경로(5–25 반복)는 반복 수가 달라도 drain 전류가 비트까지 같다. 목표 풀이 경로로 닿은 V_read 전류에
+  떠 있는 몸체 이력이 없다.
+- V_read ramp는 모두 반분 없이 solve 한 번에 닿았다(가장 큰 걸음 P 셀 1.751 → 0.59 V, P3 셀 1.748 → −0.0786 V, 19–25 반복).
+- 비용(WL6, 111,505 노드, jobs 2): 셀당 V_read 셋 약 68 s(첫 V_read 39–45 s·17–19 반복, 다음 둘 13–15 s·5–6 반복). 같은 셀의 재시작은
+  144 s, 목표 풀이는 39 s이고 V_read 셋이 자식 벽시계의 약 25%다. WL3 상태 4는 셀당 약 50 s, WL1은 7.9 s다.
+- 예시 전류(WL6 0.69 V, I_crit 5.236e-7 A): P 셀 8.15e-10·1.52e-9 A, E 셀 9.25e-6 A.

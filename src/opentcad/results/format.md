@@ -180,16 +180,19 @@ solver_log 행은 그 마지막 전극이 목표에 닿는 시도다. 고정 바
 
 ### 셀 읽기(read)
 
-구조 파일 solve 항목이 `sweep` 대신 `read: {cells, start}`를 쓰면 그 항목은 격자 스윕이 아니라 셀(WL)마다의 V_th 목표 풀이다
+구조 파일 solve 항목이 `sweep` 대신 `read: {cells, start[, at]}`를 쓰면 그 항목은 격자 스윕이 아니라 셀(WL)마다의 V_th 목표 풀이다
 (run/target.md). `run.json` `sweeps[]`의 그 항목은 스윕 항목과 같은 키를 갖되 `contact`·`from`·`to`·`step`·`n_requested`·`segments`가
 null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 그대로다(읽는 셀을 포함한 WL의 통과 전압과 drain).
 
 ```
-"read": {"cells": [셀 이름], "start": [셀마다 시작 gate 전압 V],
-         "results": [{"cell", "status", "i_crit", "points": [첫, 끝] | null, "n_points", "failure": null | {...}}]}
+"read": {"cells": [셀 이름], "start": [셀마다 시작 gate 전압 V], "at": [V_read V],
+         "results": [{"cell", "status", "i_crit", "points": [첫, 끝] | null, "n_points", "failure": null | {...},
+                      "at": [{"bias": V, "status", "i_drain": A | null, "failure": null | {...}}]}]}
 ```
 
-`results`는 항목이 끝날 때 채우며(그 전에는 빈 목록) `cells`와 같은 차례다.
+`results`는 항목이 끝날 때 채우며(그 전에는 빈 목록) `cells`와 같은 차례다. `at`은 구조 파일 `read.at`(모든 셀에 같은 V_read 목록,
+엄격히 오름차순)이 있을 때만 선언과 셀 결과 양쪽에 있다. 셀 결과의 `at`은 선언 `at`과 같은 차례·길이다. `at`이 없는 구조 파일이면
+두 키가 모두 없고 run.json은 바이트 그대로다.
 
 순서:
 
@@ -200,7 +203,11 @@ null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 �
 4. 그 상태(셀 = `start`)에서 한 번 풀어 그 셀의 첫 평가점으로 저장한다. 그다음 목표 풀이(`find_crossing`, run/target.md 식 T1–T4)가
    고르는 전압마다 셀 전극을 지금 전압에서 그 전압으로 옮겨(스윕과 같은 반분 재시도, `min_step`·`max_retries`는 solver 값) 풀고
    평가점 하나를 저장한다. 반분 중간 시도와 그 전압에 닿지 못한 시도는 solver_log에만 `point` 빈 칸으로 남는다.
-5. 다음 solve 항목은 스윕과 같이 보관한 0 V 열평형 해에서 점 0부터 푼다.
+5. V_read(`at`이 있을 때만, run/target.md 식 T6): 목표 풀이가 `ok`이면 같은 소자에서 마지막 평가 전압부터 `at` 차례로 셀 전극을
+   옮겨(순서 4와 같은 반분 재시도) 닿으면 drain 전류를 셀 결과 `at` 항목의 `i_drain`에 적는다. 닿지 못하면 다음 V_read는 그 실패의
+   `last_converged_bias`에서 옮긴다. 셀마다 재시작하지 않는다. iv.csv 행과 점 번호는 만들지 않는다(셀 V_th의 보간 점 집합과
+   `n_converged`가 그대로다). 시도는 모두 solver_log에 그 항목 이름, `point` 빈 칸, `contact` = 셀, `bias` = 시도 전압 행으로 남는다.
+6. 다음 solve 항목은 스윕과 같이 보관한 0 V 열평형 해에서 점 0부터 푼다.
 
 점 번호: 점 0은 열평형이고, 평가점은 셀 차례·평가 차례로 1부터 이어 센다. 셀 결과의 `points`는 그 셀 평가점의 [첫, 끝] 점 번호
 (평가점이 없으면 null), `n_points`는 그 수다. iv.csv에는 점 0 행과 평가점 행이 있고, 평가점 행의 `V_<c>`는 `bias`에서 읽는 셀만
@@ -209,7 +216,9 @@ null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 �
 셀 V_th 값은 run.json에 없다. 그 셀 평가점 행을 셀 전압 오름차순으로 정렬해 `extraction.threshold_voltage(V, I_drain, i_crit)`로
 구한다(run/target.md 식 T3).
 
-필드는 점 0만 저장한다(`field_points` = [0]). 평가점은 iv.csv 행과 solver_log 행만 있다.
+필드는 점 0만 저장한다(`field_points` = [0]). 평가점은 iv.csv 행과 solver_log 행만 있다. V_read 전류는 run.json `at` 항목에만 있다.
+
+V_read 전류는 검증 카드(verify.json) 밖의 진단 값이다. 카드는 셀 V_th와 스윕 값만 판정하고 `at`을 읽지 않는다.
 
 실패 규칙: 한 셀이 실패해도 나머지 셀을 읽는다. 셀 결과의 `status`와 `failure`는 아래와 같다.
 
@@ -221,8 +230,17 @@ null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 �
 | `solve_failed` | 평가점에 닿지 못했다 | `{reason, bias[, details]}`. `bias`는 닿지 못한 전압, `details`는 셀 전극 ramp의 스윕 failure 꼴 dict(첫 평가점 solve가 수렴하지 않은 경우에는 없다) |
 | `non_monotonic`·`nonpositive_current`·`max_points` | 목표 풀이가 멈추지 못했다(run/target.md "실패") | `{reason, bias}`. `bias`는 마지막 평가점 전압 |
 
-ok가 아닌 셀이 하나라도 있으면 그 항목의 `status`는 failed, `failure.reason`은 `"read"`이고(위 "run.json"의 failure) 실행 `status`도
-failed다. 실패한 셀의 평가점 행은 그때까지 저장한 것이 남는다. 점 0이 수렴하지 않고 열평형을 다시 풀어도 안 되면 스윕과 같이
+셀 결과 `at` 항목의 `status`·`i_drain`·`failure`는 아래와 같다. 셀 `status`와 평가점(셀 V_th)은 V_read와 무관하게 위 표 그대로다.
+
+| `at` 항목 `status` | 뜻 | `i_drain` | `failure` |
+| --- | --- | --- | --- |
+| `ok` | 그 V_read에 닿았다 | drain 전류(A, iv.csv `I_<drain>`과 같은 값) | null |
+| `skipped` | 셀 목표 풀이가 `ok`가 아니라 재지 않았다 | null | null |
+| `min_step`·`max_retries` | 그 V_read에 닿지 못했다(순서 5) | null | 스윕 failure와 같은 `{target_bias, last_converged_bias, last_step, attempts, reason}` |
+
+ok가 아닌 셀이 하나라도 있거나 `status`가 `ok`·`skipped`가 아닌 `at` 항목이 하나라도 있으면 그 항목의 `status`는 failed,
+`failure.reason`은 `"read"`이고(위 "run.json"의 failure) 실행 `status`도 failed다. `failure.details`는 `{"cells": [ok가 아닌 셀]}`이고
+(셀 실패가 없으면 빈 목록) 닿지 못한 V_read가 있을 때만 `"at": [{"cell", "bias"}]`(셀 차례·at 차례)을 더한다. 실패한 셀의 평가점 행은 그때까지 저장한 것이 남는다. 점 0이 수렴하지 않고 열평형을 다시 풀어도 안 되면 스윕과 같이
 `failure.reason`이 `"equilibrium"`이고 `results`는 빈 목록이다. 마지막 셀의 재시작이 실패하면 다음 solve 항목이 쓸 0 V 열평형을
 다시 푼다(solver_log `equilibrium` 행이 더 생긴다. 재시작이 실패한 스윕과 같다).
 
