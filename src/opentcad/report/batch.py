@@ -1404,14 +1404,17 @@ SPACING_FIGURE = "interference_vs_spacing"  # 그림 상자 id `fig-<키>`
 PAIR_VALUES = (("spacing", NM_PER_CM), ("vth_ref", 1.0), ("vth", 1.0), ("dvth", MV_PER_V))
 
 
-def _interference_extract(batch_dir: Path) -> tuple[dict, str | None]:
-    """batch-extract.json(kind `interference`)과 못 읽은 까닭. 못 읽으면 빈 문서다(페이지는 카드 절과 빈 표로 만든다)."""
+def _batch_extract(batch_dir: Path, kind: str) -> tuple[dict, str | None]:
+    """batch-extract.json(그 kind)과 못 읽은 까닭. 못 읽으면 빈 문서다(페이지는 카드 절과 빈 표로 만든다).
+
+    간섭 페이지와 셀 패턴·읽기 대조 페이지(`report.batch_pattern`)가 같이 쓴다.
+    """
     try:
         doc = _read_json(batch_dir / "batch-extract.json")
     except ResultsError as exc:
         return {}, exc.reason
-    if doc.get("kind") != INTERFERENCE_KIND:
-        return {}, f"batch-extract.json이 {INTERFERENCE_KIND} 형식이 아니다"
+    if doc.get("kind") != kind:
+        return {}, f"batch-extract.json이 {kind} 형식이 아니다"
     return doc, None
 
 
@@ -1515,7 +1518,7 @@ def _superposition_table(entries: list[dict]) -> str:
 
 
 def _interference_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
-    extract, unreadable = _interference_extract(batch_dir)
+    extract, unreadable = _batch_extract(batch_dir, INTERFERENCE_KIND)
     rows = [row for row in extract.get("pairs") or [] if isinstance(row, dict)]
     groups = extract.get("groups") or []
     by_id = {c["id"]: c for c in cards}

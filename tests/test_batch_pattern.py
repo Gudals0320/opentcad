@@ -23,12 +23,11 @@ from opentcad.multicell.patterns import codes, pattern_rule, write_pattern_batch
 from opentcad.multicell.string import MACARONI, StringRule, string_yaml
 from opentcad.results.batch_pattern import (
     PATTERN_KIND,
-    READ_CHECK_KIND,
     extract_pattern,
-    extract_read_check,
     summary_stats,
     write_pattern_extraction,
 )
+from opentcad.results.batch_read_check import READ_CHECK_KIND, extract_read_check
 from opentcad.structure import PatternEntry, ReadCheckEntry, StructureError, load_batch
 from opentcad.structure.batch import PATTERN_CONFLICT, READ_CHECK_CONFLICT, READ_CHILD_REJECT
 

@@ -70,7 +70,8 @@ from opentcad.results.batch import (
     write_trap_extraction,
     write_width_extraction,
 )
-from opentcad.results.batch_pattern import write_pattern_extraction, write_read_check_extraction
+from opentcad.results.batch_pattern import write_pattern_extraction
+from opentcad.results.batch_read_check import write_read_check_extraction
 from opentcad.run.runner import OutputDirExistsError
 from opentcad.structure import BatchChild, CompareEntry, ReferenceDir, Structure, mosfet_geometry
 from opentcad.structure.batch import (

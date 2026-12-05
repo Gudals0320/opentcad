@@ -18,7 +18,8 @@ from opentcad import batch
 from opentcad.multicell.patterns import codes, pattern_rule
 from opentcad.multicell.string import MACARONI, string_structure
 from opentcad.results import load_batch_meta
-from opentcad.results.batch_pattern import write_pattern_extraction, write_read_check_extraction
+from opentcad.results.batch_pattern import write_pattern_extraction
+from opentcad.results.batch_read_check import write_read_check_extraction
 from opentcad.verify.cards_pattern import CARDS_SM3, run_cards_pattern, run_cards_read_check, write_verify_pattern
 
 STATES = (0.0, -3.33e18, -6.67e18, -1e19)  # 판정 패턴 집합(상태 번호 0–3)

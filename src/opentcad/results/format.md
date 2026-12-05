@@ -759,7 +759,7 @@ batch.json에는 `read_check: {"sweep": [{"read", "sweep"}], "order": [[a, b]]}`
 | `두 자식의 읽기 cells 집합이 다르다` | order 쌍의 읽기 cells 집합이 다르다 |
 | `name·solve·device.gate 밖에서 두 자식 구조가 다르다: <키 경로>` | 두 구조 dump가 다르다(charges conc 포함) |
 
-`write_read_check_extraction`이 `extract_read_check`의 결과를 `batch-extract.json`에 원자적으로 쓴다.
+`write_read_check_extraction`(`opentcad.results.batch_read_check`)이 `extract_read_check`의 결과를 `batch-extract.json`에 원자적으로 쓴다.
 
 ```
 {"schema_version": 1, "kind": "read_check",
