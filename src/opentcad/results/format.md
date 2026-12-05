@@ -718,6 +718,7 @@ batch.json에는 `pattern: {"states": [float], "judge": bool}`이 남는다. 자
 | `WL '<wl>' conc <c>가 states에 없다` | WL conc가 어느 상태와도 상대 1e-9 안에 없다 |
 | `첫 자식과 charges conc·name·solve·device.gate 밖에서 다르다: <키 경로>` | 첫 읽기 자식과 구조 dump가 다르다 |
 | `패턴 '<코드>'이 '<레이블>'과 겹친다` | 같은 코드의 자식이 둘이다 |
+| `읽기 at이 첫 자식과 다르다` | 읽기 `read.at`(V_read 목록)이 첫 읽기 자식과 다르다(한쪽만 at이 있어도 다르다) |
 
 기준 패턴 p_k(식 S10a)가 목록에 없어도 거부하지 않는다(추출이 null과 까닭을 낸다).
 
@@ -729,10 +730,16 @@ batch.json에는 `pattern: {"states": [float], "judge": bool}`이 남는다. 자
  "positions": [{"cell", "vth": {"<상태 번호>": stats}, "dvth": {"<상태 번호>": stats}}],
  "states_summary": {"vth": {"<상태>": stats}, "dvth": {"<상태>": stats}},
  "margin": {"positions": [{"cell", "pairs": [m]}], "all": [m]},
- "mirror": {"pairs": int, "diff": stats} | null, "superposition": {"count": int, "residual": stats} | null, "errors": [str]}
+ "mirror": {"pairs": int, "diff": stats} | null, "superposition": {"count": int, "residual": stats} | null,
+ ["vread": {"at": [V], "unit": str | null, "positions": [{"cell", "i": {"<상태>": [stats … at 차례]}}],
+            "states_summary": {"<상태>": [stats … at 차례]}, "pairs": [r]},]
+ "errors": [str]}
 stats = {"count", "n_missing", "min", "max", "mean", "std", "p05", "p25", "p50", "p75", "p95"}
 m = {"low": i, "high": i+1, "max_low", "min_high", "margin": min_high − max_low, "v_read": (min_high + max_low)/2, "complete": bool}
+r = {"at": V, "low": i, "high": i+1, "min_low", "max_high", "ratio", "n_low", "n_low_on", "n_high", "n_high_off"}
 ```
+
+`vread`가 있으면 `children` 행마다 `n_points` 다음에 `"i_read": [[A | null … at 차례] … 셀 차례] | null`이 붙는다.
 
 - `children`: batch.json `children` 순서(목록 순서). `cells`는 첫으로 읽힌 자식 run.json `device.cells`이고 모든 목록은 이 차례다.
   `code`는 자식 run.json `structure`의 WL conc를 states에 맞춘 코드(못 맞추면 null). 셀 `vth`·`i_crit`·`n_points`(평가점 수)는
@@ -752,9 +759,25 @@ m = {"low": i, "high": i+1, "max_low", "min_high", "margin": min_high − max_lo
   V_th(c, k) − V_th(뒤집은 c, n−1−k) stats. `pairs`는 쌍 수. 쌍이 없으면 null.
 - `superposition`(진단): 셀 k 말고 지움이 아닌 셀이 둘 이상인 (c, k)마다 잔차 = ΔV_th(c, k) − Σ_j ΔV_th(q_kj, k)
   (q_kj = 셀 k와 j만 c와 같고 나머지가 0인 코드). 항이 하나라도 없으면 뺀다. `count`는 계산한 잔차 수, 하나도 없으면 null.
+- `vread`(V_read 전류, multicell/string.md 식 S11): 자식 run.json 읽기 선언에 `read.at`이 있는 자식이 하나라도 있을 때만 있다.
+  at이 있는 자식이 없으면 `vread` 키도 자식 행의 `i_read` 키도 없다(at 없는 배치의 batch-extract.json은 이 키를 더하기 전과 같다).
+  `at`과 `unit`은 batch.json `children` 차례로 at이 있는 첫 자식의 run.json `read.at`과 `units.terminal_current`(원통 스트링은 `A`)다.
+  자식 `i_read`는 셀(`cells` 차례) × at 차례의 drain 전류로, 자식 extract.json `reads` 셀 `at`의 `i_drain`이다.
+  자식 at이 `vread.at`과 다르거나 없으면 `i_read`는 null이고 까닭 `<레이블>: 읽기 at이 vread.at과 다르다(<V>, … V)`·
+  `<레이블>: 읽기 at이 없다`가 `errors`에 든다(목록 검사가 거부하므로 손으로 고친 폴더에서만 생긴다).
+  못 구한 전류(`at` 항목이 `error`, 셀 `at`이 없거나 전압이 다름)는 null이고 까닭 `<레이블> <셀> V_read <V> V: <까닭>`이 든다
+  (닿지 못한 V_read는 status, V_th가 실패한 셀은 `skipped`). 셀이 reads에 없거나 extract.json을 못 읽으면 전류는 null이고 까닭은 V_th 쪽 하나다.
+  `positions`·`states_summary`는 i_read가 있고 코드가 있는 자식만으로 V_read마다(at 차례 목록) 위 stats를 낸다.
+  `pairs`는 at 차례 × 상태 쌍 (i, i+1) 차례이고 모든 위치를 합친다. `min_low` = 상태 i 셀 전류의 min, `max_high` = 상태 i+1 셀 전류의 max
+  (null은 빼고, 값이 없으면 null). `ratio` = min_low/max_high(식 S11a)이고 둘 중 null이거나 max_high ≤ 0이거나 몫이 유한하지 않으면 null이다
+  (JSON에 NaN·inf가 없다). `n_low`·`n_high`는 전류가 있는 셀 수, `n_low_on` = 상태 i 셀 가운데 I ≥ 그 셀 `i_crit`인 수,
+  `n_high_off` = 상태 i+1 셀 가운데 I < 그 셀 `i_crit`인 수(식 S11b, `i_crit`가 null인 셀은 세지 않는다).
+  min·max·셈과 stats는 자식 순서와 무관하다(`vread`는 batch.json `children` 순서를 바꿔도 바이트가 같다).
 - `errors`: 자식 `errors`를 차례로 잇고 배치 수준 까닭(WL 목록을 읽은 자식이 없다, 같은 코드의 자식이 둘이다: 앞 자식을 쓴다)을 더한다.
 
-batch.json의 `pattern`이 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다. 카드·리포트는 아직 없다.
+batch.json의 `pattern`이 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다. 판정 카드 SM3-2는
+`verify/cards_pattern.py`, report.html 패턴 절(`vread`가 있으면 "V_read 전류" 표: V_read마다 상태 쌍의 min I(low), max I(high), 비,
+켜짐·꺼짐 판별 수)은 `report/batch_pattern.py`가 쓴다.
 
 ### 읽기 대조(read_check)
 

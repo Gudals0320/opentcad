@@ -1,7 +1,7 @@
 """셀 패턴(pattern) batch-extract.json(format.md "패턴(pattern)")과 읽기 자식 셀 값 읽기(읽기 대조 ``results.batch_read_check``도 쓴다).
 
 값은 batch.json과 자식 run.json(structure·device)·extract.json(읽기 자식 ``reads``)에서만 읽는다.
-ΔV_th와 마진은 multicell/string.md 식 S10a·S10b다. devsim을 쓰지 않고, 시각·호스트·절대 경로를 넣지 않는다(E-4).
+ΔV_th와 마진은 multicell/string.md 식 S10a·S10b, V_read 전류 비와 I_crit 판별 수(`vread`)는 식 S11a·S11b다. devsim을 쓰지 않고, 시각·호스트·절대 경로를 넣지 않는다(E-4).
 분포 통계는 값을 정렬한 뒤 계산하므로 batch.json 자식 순서와 무관하다.
 """
 
@@ -75,6 +75,42 @@ def _cell_value(cells: dict[str, dict], cell: str) -> tuple[float | None, float 
     return v, _number(value.get("i_crit")), len(value.get("points") or []), None
 
 
+def _cell_currents(cells: dict[str, dict], cell: str, at: list[float]) -> tuple[list[float | None], list[str | None]]:
+    """셀 하나의 V_read 전류(at 차례, extract.json 셀 `at`의 `i_drain`)와 V_read마다 못 구한 까닭(구했으면 None).
+
+    셀이 reads에 없으면 전류는 모두 null이고 까닭은 V_th 쪽(`_cell_value`)이 이미 낸다.
+    """
+    value = cells.get(cell)
+    if value is None:
+        return [None] * len(at), [None] * len(at)
+    entries = value.get("at")
+    if not isinstance(entries, list) or len(entries) != len(at):
+        return [None] * len(at), ["extract.json 셀 at이 V_read 목록과 맞지 않다"] * len(at)
+    currents: list[float | None] = []
+    reasons: list[str | None] = []
+    for v, entry in zip(at, entries, strict=True):
+        current = _number(entry.get("i_drain")) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or _number(entry.get("bias")) != v:
+            reason = "extract.json 셀 at 전압이 V_read 목록과 다르다"
+        elif "error" in entry:
+            reason = str(entry["error"])
+        else:
+            reason = None if current is not None else "i_drain이 없다"
+        currents.append(None if reason is not None else current)
+        reasons.append(reason)
+    return currents, reasons
+
+
+def _declared_at(run: dict) -> list[float] | None:
+    """자식 run.json 읽기 선언의 `read.at`(V_read 목록). 없거나 형식이 틀리면 None이다."""
+    try:
+        at = next(d["read"].get("at") for d in run["sweeps"] if isinstance(d.get("read"), dict))
+    except (KeyError, TypeError, AttributeError, StopIteration):
+        return None
+    values = [_number(v) for v in at] if isinstance(at, list) else [None]
+    return None if not values or None in values else values
+
+
 # 패턴(pattern) -----------------------------------------------------------------------------
 
 
@@ -90,8 +126,10 @@ def _pattern_block(meta: dict) -> dict:
 def _pattern_child(batch_dir: Path, child: dict, states: list[float]) -> dict:
     """자식 하나: run.json에서 WL 순서와 코드, extract.json reads에서 셀 값({셀: (V_th, I_crit, 평가 수)})."""
     label = child["label"]
-    out: dict = {"label": label, "code": None, "cells": None, "values": {}, "errors": []}
     run = _declared_run(batch_dir / child["path"])
+    units = run.get("units")
+    out: dict = {"label": label, "code": None, "cells": None, "values": {}, "errors": [], "at": _declared_at(run),
+                 "unit": units.get("terminal_current") if isinstance(units, dict) else None, "reads": ({}, None)}
     try:
         cells = [str(c) for c in run["device"]["cells"]]
         concs = wl_concs(run["structure"], cells)
@@ -102,7 +140,7 @@ def _pattern_child(batch_dir: Path, child: dict, states: list[float]) -> dict:
     out["errors"] += [f"{label}: WL '{wl}' conc {conc:g}가 states에 없다"
                       for wl, conc, d in zip(cells, concs, digits, strict=True) if d is None]
     out.update(cells=cells, code=None if None in digits else "".join(str(d) for d in digits))
-    reads, why = _child_reads(batch_dir, child)
+    reads, why = out["reads"] = _child_reads(batch_dir, child)
     for cell in cells:
         *value, reason = (None, None, None, why) if why is not None else _cell_value(reads, cell)
         out["values"][cell] = value
@@ -130,6 +168,37 @@ def _margins(vth: dict[str, dict], n_states: int) -> list[dict]:
     return out
 
 
+def _vread(rows: list[dict], cells: list[str], at: list[float], unit: object, n_states: int) -> dict:
+    """V_read 전류 분포와 인접 상태 쌍의 전류 비(식 S11a)·I_crit 판별 수(식 S11b). i_read가 있는 자식만 센다."""
+    usable = [row for row in rows if row["code"] is not None and row["i_read"] is not None]
+
+    def pairs_of(j: int, state: int, positions: Iterable[int]) -> list[tuple[float | None, float | None]]:
+        """V_read j에서 상태 state인 셀의 (전류, I_crit)."""
+        positions = list(positions)
+        return [(row["i_read"][k][j], row["i_crit"][k]) for row in usable for k in positions if row["code"][k] == str(state)]
+
+    def stats(state: int, positions: Iterable[int]) -> list[dict]:
+        positions = list(positions)
+        return [summary_stats(i for i, _ in pairs_of(j, state, positions)) for j in range(len(at))]
+
+    n = len(cells)
+    pairs = []
+    for j, v in enumerate(at):
+        for s in range(n_states - 1):
+            low = [(i, c) for i, c in pairs_of(j, s, range(n)) if i is not None]
+            high = [(i, c) for i, c in pairs_of(j, s + 1, range(n)) if i is not None]
+            min_low = min(i for i, _ in low) if low else None
+            max_high = max(i for i, _ in high) if high else None
+            ratio = min_low / max_high if min_low is not None and max_high is not None and max_high > 0 else None  # 식 S11a
+            pairs.append({"at": v, "low": s, "high": s + 1, "min_low": min_low, "max_high": max_high,
+                          "ratio": ratio if ratio is not None and math.isfinite(ratio) else None,
+                          "n_low": len(low), "n_low_on": sum(1 for i, c in low if c is not None and i >= c),  # 식 S11b
+                          "n_high": len(high), "n_high_off": sum(1 for i, c in high if c is not None and i < c)})
+    return {"at": at, "unit": unit,
+            "positions": [{"cell": cell, "i": {str(s): stats(s, [k]) for s in range(n_states)}} for k, cell in enumerate(cells)],
+            "states_summary": {str(s): stats(s, range(n)) for s in range(n_states)}, "pairs": pairs}
+
+
 def _mirror(by_code: dict[str, dict], n: int) -> dict | None:
     """코드 c와 뒤집은 코드(c < 뒤집은 c, 회문 제외)의 셀 k와 n−1−k V_th 차(진단)."""
     pairs = sorted(c for c in by_code if c < c[::-1] and c[::-1] in by_code)
@@ -153,8 +222,25 @@ def _superposition(by_code: dict[str, dict], n: int) -> dict | None:
     return {"count": len(residuals), "residual": summary_stats(residuals)} if residuals else None
 
 
+def _child_currents(p: dict, cells: list[str], at: list[float]) -> list[list[float | None]] | None:
+    """자식 행의 i_read(셀 × at). 자식 at이 vread.at과 다르거나 없으면 null이다. 까닭은 p["errors"]에 더한다."""
+    if p["at"] != at:
+        given = "없다" if p["at"] is None else f"vread.at과 다르다({', '.join(f'{v:g}' for v in p['at'])} V)"
+        p["errors"].append(f"{p['label']}: 읽기 at이 {given}")
+        return None
+    reads, why = p["reads"]
+    out = []
+    for cell in cells:
+        currents, reasons = _cell_currents(reads, cell, at) if why is None else ([None] * len(at), [None] * len(at))
+        out.append(currents)
+        p["errors"] += [f"{p['label']} {cell} V_read {v:g} V: {reason}" for v, reason in zip(at, reasons, strict=True)
+                        if reason is not None]
+    return out
+
+
 def extract_pattern(batch_dir: str | Path) -> dict:
-    """batch.json `pattern` 배치의 셀 V_th·ΔV_th(식 S10a)·분포·마진(식 S10b)·진단(format.md "패턴(pattern)").
+    """batch.json `pattern` 배치의 셀 V_th·ΔV_th(식 S10a)·분포·마진(식 S10b)·진단과, 자식 읽기에 at이 있으면 V_read 전류(`vread`,
+    식 S11a·S11b)(format.md "패턴(pattern)").
 
     자식을 못 읽어도 예외 없이 null과 까닭이다. batch.json이 없거나 `pattern`이 형식에 맞지 않으면 `ResultsError`다.
     """
@@ -167,12 +253,16 @@ def extract_pattern(batch_dir: str | Path) -> dict:
     parsed = [_pattern_child(batch_dir, child, states) for child in meta["children"]]
     cells = next((p["cells"] for p in parsed if p["cells"] is not None), [])
     errors: list[str] = [] if cells else ["WL 목록을 읽은 자식이 없다"]
+    first_at = next((p for p in parsed if p["at"] is not None), None)  # vread.at·unit은 at이 있는 첫 자식에서
     rows = []
     for p in parsed:
         values = [p["values"].get(cell, (None, None, None)) for cell in cells]
         code = p["code"] if p["cells"] is not None and len(p["cells"]) == len(cells) else None
-        rows.append({"label": p["label"], "code": code, "vth": [v[0] for v in values], "dvth": [None] * len(cells),
-                     "i_crit": [v[1] for v in values], "n_points": [v[2] for v in values], "errors": p["errors"]})
+        row = {"label": p["label"], "code": code, "vth": [v[0] for v in values], "dvth": [None] * len(cells),
+               "i_crit": [v[1] for v in values], "n_points": [v[2] for v in values]}
+        if first_at is not None:
+            row["i_read"] = _child_currents(p, cells, first_at["at"])
+        rows.append({**row, "errors": p["errors"]})
     by_code: dict[str, dict] = {}
     for row in rows:
         if row["code"] is None:
@@ -198,6 +288,7 @@ def extract_pattern(batch_dir: str | Path) -> dict:
         "margin": {"positions": [{"cell": p["cell"], "pairs": _margins(p["vth"], m)} for p in positions],
                    "all": _margins(summary["vth"], m)},
         "mirror": _mirror(by_code, n), "superposition": _superposition(by_code, n),
+        **({"vread": _vread(rows, cells, first_at["at"], first_at["unit"], m)} if first_at is not None else {}),
         "errors": [why for row in rows for why in row["errors"]] + errors,
     }
 
