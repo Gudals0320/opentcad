@@ -78,3 +78,43 @@ def test_pattern_rule_rejects(code: str, states: tuple[float, ...], message: str
 def test_write_pattern_batch_rejects_mixed_widths(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="WL 수"):
         pt.write_pattern_batch(tmp_path, s.MACARONI, ["01", "011"], (0.0, -1e19), name="bad")
+
+
+AT = (0.59, 0.69)  # V_read 목록(식 S11), 입력 숫자
+
+
+def test_pattern_rule_at() -> None:
+    """at이 있으면 이름이 vread, solve read.at이 목록 그대로이고 구조 검사를 통과한다."""
+    rule = pt.pattern_rule(s.MACARONI, "123", STATES, at=AT)
+    assert rule.name == "string3-s30-vread-123" and rule.at == AT
+    (step,) = s.string_structure(s.MACARONI, rule).solve
+    assert step.read.at == list(AT)
+    assert yaml.safe_load(s.string_yaml(s.MACARONI, rule))["solve"][0]["read"]["at"] == ["0.59 V", "0.69 V"]
+
+
+def test_at_free_text_unchanged() -> None:
+    """at이 없으면 구조 값이 at 자식에서 이름과 read.at만 뺀 것과 같고 머리에 V_read가 없다."""
+    plain = pt.pattern_rule(s.MACARONI, "012", STATES)
+    with_at = pt.pattern_rule(s.MACARONI, "012", STATES, at=AT)
+    assert plain.at is None and plain.name == "string3-s30-read-012"
+    raw_a, raw_b = s.string_raw(s.MACARONI, plain), s.string_raw(s.MACARONI, with_at)
+    assert "at" not in raw_a["solve"][0]["read"]
+    del raw_b["solve"][0]["read"]["at"]
+    raw_b["name"] = raw_a["name"]
+    assert raw_a == raw_b
+    assert "V_read" not in s.string_yaml(s.MACARONI, plain)
+
+
+def test_write_pattern_batch_at(tmp_path: Path) -> None:
+    """모든 자식에 같은 at, 자식 파일 이름은 vread."""
+    path = pt.write_pattern_batch(tmp_path, s.MACARONI, pt.codes(2, 2), (0.0, -1e19), name="qa", at=AT)
+    batch = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert batch["children"] == [f"string2-s30-vread-{c}.yaml" for c in pt.codes(2, 2)]
+    for child in batch["children"]:
+        raw = yaml.safe_load((tmp_path / child).read_text(encoding="utf-8"))
+        assert raw["solve"][0]["read"]["at"] == ["0.59 V", "0.69 V"]
+
+
+def test_pattern_rule_at_descending() -> None:
+    with pytest.raises(ValueError, match="오름차순"):
+        s.string_structure(s.MACARONI, pt.pattern_rule(s.MACARONI, "12", STATES, at=(0.69, 0.59)))

@@ -159,6 +159,9 @@ start_k = round(V_est(k) − 0.3 V, 2), V_est(k) = 식 S5를 셀 k에 쓴 값(�
   이 재시작이 셀마다 따로이기 때문이다.
 - 읽기 규칙의 selected는 read[0]이고 device.gate = 그 WL이다(소자 기하·구조 검사가 쓰는 셀). read는 0–n−1 안의 서로
   다른 번호이고 sweep과 함께 주지 않는다(어기면 `ValueError`). 기본 이름은 `string{n}-s{s}-read-{패턴}`(패턴은 스윕과 같은 p/e).
+- 읽기 규칙에 `StringRule.at`(V_read 목록, V, 엄격히 오름차순)을 주면 solve `read.at`이 `["{v:g} V", ...]`로 붙고 기본 이름은
+  `string{n}-s{s}-vread-{패턴}`(at 없는 읽기 자식 `-read-`와 겹치지 않는다). at은 읽기 규칙에서만 줄 수 있고 내림차순·같은 값·
+  빈 목록이나 sweep 규칙에 주면 `ValueError`다. at이 없으면 생성 텍스트는 이전과 바이트가 같다(식 S11).
 - 생성 머리 주석은 읽는 셀, 시작점, 셀마다의 V_est(k)를 적는다.
 
 ## 식 S10 패턴·간섭·마진
@@ -199,6 +202,27 @@ min·max는 그 상태인 셀의 V_th 전부에서 잰다. 위치별(셀 k마다
 | 거울 쌍(코드 뒤집기) 끝 셀 차 | 수 mV | M2 c0 ppeee − c4 eeepp 2.7 mV | |
 | 거울 쌍 가운데 셀 차 | 약 0.5 mV + 0.1–0.3 mV | V_d 비대칭(표 C-3) + 직렬 저항 이동(표 W8-1) | |
 | 중첩 잔차 | 수십 µV | 표 S7-2 0.043 mV | |
+
+## 식 S11 읽기 전류
+
+읽기 자식이 `read.at`을 가지면 runner는 셀마다 목표 풀이(식 T5) 뒤 V_read 목록 차례로 그 셀 gate의 drain 전류를 `results[].at`에
+적는다(`run/target.md` 식 T6). 목록은 생성기가 정하지 않고 호출자가 숫자로 준다(어림 값을 생성기 안에서 만들지 않는다).
+
+인접 상태 i, i+1의 전류 비 R_i = min I(상태 i) / max I(상태 i+1)에서 I는 같은 V_read에서 그 상태인 셀의 drain 전류다(상태 i가 높은
+V_th이면 전류가 작다). (S11a)
+
+판별 수: V_read에서 I ≥ I_crit ⇔ V_th ≤ V_read. (S11b)
+
+전류가 V_gate에 단조 증가라 두 판별(전류 문턱 I_crit 대 V_th 문턱)이 같은 결과를 낸다. V_read가 식 S10b의 V_read,i 근처이면 상태 i의
+모든 셀은 I ≥ I_crit(켜짐), 상태 i+1의 모든 셀은 I < I_crit(꺼짐)이고 R_i가 켜짐/꺼짐 비다.
+
+표 V-1 예제 V_read 값과 근거(값은 입력으로 쓰는 숫자이고 시험 기대값이 아니다).
+
+| 목록 | V_read (V) | 근거 |
+|---|---|---|
+| WL 6 × 상태 2 (0, −1e19) | 0.59, 0.69, 0.79 | 식 S5 max E(끝 셀 −0.3904 V + 이웃 하나 식 S7 14.98 mV = −0.3754 V)와 min P(가운데 1.7596 V)의 가운데 0.69 V, ±0.1 V. 식 S5는 P를 약 0.1 V 높게 본다(표 S5-1). 어림 마진 2.135 V |
+| WL 3 × 상태 4 (SEQ 16) | −0.0786, 0.6343, 1.3474 | 표 P-3 전체 행의 V_read,i(E–P1, P1–P2, P2–P3)를 0.1 mV로 반올림 |
+| WL 1 (E7a) | 1.70, 1.85, 2.00 | string1-p 스윕 격자(1.66–2.26 V, 10 mV) 위, V_th 1.845 V 양옆 |
 
 ## 간섭·직렬 저항 어림 대 시뮬 대조
 
@@ -391,7 +415,8 @@ drain 쪽 P1·P2 어림은 source 쪽 어림에 14.9/15.4를 곱했다.
 physics, solve)의 dict, `string_yaml`은 머리 주석(템플릿·규칙·V_est·창 근거·노드 수) 뒤 YAML, `string_structure`는
 `validate_structure`를 거친 `Structure`, `write_string_batch`는 자식 `<규칙 이름>.yaml`들과 목록 `<name>.yaml`
 (`batch_version: 1`, `name`, `children`, 주면 `interference`)을 쓴다. 규칙 이름 기본값은 `string{n}-s{s}-c{선택}-{패턴}`
-(패턴은 WL마다 전하 ≠ 0이면 p, 아니면 e), 읽기 규칙이면 `string{n}-s{s}-read-{패턴}`(식 S9).
+(패턴은 WL마다 전하 ≠ 0이면 p, 아니면 e), 읽기 규칙이면 `string{n}-s{s}-read-{패턴}`(식 S9), at이 있으면
+`string{n}-s{s}-vread-{패턴}`(식 S11). `patterns.pattern_rule`·`write_pattern_batch`의 `at`은 모든 자식에 같은 목록을 흘려보낸다.
 
 목록 쓰기는 `write_batch`(자식마다 템플릿·규칙 쌍, children 뒤 키) 하나가 맡는다. `patterns.write_pattern_batch`는 코드마다 읽기
 자식과 `pattern: {states, judge}`를, `patterns.write_read_check_batch`는 스윕·읽기 자식과

@@ -43,8 +43,9 @@ def pattern_rule(
     name: str | None = None,
     pass_bias: float = 6.0,
     drain_bias: float = 0.05,
+    at: Sequence[float] | None = None,
 ) -> StringRule:
-    """코드의 읽기 규칙: 모든 셀을 order(기본 0..n−1) 차례로 읽는다(시작점 식 S9)."""
+    """코드의 읽기 규칙: 모든 셀을 order(기본 0..n−1) 차례로 읽는다(시작점 식 S9). at(V)을 주면 V_read 전류도 읽는다(식 S11)."""
     _check_states(states)
     bad = [d for d in code if d not in _DIGITS[: len(states)]]
     if bad:
@@ -56,19 +57,21 @@ def pattern_rule(
         selected=read[0] if read else 0,  # 빈 read는 규칙을 쓸 때 검사(string._check)가 거부한다
         pass_bias=pass_bias,
         drain_bias=drain_bias,
-        name=name or f"string{len(code)}-s{t.spacing:g}-read-{code}",
+        name=name or f"string{len(code)}-s{t.spacing:g}-{'read' if at is None else 'vread'}-{code}",
         read=read,
+        at=None if at is None else tuple(float(v) for v in at),
     )
 
 
 def write_pattern_batch(
-    out_dir: Path, t: CellTemplate, codes: Sequence[str], states: Sequence[float], *, name: str, judge: bool = False
+    out_dir: Path, t: CellTemplate, codes: Sequence[str], states: Sequence[float], *, name: str, judge: bool = False,
+    at: Sequence[float] | None = None,
 ) -> Path:
-    """코드마다 읽기 자식과 목록 ``<name>.yaml``(``pattern: {states, judge}``)을 쓰고 목록 경로를 돌려준다."""
+    """코드마다 읽기 자식과 목록 ``<name>.yaml``(``pattern: {states, judge}``)을 쓰고 목록 경로를 돌려준다. at은 모든 자식에 같다."""
     widths = {len(code) for code in codes}
     if len(widths) != 1:
         raise ValueError(f"코드 자리 수가 WL 수 하나여야 한다: {sorted(widths)}")
-    children = [(t, pattern_rule(t, code, states)) for code in codes]
+    children = [(t, pattern_rule(t, code, states, at=at)) for code in codes]
     keys = {"pattern": {"states": [float(s) for s in states], "judge": judge}}
     return write_batch(out_dir, children, name=name, keys=keys)
 
