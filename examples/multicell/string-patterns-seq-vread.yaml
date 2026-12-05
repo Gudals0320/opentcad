@@ -1,0 +1,27 @@
+# 패턴 부분 목록 V_read판(WL 3 SEQ 16패턴, 읽기 자식마다 V_read 전류 at, 판정 없음, make_strings.py 생성). V_read 값은 string.md 표 V-1.
+batch_version: 1
+name: string-patterns-seq-vread
+children:
+- string3-s30-vread-000.yaml
+- string3-s30-vread-100.yaml
+- string3-s30-vread-200.yaml
+- string3-s30-vread-300.yaml
+- string3-s30-vread-010.yaml
+- string3-s30-vread-020.yaml
+- string3-s30-vread-030.yaml
+- string3-s30-vread-001.yaml
+- string3-s30-vread-002.yaml
+- string3-s30-vread-003.yaml
+- string3-s30-vread-111.yaml
+- string3-s30-vread-222.yaml
+- string3-s30-vread-333.yaml
+- string3-s30-vread-123.yaml
+- string3-s30-vread-321.yaml
+- string3-s30-vread-213.yaml
+pattern:
+  states:
+  - 0.0
+  - -3.33e+18
+  - -6.67e+18
+  - -1.0e+19
+  judge: false

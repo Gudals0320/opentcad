@@ -89,3 +89,42 @@ def test_seq_list_closes_on_reference_codes():
     assert {c[k] for c in seq for k in range(3)} == set("0123"[: len(states)])
     assert all({c[k] for c in seq} == set("0123"[: len(states)]) for k in range(3))
     assert set(seq) <= set(_batch_codes("string-patterns"))
+
+
+def _vread_codes(name: str, prefix: str) -> list[str]:
+    batch = load_batch(EXAMPLES / f"{name}.yaml")
+    return [c.label.removeprefix(prefix).removesuffix(".read") for c in batch.children]
+
+
+def _child_at(child: str) -> list[float]:
+    solve = yaml.safe_load((EXAMPLES / f"{child}.yaml").read_text(encoding="utf-8"))["solve"][0]
+    return [float(v.split()[0]) for v in solve["read"]["at"]]
+
+
+def test_vread_children_listed_once():
+    names = make_strings.VREAD_CHILDREN
+    assert len(names) == len(set(names)) == 1 + 16 + 64
+    assert not set(names) & (set(make_strings.CHILDREN) | set(make_strings.READ_CHILDREN) | set(make_strings.LISTS))
+
+
+def test_wl1_vread_child_at():
+    assert _child_at(make_strings.VREAD_WL1_CHILD) == list(make_strings.VREAD_WL1)
+    assert mosfet_geometry(load_structure(EXAMPLES / f"{make_strings.VREAD_WL1_CHILD}.yaml")).cell == "wl0"
+
+
+def test_seq_vread_list():
+    batch = load_batch(EXAMPLES / "string-patterns-seq-vread.yaml")
+    assert not batch.pattern.judge
+    assert batch.pattern.states == make_strings.STATES
+    assert _vread_codes("string-patterns-seq-vread", "string3-s30-vread-") == list(make_strings.SEQ)
+    assert {tuple(_child_at(c)) for c in make_strings.VREAD_SEQ_CHILDREN} == {tuple(make_strings.VREAD_SEQ)}
+
+
+def test_wl6_patterns_list():
+    batch = load_batch(EXAMPLES / "string6-patterns.yaml")
+    assert not batch.pattern.judge
+    assert batch.pattern.states == make_strings.STATES2
+    got = _vread_codes("string6-patterns", "string6-s30-vread-")
+    assert len(got) == 64
+    assert got == codes(6, len(batch.pattern.states))
+    assert {tuple(_child_at(c)) for c in make_strings.VREAD_WL6_CHILDREN} == {tuple(make_strings.VREAD_WL6)}
