@@ -42,6 +42,7 @@ STATS = ("mean", "std", "min", "max", "p05", "p50", "p95")  # 통계 표의 값 
 MARGIN_VALUES = ("max_low", "min_high", "margin", "v_read")  # 마진 표의 값 열(batch-extract.json 마진 키)
 ALL_POSITIONS = "전체"
 UNREADABLE = "batch-extract.json을 읽지 못함: "  # batch-extract.json을 못 읽은 까닭 앞에 붙인다
+KIND_MISMATCH = "{kind} 형식이 아니다"  # UNREADABLE 뒤에 붙는 까닭이라 파일 이름을 다시 쓰지 않는다
 FIGURES = {
     "vth_by_position": (figures_pattern.vth_by_position, "위치별 V_th 점·상자 그래프",
                         "WL 위치마다 셀 V_th(V). 상태마다 색과 표식이 다르다. 점은 그 위치의 셀이 그 상태인 패턴 하나이고 "
@@ -139,7 +140,7 @@ def _children_table(extract: dict) -> str:
 
 def pattern_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
     """셀 패턴 배치(batch.json `pattern`) 페이지."""
-    extract, unreadable = _batch_extract(batch_dir, PATTERN_KIND)
+    extract, unreadable = _batch_extract(batch_dir, PATTERN_KIND, KIND_MISMATCH)
     states = [s for s in (meta.get("pattern") or {}).get("states") or [] if _finite(s) is not None]
     legend = ", ".join(f"{k} = {_sci(conc)}" for k, conc in enumerate(states))
     shown = {error for row in extract.get("children") or [] for error in row["errors"]}  # 자식 표 까닭 칸에 보이는 문구
@@ -180,7 +181,7 @@ def _order_table(rows: list[dict]) -> str:
 
 def read_check_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
     """읽기 대조 배치(batch.json `read_check`) 페이지."""
-    extract, unreadable = _batch_extract(batch_dir, READ_CHECK_KIND)
+    extract, unreadable = _batch_extract(batch_dir, READ_CHECK_KIND, KIND_MISMATCH)
     sweep, order = extract.get("sweep") or [], extract.get("order") or []
     body = [
         '<section id="read-check">', "<h2>읽기 대조</h2>",

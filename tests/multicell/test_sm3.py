@@ -9,6 +9,8 @@ SM3-2, 부분 목록 배치(string-patterns-seq, ``-k sequential``)의 SM3-3(병
   다른 numpy라 rel 1e-12다.
 - SM3-3: 판정 배치(jobs 2)의 부분 목록 16 자식으로 만든 재계산 폴더와 부분 목록 배치(jobs 1)의 바이트 대상 파일이 같다
   (results/format.md "바이트 불변과 ``parallel``": run.json은 시각·병렬 설정을 뺀 내용만).
+pytest 9.2와 pytest-xdist 3.8에서 ``--dist loadgroup``은 ``xdist_group``을 적용하지 않으므로 배치를 도는 두 시험을 맨 앞에 두고
+워커가 정의 순서대로 가져가게 한다.
 값은 자식 파일에서 다시 계산한다. 읽기 셀 V_th는 run.json 셀 결과의 평가점 구간 iv.csv 행을 셀 전압 오름차순으로 정렬한
 ``threshold_voltage``(results/format.md "셀 읽기(read)"), 스윕 V_th는 스윕 자식 extract.json 값이다. 허용치는 ``CARDS_SM3``에서 읽는다.
 """

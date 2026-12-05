@@ -1404,17 +1404,17 @@ SPACING_FIGURE = "interference_vs_spacing"  # 그림 상자 id `fig-<키>`
 PAIR_VALUES = (("spacing", NM_PER_CM), ("vth_ref", 1.0), ("vth", 1.0), ("dvth", MV_PER_V))
 
 
-def _batch_extract(batch_dir: Path, kind: str) -> tuple[dict, str | None]:
+def _batch_extract(batch_dir: Path, kind: str, mismatch: str = "batch-extract.json이 {kind} 형식이 아니다") -> tuple[dict, str | None]:
     """batch-extract.json(그 kind)과 못 읽은 까닭. 못 읽으면 빈 문서다(페이지는 카드 절과 빈 표로 만든다).
 
-    간섭 페이지와 셀 패턴·읽기 대조 페이지(`report.batch_pattern`)가 같이 쓴다.
+    간섭 페이지와 셀 패턴·읽기 대조 페이지(`report.batch_pattern`)가 같이 쓴다. `mismatch`는 kind가 다를 때의 까닭 문구(`{kind}` 자리에 kind)다.
     """
     try:
         doc = _read_json(batch_dir / "batch-extract.json")
     except ResultsError as exc:
         return {}, exc.reason
     if doc.get("kind") != kind:
-        return {}, f"batch-extract.json이 {kind} 형식이 아니다"
+        return {}, mismatch.format(kind=kind)
     return doc, None
 
 

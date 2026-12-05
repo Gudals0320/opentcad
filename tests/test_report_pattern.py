@@ -170,6 +170,15 @@ def test_pattern_report_shows_missing_cell_and_reason(pattern_batch, tmp_path):
     assert html.count(why) == 1 and html.count("배치 수준 합성 문구") == 1  # 자식 까닭은 표에만, 배치 문구는 절 머리에
 
 
+@pytest.mark.parametrize(("fixture", "kind"), [("pattern_batch", "pattern"), ("read_check_batch", "read_check")])
+def test_report_of_another_kind_of_extract_names_the_file_once(fixture, kind, request, tmp_path):
+    batch_dir = shutil.copytree(request.getfixturevalue(fixture), tmp_path / "other-kind")
+    path = batch_dir / "batch-extract.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "kind": "interference"}), encoding="utf-8")
+    html = build_batch_report(batch_dir).read_text(encoding="utf-8")
+    assert f'<p class="note">batch-extract.json을 읽지 못함: {kind} 형식이 아니다</p>' in html
+
+
 def test_read_check_report_tables(read_check_batch):
     html = build_batch_report(read_check_batch).read_text(encoding="utf-8")
     extract = _extract(read_check_batch)
