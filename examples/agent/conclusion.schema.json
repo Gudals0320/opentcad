@@ -1,0 +1,253 @@
+{
+  "$defs": {
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "min_spacing_nm": {
+          "description": "ΔV_th ≤ 목표인 최소 간격(nm, 격자 g 위).",
+          "title": "Min Spacing Nm",
+          "type": "number"
+        },
+        "dvth_v": {
+          "description": "min_spacing_nm의 ΔV_th(V).",
+          "title": "Dvth V",
+          "type": "number"
+        },
+        "bracket_nm": {
+          "description": "[lo, hi](nm). 답은 (lo, hi] 안.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "title": "Bracket Nm",
+          "type": "array"
+        },
+        "certified": {
+          "description": "평가로 최소임이 확인됨: found는 ΔV(hi) ≤ T < ΔV(lo)이고 hi − lo = g, at_range_minimum은 s_min에서 ΔV ≤ T.",
+          "title": "Certified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "min_spacing_nm",
+        "dvth_v",
+        "bracket_nm",
+        "certified"
+      ],
+      "title": "Answer",
+      "type": "object"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_evaluations": {
+          "title": "Max Evaluations",
+          "type": "integer"
+        },
+        "used": {
+          "title": "Used",
+          "type": "integer"
+        },
+        "failures": {
+          "title": "Failures",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_evaluations",
+        "used",
+        "failures"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "CurvePoint": {
+      "additionalProperties": false,
+      "properties": {
+        "spacing_nm": {
+          "title": "Spacing Nm",
+          "type": "number"
+        },
+        "dvth_v": {
+          "title": "Dvth V",
+          "type": "number"
+        }
+      },
+      "required": [
+        "spacing_nm",
+        "dvth_v"
+      ],
+      "title": "CurvePoint",
+      "type": "object"
+    },
+    "Evaluation": {
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "description": "평가 차례(1부터).",
+          "title": "Step",
+          "type": "integer"
+        },
+        "rule": {
+          "enum": [
+            "ladder",
+            "interp",
+            "bisect"
+          ],
+          "title": "Rule",
+          "type": "string"
+        },
+        "spacing_nm": {
+          "title": "Spacing Nm",
+          "type": "number"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "invalid_input",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "dvth_v": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Dvth V"
+        },
+        "meets_target": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Meets Target"
+        }
+      },
+      "required": [
+        "step",
+        "rule",
+        "spacing_nm",
+        "status",
+        "dvth_v",
+        "meets_target"
+      ],
+      "title": "Evaluation",
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "evaluate_interference",
+          "title": "Tool",
+          "type": "string"
+        },
+        "metric": {
+          "const": "dvth",
+          "title": "Metric",
+          "type": "string"
+        },
+        "target_v": {
+          "description": "목표 ΔV_th(V). 답은 ΔV_th ≤ target_v인 최소 간격.",
+          "title": "Target V",
+          "type": "number"
+        },
+        "n_wl": {
+          "title": "N Wl",
+          "type": "integer"
+        },
+        "cell": {
+          "title": "Cell",
+          "type": "integer"
+        },
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "metric",
+        "target_v",
+        "n_wl",
+        "cell",
+        "pattern"
+      ],
+      "title": "Question",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "스크립트 에이전트 결론. curve는 ok 평가를 간격 오름차순으로, evaluations는 부른 차례로 담는다.",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "question": {
+      "$ref": "#/$defs/Question"
+    },
+    "status": {
+      "enum": [
+        "found",
+        "at_range_minimum",
+        "infeasible",
+        "budget_exhausted",
+        "failed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Answer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "curve": {
+      "items": {
+        "$ref": "#/$defs/CurvePoint"
+      },
+      "title": "Curve",
+      "type": "array"
+    },
+    "evaluations": {
+      "items": {
+        "$ref": "#/$defs/Evaluation"
+      },
+      "title": "Evaluations",
+      "type": "array"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    }
+  },
+  "required": [
+    "schema_version",
+    "question",
+    "status",
+    "answer",
+    "curve",
+    "evaluations",
+    "budget"
+  ],
+  "title": "Conclusion",
+  "type": "object"
+}
