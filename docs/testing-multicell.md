@@ -51,6 +51,8 @@ WL 3 s30 접합형 스트링(M2 템플릿 MACARONI)에서 셀마다 상태를 �
 | SM3-2 | 패턴 수(판정 집합) | 자식 행 수 ≥ 한도, V_th·ΔV_th 누락 0, 위치×상태 분포 count ≥ 1, 인접 상태 마진 모두 complete | 64 | 개 | 하한 |
 | SM3-3 | 병렬 = 순차(시험) | 부분 목록 16패턴 jobs 1 배치와 재계산을 판정 배치(jobs 2) 같은 자식과 바이트 대조 | 0 | 파일 | 바이트 같음 |
 | SM3-4 | 직교·M1·M2 불변(시험) | 1–6단계·M1·M2 결과 12입력, string3-s30-ppe sim run, trap-short 배치를 기준 대 최종 바이트 대조 | 0 | 파일 | 바이트 같음 |
+| SM3-5 | V_read 전류 대 스윕(시험) | WL 1 `string1-s30-vread-p` V_read 1.7·1.85·2.0 V 전류와 같은 전압 스윕 iv 행 전류의 상대 차, 셀 V_th 비트 같음, iv 행 수 같음 | 1e-9 | 상대 | 상한 |
+| SM3-6 | at 없는 입력 불변(시험) | M3 최종 대비 입력 14개 바이트, M3 보존 패턴·읽기 대조 배치 재추출, SM2-4. read-epe는 기준 대 최종 단일 실행끼리(배치는 자식 이름을 다시 붙인다) | 0 | 파일 | 바이트 같음 |
 
 - 해당 없음: 목록에 `read_check`가 없으면 SM3-1a·1b, sweep·order 행이 없으면 그 카드, `pattern.judge`가 false면 SM3-2. batch.json·batch-extract.json을 못 읽으면 판정 못 함(passed False)이고 배치 종료 코드 4다. details.bound는 SM3-2 lower, 나머지 upper.
 - 패턴 집합: 판정 64 = 코드 `"000"`…`"333"` 사전순(`string-patterns.yaml`, 셀 192개). 부분 목록 16 `SEQ = ("000", "100", "200", "300", "010", "020", "030", "001", "002", "003", "111", "222", "333", "123", "321", "213")`(`string-patterns-seq.yaml`, 모든 위치에 모든 상태). 읽기 대조 목록은 `string-read-check.yaml`(자식 13).
@@ -58,3 +60,4 @@ WL 3 s30 접합형 스트링(M2 템플릿 MACARONI)에서 셀마다 상태를 �
 - 2026-12 실측(패턴): SM3-2 64패턴(하한 64), 누락 0. 인접 상태 마진 위치별 0.682–0.699 V, 전체 0.590–0.593 V. SM3-3 대조 대상 114개 differ 0, 할 일 10 단일 sim run 세 자식(read-123·231·312)과 판정 배치 자식 differ 0.
 - SM3-4: 기준 e5ba691 대 최종 496d4cd, 14입력 파일 316개 중 same 281, same-normalized 35, differ 0, 구조 덤프 differ 0. 정규화는 compare.py의 run.json 두 키, report.html 두 칸, batch.json 세 키만이다. SM2-4 slow 시험도 통과했다(2 passed).
 - 시험: 판정은 `MKL_NUM_THREADS=1 uv run pytest -m slow -n 0 tests/multicell/test_sm3.py -k check`(jobs 2, 4 passed 2401.5 s, 프로세스 트리 최대 2.867 GiB)와 `-m slow -n 2 --dist loadgroup tests/multicell/test_sm3.py -k "patterns or sequential"`(5 passed 8350.7 s: 판정 배치 8337.5 s jobs 2, 부분 목록 4126.1 s jobs 1을 함께, 트리 최대 3.049 GiB, 프로세스 하나 PeakPagedMemorySize64 최대 2.373 GiB). BATCH_TIMEOUT_S = 실측 × 1.5: string-read-check 3600 s, string-patterns 12507 s, string-patterns-seq 6190 s. pytest 9.2 + xdist 3.8에서 xdist_group은 적용되지 않고 워커 배정은 시험 정의 순서를 따른다.
+- 2026-12 실측(M3 뒤 진단): SM3-5 상대 차 0(세 점), V_th 1.8450325048238196 V 비트 같음. SM3-6 differ 0. WL 6 × 상태 2(64패턴·셀 384개, 8묶음 jobs 2): E–P 마진 전체 2.0160 V, V_read,0 0.6378 V(어림 2.017·0.635 V), V_read 0.59·0.69·0.79 V에서 상태 0–1 전류 비 8410·4767·2676, 판별 192/192, at 1152개 모두 ok. 진단이라 시험에 넣지 않는다.
