@@ -1,0 +1,62 @@
+# 멀티셀 M5 할 일 4: 동작 시퀀스(sequence) 시험용 작은 셀. 기하는 tiny-cyl-q0 그대로(gate 0.1 µm, 질화막 gate 구간 conc 0 전하 상자).
+# start: tiny-cyl-q0(같은 기하, gate 스윕 0–1 V, drain 0.05 V)를 `sim run`으로 한 번 재어 V_th0 = 0.4274 V(extract.json
+# sweeps.idvg.vth, 정전류 I_crit = 1.571e-7 A). start = V_th0 어림 − 0.3 V = 0.13 V(V_th 아래에서 읽기를 시작한다).
+name: fn-tiny
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm,    spacing: 3 nm}
+    - {at: 15 nm,   spacing: 1 nm}
+    - {at: 25 nm,   spacing: 0.5 nm}
+    - {at: 30 nm,   spacing: 1 nm}
+    - {at: 36 nm,   spacing: 1 nm}
+    - {at: 44 nm,   spacing: 2 nm}
+  y:
+    - {at: 0 nm,    spacing: 10 nm}
+    - {at: 50 nm,   spacing: 5 nm}
+    - {at: 150 nm,  spacing: 5 nm}
+    - {at: 200 nm,  spacing: 10 nm}
+
+regions:
+  - {name: core, material: SiO2, x: [0 nm, 15 nm],  y: [0 nm, 200 nm]}
+  - {name: ch,   material: Si,   x: [15 nm, 25 nm], y: [0 nm, 200 nm]}
+  - {name: tox,  material: SiO2, x: [25 nm, 30 nm], y: [0 nm, 200 nm]}
+  - {name: nit,  material: Si3N4, x: [30 nm, 36 nm], y: [0 nm, 200 nm]}
+  - {name: box,  material: SiO2, x: [36 nm, 44 nm], y: [0 nm, 200 nm]}
+
+doping:
+  - {region: ch, species: acceptor, profile: uniform, conc: 1e17, x: [15 nm, 25 nm], y: [0 nm, 200 nm]}
+  - {region: ch, species: donor,    profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [0 nm, 50 nm]}
+  - {region: ch, species: donor,    profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [150 nm, 200 nm]}
+
+charges:
+  - {region: nit, x: [30 nm, 36 nm], y: [50 nm, 150 nm], conc: 0}
+
+contacts:
+  - {name: gate,   type: oxide, x: 44 nm,          y: [50 nm, 150 nm]}
+  - {name: source, type: ohmic, x: [15 nm, 25 nm], y: 0 nm}
+  - {name: drain,  type: ohmic, x: [15 nm, 25 nm], y: 200 nm}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: pe
+    bias: {drain: 0.05 V}
+    sequence:
+      cell: gate
+      start: 0.13 V
+      ops:
+        - {op: read}
+        - {op: program, gate: 18 V, t: 1e-6 s}
+        - {op: read}

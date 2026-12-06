@@ -65,7 +65,7 @@ def test_모르는_종류는_KeyError():
 
 
 def test_표의_종류():
-    assert set(UNITS) == {"length", "voltage", "time", "temperature", "concentration", "mobility", "velocity", "dimensionless"}
+    assert set(UNITS) == {"length", "voltage", "time", "temperature", "concentration", "mobility", "velocity", "energy", "dimensionless"}
 
 
 def test_format_length는_um로_쓴다():

@@ -1,7 +1,7 @@
 """단위 문자열 해석.
 
 구조 YAML의 값은 ``"20 nm"``처럼 숫자와 단위를 공백으로 띄워 쓴다. 이 모듈은 작은 표로
-단위를 내부 단위(DEVSIM 관례: cm, s, V, K, cm^-3)로 바꾼다. 새 의존성(pint 등)을 쓰지 않는다.
+단위를 내부 단위(DEVSIM 관례: cm, s, V, K, cm^-3, 에너지는 eV)로 바꾼다. 새 의존성(pint 등)을 쓰지 않는다.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ UNITS: dict[str, dict[str, float]] = {
     "concentration": {"cm^-3": 1.0},
     "mobility": {"cm^2/(V*s)": 1.0, "cm^2/V/s": 1.0},
     "velocity": {"cm/s": 1.0},
+    "energy": {"eV": 1.0},
     "dimensionless": {},
 }
 
@@ -30,6 +31,7 @@ INTERNAL_UNIT: dict[str, str] = {
     "concentration": "cm^-3",
     "mobility": "cm^2/(V*s)",
     "velocity": "cm/s",
+    "energy": "eV",
     "dimensionless": "1",
 }
 
@@ -44,6 +46,7 @@ _KIND_KO = {
     "concentration": "농도",
     "mobility": "이동도",
     "velocity": "속도",
+    "energy": "에너지",
     "dimensionless": "무차원 수",
 }
 

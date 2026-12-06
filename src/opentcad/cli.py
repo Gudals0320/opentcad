@@ -76,14 +76,18 @@ def _position(structure_axis: str, value: float | tuple[float, float]) -> str:
 
 def _requested_points(entry) -> int | None:
     """요청 점 수(n_requested): 격자 점 수에 격자 앞 점(고정 바이어스 D-9, from ≠ 0 H-10)이 더해진다(runner와 같은 규칙).
-    읽기 항목(read)은 정해진 격자가 없어 None."""
-    if entry.read is not None:
+    읽기 항목(read)과 동작 시퀀스(sequence)는 정해진 격자가 없어 None."""
+    if entry.sweep is None:
         return None
     return point_count(entry.sweep.start, entry.sweep.segment_list()) + leading_points(entry.bias, entry.sweep.start)
 
 
 def _sweep_line(entry) -> str:
-    """스윕 한 줄. 점 수는 요청 점 수(``_requested_points``). 읽기 항목은 셀·시작 전압·bias."""
+    """스윕 한 줄. 점 수는 요청 점 수(``_requested_points``). 읽기 항목은 셀·시작 전압·bias, 동작 시퀀스는 셀·op 수·시작 전압·bias."""
+    if entry.sequence is not None:
+        q = entry.sequence
+        bias = ", ".join(f"{name} {v:g} V" for name, v in (entry.bias or {}).items())
+        return f"  {entry.name}: sequence: 셀 {q.cell}, op {len(q.ops)}개({', '.join(op.op for op in q.ops)}), 시작 {q.start:g} V, bias {bias}"
     if entry.read is not None:
         r = entry.read
         bias = ", ".join(f"{name} {v:g} V" for name, v in (entry.bias or {}).items())
@@ -283,10 +287,15 @@ def _child_line(child: BatchChild) -> str:
     다이오드(1D): 레이블, 스윕 전극, 1D 노드 수, 요청 점 수."""
     structure = child.structure
     entry = structure.solve[0]
-    points = f"읽기 {len(entry.read.cells)}셀" if entry.read is not None else f"{_requested_points(entry)}점"
+    if entry.sequence is not None:
+        points = f"sequence op {len(entry.sequence.ops)}개"
+    elif entry.read is not None:
+        points = f"읽기 {len(entry.read.cells)}셀"
+    else:
+        points = f"{_requested_points(entry)}점"
     if batch.is_mosfet(child):
         drain = structure.device.drain
-        if entry.read is None and entry.sweep.contact == drain:
+        if entry.sweep is not None and entry.sweep.contact == drain:
             bias = "drain 스윕"
         else:
             bias = f"drain {(entry.bias or {}).get(drain, 0.0):g} V"

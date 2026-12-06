@@ -56,8 +56,8 @@ SWEEP = {"contact": "wl1", "from": "1.46 V", "to": "2.06 V", "step": "10 mV"}
 
 # (id, 수정, 기대 loc, 문구 조각)
 REJECTIONS = [
-    ("sweep-read-둘다", {"solve.0.sweep": SWEEP}, "solve.0", "sweep과 read 가운데 하나만"),
-    ("sweep-read-둘다없음", {"solve.0.read": DEL}, "solve.0", "sweep과 read 가운데 하나만"),
+    ("sweep-read-둘다", {"solve.0.sweep": SWEEP}, "solve.0", "sweep·read·sequence 가운데 하나만"),
+    ("sweep-read-둘다없음", {"solve.0.read": DEL}, "solve.0", "sweep·read·sequence 가운데 하나만"),
     ("start-길이", {"solve.0.read.start": ["1 V"]}, "solve.0.read", "cells 3개, start 1개"),
     ("WL-아닌-셀", {"solve.0.read.cells.1": "source"}, "solve.0.read.cells.1", "WL)이 아니다"),
     ("같은-셀-두번", {"solve.0.read.cells.2": "wl0"}, "solve.0.read.cells.2", "겹친다"),
