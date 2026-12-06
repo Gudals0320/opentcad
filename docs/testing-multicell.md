@@ -61,3 +61,20 @@ WL 3 s30 접합형 스트링(M2 템플릿 MACARONI)에서 셀마다 상태를 �
 - SM3-4: 기준 e5ba691 대 최종 496d4cd, 14입력 파일 316개 중 same 281, same-normalized 35, differ 0, 구조 덤프 differ 0. 정규화는 compare.py의 run.json 두 키, report.html 두 칸, batch.json 세 키만이다. SM2-4 slow 시험도 통과했다(2 passed).
 - 시험: 판정은 `MKL_NUM_THREADS=1 uv run pytest -m slow -n 0 tests/multicell/test_sm3.py -k check`(jobs 2, 4 passed 2401.5 s, 프로세스 트리 최대 2.867 GiB)와 `-m slow -n 2 --dist loadgroup tests/multicell/test_sm3.py -k "patterns or sequential"`(5 passed 8350.7 s: 판정 배치 8337.5 s jobs 2, 부분 목록 4126.1 s jobs 1을 함께, 트리 최대 3.049 GiB, 프로세스 하나 PeakPagedMemorySize64 최대 2.373 GiB). BATCH_TIMEOUT_S = 실측 × 1.5: string-read-check 3600 s, string-patterns 12507 s, string-patterns-seq 6190 s. pytest 9.2 + xdist 3.8에서 xdist_group은 적용되지 않고 워커 배정은 시험 정의 순서를 따른다.
 - 2026-12 실측(M3 뒤 진단): SM3-5 상대 차 0(세 점), V_th 1.8450325048238196 V 비트 같음. SM3-6 differ 0. WL 6 × 상태 2(64패턴·셀 384개, 8묶음 jobs 2): E–P 마진 전체 2.0160 V, V_read,0 0.6378 V(어림 2.017·0.635 V), V_read 0.59·0.69·0.79 V에서 상태 0–1 전류 비 8410·4767·2676, 판별 192/192, at 1152개 모두 ok. 진단이라 시험에 넣지 않는다.
+
+## M4: 도구 호출
+
+M2 템플릿 MACARONI 스트링을 도구(`sim tool`, `opentcad.tools`, 노트 `src/opentcad/tools/tools.md`)로 부른다. 스크립트 에이전트 `examples/agent/scripted_agent.py`는 n_wl 3·cell 1·pattern 330에서 ΔV_th ≤ 목표 5 mV인 최소 간격을 찾는다(사다리 240·120·60·30·20 nm 뒤 로그 보간·이분, 격자 0.5 nm, 예산 7 평가). ΔV_th는 pattern V_th − 기준 패턴(이웃 지움, 식 S10) V_th다.
+
+| 번호 | 무엇 | 방법 | 한도 | 단위 | 방향 |
+|---|---|---|---|---|---|
+| SM4-1 | 스크립트 에이전트 끝까지(시험) | `sim tool`만으로 발견 → describe → 평가 → 결론 JSON, conclusion 스키마 통과, cache hit 재실행 결론 바이트 같음 | status found | - | 같음 |
+| SM4-2 | 도구 ΔV_th 대 M2 스윕 | s 20·30·60·120·240 nm에서 max\|ΔV_tool − ΔV_M2\| | 1e-4 | V | 상한 |
+| SM4-3 | 스키마·입력 거부(기본 묶음) | 스키마 파일 = 재생성, 함수 인자 = 입력 모델, 출력이 출력 모델 통과, 범위 밖 입력은 DEVSIM 전에 invalid_input | 어긋남 없음 | - | 같음 |
+| SM4-4 | 불변(대조) | M3D 최종 대비 입력 14개 바이트, SM2-4, `make_strings.py --check` | differ 없음 | 파일 | 바이트 같음 |
+
+- 2026-12 실측: SM4-1 결론 found, 최소 간격 46.5 nm, 구간 [46, 46.5] nm, ΔV_th 4.975 mV, 평가 6번(240·120·60·30·46.5·46 nm). cache hit 재실행 결론 바이트 같음.
+- SM4-2 max 4.36e-6 V(한도 1e-4 V, 여유 23). s20·s30 셀 V_th는 M3 읽기 대조와 비트 같다.
+- SM4-3: 기본 묶음 새 시험 75개, `-n 0` 시간 합 2.89 s = 하위 프로세스 시험 1.27 s + 나머지 1.62 s(나머지 ≤ 2 s, head 결정).
+- SM4-4: M3D 최종 대비 입력 14개 바이트 대조, 입력 14개 differ 0, SM2-4 통과. 착지 트리 기본 묶음 2159 passed.
+- 시험: `MKL_NUM_THREADS=1 uv run pytest -m slow -n 0 tests/multicell/test_sm4.py`(4 passed, 1310.8 s, jobs 2, 트리 최대 2.652 GiB). 실제 LLM 에이전트 실행은 진단이라 시험에 넣지 않는다(research/multicell.md 10절).
