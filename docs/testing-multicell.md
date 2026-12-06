@@ -78,3 +78,11 @@ M2 템플릿 MACARONI 스트링을 도구(`sim tool`, `opentcad.tools`, 노트 `
 - SM4-3: 기본 묶음 새 시험 75개, `-n 0` 시간 합 2.89 s = 하위 프로세스 시험 1.27 s + 나머지 1.62 s(나머지 ≤ 2 s, head 결정).
 - SM4-4: M3D 최종 대비 입력 14개 바이트 대조, 입력 14개 differ 0, SM2-4 통과. 착지 트리 기본 묶음 2159 passed.
 - 시험: `MKL_NUM_THREADS=1 uv run pytest -m slow -n 0 tests/multicell/test_sm4.py`(4 passed, 1310.8 s, jobs 2, 트리 최대 2.652 GiB). 실제 LLM 에이전트 실행은 진단이라 시험에 넣지 않는다(research/multicell.md 10절).
+
+## M5: 동작 시퀀스
+- 판정 카드는 `verify/cards_sequence.py`가 만든다. SM5-1 FN 기울기(첫 program op 걸음, 한도 0.03, 모든 걸음 η ∈ [0.90, 1.02], 전제 Q1), SM5-2a 전하 항등식(한도 1e-9, op 항 분모는 max(\|Σλ_끝\|, \|Σλ_시작\|)), SM5-2b 사다리꼴 대 상태(한도 1e-2), SM5-3 원통 1D FN 해석식(ΔV_sim ≥ 0.2 V 체크포인트, 한도 0.03, 마지막 세 점의 decade당 증분이 줄어드는 포화 조건, 전제 Q1), SM5-4 불변(M3D 최종 14입력 바이트 대조 differ 0, string1-s30-vread-p 대조, SM2-4, make_strings --check).
+- 실측(fn-cell-long): SM5-1 0.0108(η 0.926–1.008), SM5-2a 1.6e-16, SM5-2b 1.43e-3, SM5-3 0.0086. 현실 셀(fn-cell-short, WL 30 nm): SM5-1·SM5-3 해당 없음(Q1), SM5-2a 4.1e-16, SM5-2b 2.24e-3. 창 program 3.63 V·erase −3.74 V, 유지 손실 0은 진단이다.
+- SM5-4: 입력 14개 differ 0, 종료 코드 같음 14/14, vread 대조 differ 0, SM2-4 2 passed, make_strings --check 통과.
+- 스레드: fn-tiny를 --threads 1과 4로 돌린 쌍은 all result files byte-identical; run.json differs only in parallel.threads (it records the thread count). 곧 모든 결과 파일이 바이트 같고 run.json은 parallel.threads(스레드 수 기록)만 다르다.
+- 해석 시험은 식 F7 기준을 시뮬과 같은 `params.CONSTANTS`로 계산한다. CODATA 상수로 계산하면 fn-cell-long ΔV(1e-4 s)에서 약 6.3 mV 다르다.
+- 시험: `MKL_NUM_THREADS=1 uv run pytest -m slow -n 0 tests/multicell/test_sm5.py`(5 passed, 1005.30 s, 두 셀 동시, 트리 최대 2.05 GiB). 기본 묶음 새 시험 8파일 68개 `-n 0` 합 1.56 s.
