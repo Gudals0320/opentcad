@@ -14,6 +14,7 @@ import csv
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -345,3 +346,72 @@ def test_read_초기_읽기가_실패하면_나머지_읽기는_skipped다(tmp_p
     assert entry["failure"]["reason"] == runner.SEQUENCE_READ
     assert entry["failure"]["details"] == {"checkpoints": [c["index"] for c in [first, *rest]]}
     assert _seq_rows(run_dir, "pe") and entry["n_converged"] == 1  # 걸음은 간다, iv는 점 0뿐
+
+
+# --- slow: fn-tiny 스레드 1·4 쌍 판정(head 결정 2026-12-07) -------------------------------------------
+
+THREADS_KEY = ("parallel", "threads")
+# 실행마다 달라지는 벽시계 값(run.json provenance, 보고서 두 행). compare.py의 NORMALIZED·REPORT_ROWS와 같은 항목이다.
+WALL_CLOCK_KEYS = {("provenance", "created"), ("provenance", "wall_time_s")}
+WALL_CLOCK_REPORT_ROWS = ("생성 시각", "걸린 시간 (s)")
+
+
+def _without_wall_clock_rows(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    for label in WALL_CLOCK_REPORT_ROWS:
+        text = re.sub(rf'(<th scope="row">{re.escape(label)}</th><td>)[^<]*(</td>)', r"\1\2", text)
+    return text
+
+
+def _leaves(doc: dict, prefix: tuple[str, ...] = ()) -> dict[tuple[str, ...], str]:
+    out: dict[tuple[str, ...], str] = {}
+    for key, value in doc.items():
+        if isinstance(value, dict):
+            out.update(_leaves(value, prefix + (key,)))
+        else:
+            out[prefix + (key,)] = json.dumps(value, sort_keys=True)
+    return out
+
+
+def _threads_pair_problems(one: Path, other: Path) -> list[str]:
+    """스레드 1·4 쌍 판정: 결과 파일은 모두 바이트가 같고, run.json은 벽시계 키를 뺀 뒤 parallel.threads만 다르다."""
+
+    def names(folder: Path) -> set[str]:
+        return {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
+
+    if names(one) != names(other):
+        return [f"파일 목록이 다르다: {sorted(names(one) ^ names(other))}"]
+    problems = []
+    for rel in sorted(names(one) - {"run.json"}):
+        if rel == "report.html":
+            same = _without_wall_clock_rows(one / rel) == _without_wall_clock_rows(other / rel)
+        else:
+            same = (one / rel).read_bytes() == (other / rel).read_bytes()
+        if not same:
+            problems.append(f"바이트가 다르다: {rel}")
+    left, right = (_leaves(json.loads((d / "run.json").read_text(encoding="utf-8"))) for d in (one, other))
+    changed = sorted(k for k in left.keys() | right.keys() if k not in WALL_CLOCK_KEYS and left.get(k) != right.get(k))
+    if changed != [THREADS_KEY]:
+        problems.append(f"run.json 차이(허용: parallel.threads 하나): {changed}")
+    return problems
+
+
+@pytest.fixture(scope="module")
+def read_run_threads4(tmp_path_factory) -> tuple[Path, int, str]:
+    """fn-tiny을 ``sim run --threads 4`` 하위 프로세스로 한 번 푼다(read_run의 스레드 1과 짝)."""
+    out = tmp_path_factory.mktemp("read4")
+    cmd = [sys.executable, "-m", "opentcad.cli", "run", str(FN_TINY), "--out", str(out), "--threads", "4"]
+    env = {**os.environ, "MKL_NUM_THREADS": "1", "PYTHONIOENCODING": "utf-8"}
+    proc = subprocess.run(cmd, cwd=REPO, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                          timeout=SUBPROCESS_TIMEOUT_S)
+    return out / "fn-tiny", proc.returncode, (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+
+
+@pytest.mark.slow
+def test_read_threads_1과_4_쌍은_결과_바이트가_같고_run_json은_parallel_threads만_다르다(read_run, read_run_threads4):
+    run_one, code_one = read_run
+    run_four, code_four, output = read_run_threads4
+    assert code_one == 0 and code_four == 0, output
+    assert _threads_pair_problems(run_one, run_four) == []
+    threads = [json.loads((d / "run.json").read_text(encoding="utf-8"))["parallel"]["threads"] for d in (run_one, run_four)]
+    assert threads == [1, 4]
