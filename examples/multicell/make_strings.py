@@ -23,7 +23,7 @@ from opentcad.multicell.string import MACARONI, StringRule, rule_name, string_ya
 HERE = Path(__file__).parent
 P = -1e19
 SPACINGS = (20, 30, 60, 120, 240)
-STATES = (0.0, -3.33e18, -6.67e18, -1e19)  # 판정 패턴 상태 0–3(0 = 기준 지움, 3 = P)
+from opentcad.multicell.patterns import STATES  # 판정 패턴 상태 0–3(0 = 기준 지움, 3 = P)
 SEQ = ("000", "100", "200", "300", "010", "020", "030", "001", "002", "003",
        "111", "222", "333", "123", "321", "213")  # 부분 목록: 모든 위치×상태, 모두 E·P3, p_k에 닫힘
 

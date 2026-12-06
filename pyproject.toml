@@ -34,6 +34,6 @@ packages = ["src/opentcad"]
 testpaths = ["tests"]
 addopts = '-m "not slow and not meshcheck" -n auto'
 markers = [
-    "slow: 느린 판정 시험(S2 MOS 예제, S3 기준 소자, S4-1·S4-2 배치, S4-4·S4-5 모델 비교 배치(약 65분), S5 폭 비교 배치(약 36분), S6 단채널 배치(약 168분)·장채널 배치(약 90분), 6a S2(약 2.6시간), libs, 멀티셀 M1 판정 tests/multicell(약 33–50분, jobs 2), 멀티셀 M2 판정 tests/multicell/test_sm2.py(간격 약 45분, WL5 약 43분, jobs 2), 멀티셀 M3 판정 tests/multicell/test_sm3.py(읽기 대조 -k check 약 40분, jobs 2; 패턴 -k \"patterns or sequential\" -n 2 약 2.3시간, 트리 최대 3.05 GiB), 멀티셀 SM3-5 V_read 대 스윕 점 전류 tests/multicell/test_vread.py(약 3.8분(226 s), 트리 최대 1.97 GiB)). 'uv run pytest -m slow -n 0'로 돌린다",
+    "slow: 느린 판정 시험(S2 MOS 예제, S3 기준 소자, S4-1·S4-2 배치, S4-4·S4-5 모델 비교 배치(약 65분), S5 폭 비교 배치(약 36분), S6 단채널 배치(약 168분)·장채널 배치(약 90분), 6a S2(약 2.6시간), libs, 멀티셀 M1 판정 tests/multicell(약 33–50분, jobs 2), 멀티셀 M2 판정 tests/multicell/test_sm2.py(간격 약 45분, WL5 약 43분, jobs 2), 멀티셀 M3 판정 tests/multicell/test_sm3.py(읽기 대조 -k check 약 40분, jobs 2; 패턴 -k \"patterns or sequential\" -n 2 약 2.3시간, 트리 최대 3.05 GiB), 멀티셀 SM3-5 V_read 대 스윕 점 전류 tests/multicell/test_vread.py(약 3.8분(226 s), 트리 최대 1.97 GiB), 멀티셀 M4 SM4-1·SM4-2 tests/multicell/test_sm4.py(약 22분(1311 s), jobs 2, 트리 최대 2.65 GiB)). 'uv run pytest -m slow -n 0'로 돌린다",
     "meshcheck: 메쉬 반분 수렴 판정(S3-5 기준 소자 --mesh-check 약 58분, S4-3 --mesh-check 배치 동시 3 약 83분). 'uv run pytest -m meshcheck -n 0'로 돌린다",
 ]

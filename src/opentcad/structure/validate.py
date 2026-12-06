@@ -141,7 +141,7 @@ def validate_structure(data: Any, source: str) -> Structure:
     try:
         structure = Structure.model_validate(data)
     except ValidationError as e:
-        issues.extend(_schema_issue(err) for err in e.errors())
+        issues.extend(schema_issue(err) for err in e.errors())
     issues.extend(_cross_checks(data))
     # 3D 상자 모드도 실행과 같은 소자 기하(mosfet_geometry → _mosfet_geometry_box)로 본다. gate 면 규칙은 _geometry_3d_box(V2·V4)가 먼저 본다.
     if structure is not None and not issues and structure.dimension in (2, 3):
@@ -169,7 +169,7 @@ _TYPE_MESSAGES = {
 }
 
 
-def _schema_issue(err: dict[str, Any]) -> Issue:
+def schema_issue(err: dict[str, Any]) -> Issue:
     loc = ".".join(str(p) for p in err["loc"]) or "(최상위)"
     kind, ctx = err["type"], err.get("ctx", {})
     if kind == "value_error":

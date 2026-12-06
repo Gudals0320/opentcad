@@ -32,7 +32,7 @@ from opentcad.structure.validate import (
     Issue,
     StructureError,
     _DuplicateKeyError,
-    _schema_issue,
+    schema_issue,
     _UniqueKeyLoader,
     _yaml_issue,
     validate_structure,
@@ -248,14 +248,14 @@ def split_by_solve(structure: Structure, raw: dict, source: str) -> list[BatchCh
 def _list_issue(err: dict) -> Issue:
     loc = err["loc"]
     if loc[:1] in (("compare",), ("width_compare",)) and len(loc) > 1:
-        base = _schema_issue(err)
+        base = schema_issue(err)
         key = f"{loc[2]}: " if len(loc) > 2 else ""
         return Issue(f"{loc[0]}.{loc[1]}", key + base.message)
     if loc[:1] in (("nano",), ("trap",), ("interference",), ("pattern",), ("read_check",)) and err["type"] == "extra_forbidden":
         return Issue(".".join(str(p) for p in loc[:-1]), f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
     if err["type"] == "extra_forbidden":
         return Issue("(최상위)", f"모르는 키다(쓸 수 없는 항목): {loc[-1]}")
-    return _schema_issue(err)
+    return schema_issue(err)
 
 
 def _parse_list(data: Any) -> tuple[_BatchFile | None, list[Issue]]:

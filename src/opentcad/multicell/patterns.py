@@ -13,6 +13,7 @@ from pathlib import Path
 from opentcad.multicell.string import CellTemplate, StringRule, write_batch
 
 _DIGITS = "0123456789"
+STATES = (0.0, -3.33e18, -6.67e18, -1e19)  # 상태 0–3 질화막 전하(cm^-3): 0 = 기준 지움, 3 = P(string.md 식 S10)
 
 
 def _check_states(states: Sequence[float]) -> None:

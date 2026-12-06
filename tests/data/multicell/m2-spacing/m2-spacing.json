@@ -1,0 +1,50 @@
+{
+ "source_sha256": "b0b80e9ac92f5fc13097b2b06e839a2d5e5fd1f388bf75e7bdb35ba35c9e7e44",
+ "rows": [
+  {
+   "spacing_nm": 20.0,
+   "reference": "string3-s20-epe.idvg",
+   "charged": "string3-s20-ppe.idvg",
+   "cell": "wl1",
+   "vth_ref": 1.4313297519264903,
+   "vth": 1.4639626181908643,
+   "dvth": 0.032632866264374005
+  },
+  {
+   "spacing_nm": 30.0,
+   "reference": "string3-s30-epe.idvg",
+   "charged": "string3-s30-ppe.idvg",
+   "cell": "wl1",
+   "vth_ref": 1.6434788386919212,
+   "vth": 1.6588749713866164,
+   "dvth": 0.015396132694695197
+  },
+  {
+   "spacing_nm": 60.0,
+   "reference": "string3-s60-epe.idvg",
+   "charged": "string3-s60-ppe.idvg",
+   "cell": "wl1",
+   "vth_ref": 1.823558053552146,
+   "vth": 1.8257425121855022,
+   "dvth": 0.0021844586333561455
+  },
+  {
+   "spacing_nm": 120.0,
+   "reference": "string3-s120-epe.idvg",
+   "charged": "string3-s120-ppe.idvg",
+   "cell": "wl1",
+   "vth_ref": 1.8470825284067502,
+   "vth": 1.8475975398817188,
+   "dvth": 0.0005150114749685741
+  },
+  {
+   "spacing_nm": 240.0,
+   "reference": "string3-s240-epe.idvg",
+   "charged": "string3-s240-ppe.idvg",
+   "cell": "wl1",
+   "vth_ref": 1.8481123025193025,
+   "vth": 1.848605730843949,
+   "dvth": 0.0004934283246464943
+  }
+ ]
+}

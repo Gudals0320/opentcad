@@ -1,11 +1,13 @@
-"""``sim`` 명령: ``check``(검사만), ``run``(풀고 검증하고 리포트까지), ``batch``(목록 파일의 자식을 프로세스 풀로).
+"""``sim`` 명령: ``check``(검사만), ``run``(풀고 검증하고 리포트까지), ``batch``(목록 파일의 자식을 프로세스 풀로),
+``tool``(도구를 JSON 입력으로 부른다, 에이전트·스크립트용).
 
 ``check``는 목록 파일(최상위에 ``batch_version``)이면 목록과 모든 자식을 검사해 자식마다 한 줄을 보인다.
 ``batch``의 종료 코드는 ``run``과 같은 표이고(E-14) ``opentcad.batch.exit_code``가 정한다.
 
 종료 코드: 0 성공(통과 못 한 카드 없음, 해당 없음(null) 카드는 실패가 아니다), 1 입력 오류(구조 검사 실패,
 출력 폴더 거부), 2 사용법 오류(dimension 2 MOSFET이 아닌 구조의 ``--mesh-check`` 포함), 3 스윕 실패(리포트는 만든다),
-4 카드 실패(리포트는 만든다), 5 내부·엔진 오류(예외). 우선순위는 5 > 3 > 4다. 등급이 경고(severity warning)인 카드는
+4 카드 실패(리포트는 만든다), 5 내부·엔진 오류(예외). ``tool``의 종료 코드는 봉투의 ``exit_code``(0 ok, 1 입력 오류, 3 읽기 실패, 4 자식 카드 실패, 5 내부 오류)이고 사용법 오류는 2다.
+우선순위는 5 > 3 > 4다. 등급이 경고(severity warning)인 카드는
 실패해도 종료 코드에 넣지 않는다(CLI 줄과 리포트에는 "경고"로 보인다). ``check``는 0·1·2만 내고 devsim을 불러오지 않는다.
 
 ``run --mesh-check``(MOSFET): 기준 메쉬 실행과 간격을 반으로 줄인 ``mesh-half`` 하위 실행을 별도 프로세스(spawn)에서
@@ -17,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -467,6 +470,45 @@ def _batch(args: argparse.Namespace) -> int:
     return result.exit_code
 
 
+def _tool(args: argparse.Namespace) -> int:
+    """``tool``: stdout은 JSON 한 줄(``--list``는 schema.json 바이트)뿐이고 진행·경고·cache hit은 stderr다(노트 tools.md)."""
+    from opentcad import tools  # 지연 import: 다른 하위 명령은 도구 모듈을 부르지 않는다
+    from opentcad.tools.evaluate import dumps, envelope
+
+    if args.list:
+        if args.name is not None or args.json is not None:
+            args.tool_parser.error("--list는 도구 이름·--json과 함께 쓰지 않는다")
+        # 체크아웃의 autocrlf와 무관하게 커밋된 LF 바이트를 낸다(tools --check와 같은 정규화)
+        sys.stdout.buffer.write((Path(tools.__file__).parent / "schema.json").read_bytes().replace(b"\r\n", b"\n"))
+        sys.stdout.buffer.flush()
+        return EXIT_OK
+    if args.name is None or args.json is None:
+        args.tool_parser.error("도구 이름과 --json이 모두 필요하다(--list는 이름 없이)")
+    try:
+        text = sys.stdin.buffer.read().decode("utf-8") if args.json == "-" else args.json
+        payload = json.loads(text)
+        if not isinstance(payload, dict):
+            raise ValueError("최상위가 object가 아니다")
+    except (ValueError, RecursionError) as exc:  # UnicodeDecodeError·JSONDecodeError는 ValueError
+        env = envelope(args.name, "invalid_input", errors=[{"field": None, "code": "bad_json", "reason": f"--json이 JSON object가 아니다: {exc}"}])
+    else:
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                env = tools.call(args.name, payload, out=args.out, jobs=args.jobs)
+        except Exception as exc:
+            traceback.print_exc()
+            env = envelope(args.name, "error", errors=[{"field": None, "code": "internal", "reason": f"{type(exc).__name__}: {exc}"}])
+    sys.stdout.buffer.write(dumps(env))
+    sys.stdout.buffer.flush()
+    return env["exit_code"]
+
+
+def _tool_names() -> list[str]:
+    from opentcad.tools import TOOLS
+
+    return list(TOOLS)
+
+
 def _jobs(text: str) -> int:
     """``--jobs`` 값: 1 이상 정수만 받는다(E-1)."""
     try:
@@ -521,6 +563,13 @@ def main(argv: list[str] | None = None) -> int:
         "--mesh-check", action="store_true", help="L이 가장 짧은 dimension 2 MOSFET 자식마다 메쉬 간격을 반으로 줄인 하위 실행을 더해 S4-3을 판정"
     )
     batch_cmd.set_defaults(handler=_batch)
+    tool = sub.add_parser("tool", help="도구를 JSON 입력으로 부른다(에이전트·스크립트용)")
+    tool.add_argument("name", nargs="?", choices=_tool_names(), help="도구 이름")
+    tool.add_argument("--list", action="store_true", help="도구 정의(schema.json)를 stdout에 쓴다")
+    tool.add_argument("--json", default=None, help="도구 입력 JSON object(-이면 stdin 전부)")
+    tool.add_argument("--out", default="runs", help="캐시를 쓸 폴더(기본 runs). 캐시는 <폴더>/_tools")
+    tool.add_argument("--jobs", type=_jobs, default=None, help="동시에 돌릴 자식 프로세스 수(1 이상, 기본은 자식 수)")
+    tool.set_defaults(handler=_tool, tool_parser=tool)
     args = parser.parse_args(argv)
     return args.handler(args)
 
