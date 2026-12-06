@@ -17,6 +17,12 @@ from opentcad.structure import Structure
 
 # 계면 노드를 고르는 반지름 허용치(터널 산화막 두께 대비). 메쉬 노드는 구조 끝점에 맞춰져 있어 이보다 훨씬 가깝다.
 _FACE_REL_TOL = 1e-3
+# S-3 체크포인트 읽기: 시작 전압은 어림 V_th보다 이만큼 아래(V), 재시작이 실패하면 이만큼 올려(V) 모두 이 횟수까지 시도한다.
+# 어림(fn_tunneling.md 식 F7의 ΔV_th = −K_λ·λ)은 큰 전하에서 참 V_th를 0.3 V까지 빗나가고, 어림보다 많이 아래(떠 있는 몸체 쪽)면
+# 재시작이 수렴하지 않는다(fixed_charge.md 식 7).
+READ_MARGIN = 0.1
+READ_RETRY_STEP = 0.25
+READ_TRIES = 3
 
 
 def layer_regions(structure: Structure, stack: CylStack) -> tuple[str, str]:
@@ -26,6 +32,16 @@ def layer_regions(structure: Structure, stack: CylStack) -> tuple[str, str]:
     tox = next(r.name for r in structure.regions if tuple(r.x) == (stack.r_a, stack.r_c))
     trap = next(r.name for r in structure.regions if tuple(r.x) == (stack.r_c, stack.r_n) and r.name in charged)
     return tox, trap
+
+
+def read_start(vth0: float, lam: np.ndarray, z: np.ndarray, gate_y: tuple[float, float], k_lambda: float) -> float:
+    """S-3 체크포인트 읽기의 첫 시작 전압(V): round(V_th0 − K_λ·Σ_{z_j ∈ gate}λ_j/L_g − ``READ_MARGIN``, 2).
+
+    Σ는 칸 z가 gate z 구간(양끝 포함)에 든 칸의 전하(C), L_g는 gate 길이, K_λ는 fn_tunneling.md 식 F7(V·cm/C)이다.
+    """
+    inside = (np.asarray(z) >= gate_y[0]) & (np.asarray(z) <= gate_y[1])
+    shift = -k_lambda * float(np.asarray(lam)[inside].sum()) / (gate_y[1] - gate_y[0])
+    return round(vth0 + shift - READ_MARGIN, 2)
 
 
 def face_nodes(x: np.ndarray, y: np.ndarray, radius: float, tol: float) -> np.ndarray:

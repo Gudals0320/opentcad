@@ -4,6 +4,8 @@
 sequence 선언(model A·B = 식 F2)을 구조 입력으로 본다.
 slow(``-k loop``): 읽기 없는 fn-tiny-loop을 프로세스 안(스레드 1)과 ``sim run --threads 4`` 하위 프로세스로 한 번씩 풀어
 status ok, seq.csv 걸음 행, 전하 적분 항등식(식 F6), DEVSIM FixedCharge·Pappus 합 = Σλ(식 F5), 두 실행의 seq.csv 바이트를 본다.
+slow(``-k read``): fn-tiny(읽기 둘 + decade 체크포인트)를 ``sim run``(프로세스 안, 스레드 1)으로 풀어 체크포인트 읽기·시작 전압 규칙·
+점 번호를, 같은 구조의 read 항목과 초기 V_th를, ``_restart_ramped``를 실패하게 바꾼 실행으로 재시도·``skipped`` 규칙(S-3)을 본다.
 """
 
 from __future__ import annotations
@@ -20,10 +22,12 @@ import numpy as np
 import pytest
 import yaml
 
+from opentcad import cli
 from opentcad.engine import load_devsim
-from opentcad.physics import assemble, cylindrical, poisson
+from opentcad.physics import assemble, cylindrical, fn_tunneling, poisson
 from opentcad.physics.fn_tunneling import CylStack, fn_coefficients
 from opentcad.physics.params import CONSTANTS, MATERIAL_CLASS
+from opentcad.results import extraction, load_run
 from opentcad.run import run_structure, runner, sequence
 from opentcad.run.device import structure_spec
 from opentcad.structure import load_structure
@@ -32,6 +36,7 @@ from opentcad.verify.analytic import fn_stack_from_meta
 
 REPO = Path(__file__).resolve().parent.parent
 FN_TINY_LOOP = Path(__file__).resolve().parent / "data" / "multicell" / "fn-tiny-loop.yaml"
+FN_TINY = FN_TINY_LOOP.with_name("fn-tiny.yaml")
 SUBPROCESS_TIMEOUT_S = 600
 Q = CONSTANTS["q"].value
 
@@ -126,11 +131,20 @@ def test_sequence_선언의_model_AB는_구조_tunneling에서_식_F2로_정한�
     assert (decl["sequence"]["cell"], decl["sequence"]["start"]) == (entry.sequence.cell, entry.sequence.start)
 
 
+def test_읽기_시작_전압은_V_th0에서_gate_구간_칸_전하_어림을_빼고_0_1_V_아래다():
+    lam = -np.linspace(1.0, 6.0, len(Z)) * 1e-17
+    k_lambda, vth0 = STACK.k_lambda, 0.4274
+    inside = sum(lam[j] for j in range(len(Z)) if GATE_Y[0] <= Z[j] <= GATE_Y[1])  # 양끝 포함
+    expected = round(vth0 - k_lambda * inside / (GATE_Y[1] - GATE_Y[0]) - sequence.READ_MARGIN, 2)
+    assert sequence.read_start(vth0, lam, Z, GATE_Y, k_lambda) == expected
+    assert sequence.read_start(vth0, np.zeros(len(Z)), Z, GATE_Y, k_lambda) == round(vth0 - sequence.READ_MARGIN, 2)
+
+
 # --- slow: fn-tiny-loop 루프 ----------------------------------------------------------------------
 
 
-def _seq_rows(run_dir: Path) -> list[dict[str, str]]:
-    with (run_dir / "p.seq.csv").open(encoding="utf-8", newline="") as fh:
+def _seq_rows(run_dir: Path, name: str = "p") -> list[dict[str, str]]:
+    with (run_dir / f"{name}.seq.csv").open(encoding="utf-8", newline="") as fh:
         return list(csv.DictReader(fh))
 
 
@@ -205,3 +219,127 @@ def test_loop_스레드_1과_4의_seq_csv가_바이트로_같다(loop_runs):
     a = (loop_runs["threads1"] / "p.seq.csv").read_bytes()
     b = (loop_runs["threads4"] / "p.seq.csv").read_bytes()
     assert a == b
+
+
+# --- slow: fn-tiny 체크포인트 읽기 -------------------------------------------------------------------
+
+
+def _sim_run(path: Path, out: Path) -> int:
+    """``sim run <path> --out <out> --threads 1``을 프로세스 안에서(monkeypatch가 닿게) 부르고 종료 코드를 돌려준다."""
+    return cli.main(["run", str(path), "--out", str(out), "--threads", "1"])
+
+
+def _sequence_entry(run_dir: Path) -> tuple[dict, dict]:
+    meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    (entry,) = meta["sweeps"]
+    return meta, entry
+
+
+def _failing_restart(mp: pytest.MonkeyPatch, fails) -> list[float]:
+    """``_restart_ramped``의 n번째 부름(1부터)이 ``fails(n)``이면 풀지 않고 실패를 돌려주게 바꾼다. 부른 start 목록을 돌려준다."""
+    original = runner._Run._restart_ramped
+    calls: list[float] = []
+
+    def restart(self, sweep, gate, value, passes):
+        calls.append(value)
+        return {"stage": "ramp"} if fails(len(calls)) else original(self, sweep, gate, value, passes)
+
+    mp.setattr(runner._Run, "_restart_ramped", restart)
+    return calls
+
+
+@pytest.fixture(scope="module")
+def read_run(tmp_path_factory) -> tuple[Path, int]:
+    out = tmp_path_factory.mktemp("read")
+    return out / "fn-tiny", _sim_run(FN_TINY, out)
+
+
+@pytest.mark.slow
+def test_read_체크포인트를_모두_읽고_점_번호를_이어_센다(read_run):
+    run_dir, code = read_run
+    assert code == 0
+    meta, entry = _sequence_entry(run_dir)
+    assert meta["status"] == "ok" and entry["status"] == "ok", entry["failure"]
+    spec = load_structure(FN_TINY).solve[0].sequence
+    checkpoints = entry["sequence"]["checkpoints"]
+    program = spec.ops[1]
+    expected = [(0, None)] + [(1, t) for t in fn_tunneling.read_times(program.t)] + [(2, None)]
+    assert [(c["op_index"], c["t_op"]) for c in checkpoints] == expected
+    assert all(c["result"]["status"] == "ok" and c["result"]["cell"] == spec.cell for c in checkpoints)
+
+    # 평가점은 항목 안에서 점 1부터 이어 센다(iv.csv 점 = 0과 모든 평가점)
+    spans = [c["result"]["points"] for c in checkpoints]
+    assert spans[0][0] == 1 and all(b[0] == a[1] + 1 for a, b in zip(spans, spans[1:]))
+    run = load_run(run_dir)
+    assert sorted(run.sweeps["pe"].columns["point"].astype(int)) == list(range(spans[-1][1] + 1))
+
+    # 시작 전압(S-3): ops[0]은 sequence.start, 나머지는 V_th0와 스냅샷 λ에서(재시도마다 +0.25 V)
+    assert (checkpoints[0]["start"], checkpoints[0]["tries"]) == (spec.start, 1)
+    vth = [extraction._cell_vth(run, entry, c["result"])["value"] for c in checkpoints]
+    k_lambda = fn_stack_from_meta(meta).k_lambda
+    gate = next(c for c in load_structure(FN_TINY).contacts if c.name == spec.cell)
+    for c in checkpoints[1:]:
+        snap = np.load(run_dir / f"pe.ckpt/{c['index']}.npz")
+        inside = (snap["z"] >= gate.y[0]) & (snap["z"] <= gate.y[1])
+        start = round(vth[0] - k_lambda * float(snap["lambda"][inside].sum()) / (gate.y[1] - gate.y[0]) - 0.1, 2)
+        for _ in range(c["tries"] - 1):
+            start = round(start + 0.25, 2)
+        assert c["start"] == start
+    assert vth[-1] > vth[0]  # program: 트랩층에 전자가 쌓여 V_th가 오른다
+
+
+@pytest.mark.slow
+def test_read_초기_읽기_V_th가_같은_구조_read_항목_V_th와_1e_5_V_안이다(read_run, tmp_path):
+    run_dir, code = read_run
+    assert code == 0
+    _, entry = _sequence_entry(run_dir)
+    vth0 = extraction._cell_vth(load_run(run_dir), entry, entry["sequence"]["checkpoints"][0]["result"])["value"]
+
+    data = yaml.safe_load(FN_TINY.read_text(encoding="utf-8"))
+    step = data["solve"][0]
+    seq = step["sequence"]
+    data["solve"] = [{"name": "rd", "bias": step["bias"], "read": {"cells": [seq["cell"]], "start": [seq["start"]]}}]
+    path = tmp_path / "fn-tiny-read.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    assert _sim_run(path, tmp_path) == 0
+    extract = json.loads((tmp_path / "fn-tiny" / "extract.json").read_text(encoding="utf-8"))
+    (cell,) = extract["reads"]["rd"]["cells"]
+    assert abs(vth0 - cell["vth"]["value"]) <= 1e-5  # 재시작 경로(계단 ramp 대 곧바로 열평형)만 다르다
+
+
+@pytest.mark.slow
+def test_read_재시작이_세_번_실패한_체크포인트는_equilibrium_at_gate로_남고_다음을_잇는다(tmp_path):
+    with pytest.MonkeyPatch.context() as mp:
+        calls = _failing_restart(mp, lambda n: 2 <= n <= 4)  # 체크포인트 1의 세 시도
+        code = _sim_run(FN_TINY, tmp_path)
+    assert code != 0
+    run_dir = tmp_path / "fn-tiny"
+    meta, entry = _sequence_entry(run_dir)
+    checkpoints = entry["sequence"]["checkpoints"]
+    failed = checkpoints[1]
+    assert failed["result"]["status"] == runner.EQUILIBRIUM_AT_GATE and failed["tries"] == 3
+    assert calls[2] == round(calls[1] + 0.25, 2) and calls[3] == round(calls[2] + 0.25, 2) == failed["start"]
+    assert failed["result"]["n_points"] == 0 and failed["result"]["points"] is None
+    assert all(c["result"]["status"] == "ok" for i, c in enumerate(checkpoints) if i != 1)
+    assert checkpoints[2]["result"]["points"][0] == checkpoints[0]["result"]["points"][1] + 1
+    assert meta["status"] == "failed" and entry["failure"]["reason"] == runner.SEQUENCE_READ
+    assert entry["failure"]["details"] == {"checkpoints": [1]}
+    assert _seq_rows(run_dir, "pe")  # 걸음은 그대로 간다
+
+
+@pytest.mark.slow
+def test_read_초기_읽기가_실패하면_나머지_읽기는_skipped다(tmp_path):
+    with pytest.MonkeyPatch.context() as mp:
+        calls = _failing_restart(mp, lambda n: True)
+        code = _sim_run(FN_TINY, tmp_path)
+    assert code != 0
+    run_dir = tmp_path / "fn-tiny"
+    spec = load_structure(FN_TINY).solve[0].sequence
+    meta, entry = _sequence_entry(run_dir)
+    first, *rest = entry["sequence"]["checkpoints"]
+    assert calls == [spec.start, round(spec.start + 0.25, 2), round(round(spec.start + 0.25, 2) + 0.25, 2)]
+    assert first["result"]["status"] == runner.EQUILIBRIUM_AT_GATE and first["tries"] == 3
+    assert rest and all(c["result"]["status"] == runner.SKIPPED and (c["start"], c["tries"]) == (None, 0) for c in rest)
+    assert entry["failure"]["reason"] == runner.SEQUENCE_READ
+    assert entry["failure"]["details"] == {"checkpoints": [c["index"] for c in [first, *rest]]}
+    assert _seq_rows(run_dir, "pe") and entry["n_converged"] == 1  # 걸음은 간다, iv는 점 0뿐
