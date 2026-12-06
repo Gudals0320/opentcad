@@ -83,15 +83,34 @@ def fake(monkeypatch):
     return install
 
 
-def _key_dir(out: Path, tool: str, payload: dict) -> Path:
-    model, errors = tools.validate_input(tool, payload)
-    assert errors == []
-    data = cache.normalized(model)
-    children = evaluate.children_for(tool, data)
-    return out / "_tools" / tool / cache.cache_key(tool, data, [c.source_text for _, c, _ in children])[:16]
+@pytest.fixture(scope="module")
+def structures():
+    """입력별 (자식 목록, 정규화 입력)을 한 번만 만든다. 값은 읽기 전용으로만 쓴다(구조 생성이 시험마다 0.1초 안팎이다)."""
+    memo: dict = {}
+
+    def get(tool: str, payload: dict):
+        key = (tool, json.dumps(payload, sort_keys=True))
+        if key not in memo:
+            model, errors = tools.validate_input(tool, payload)
+            assert errors == []
+            data = cache.normalized(model)
+            memo[key] = (evaluate.children_for(tool, data), data)
+        return memo[key]
+
+    return get
 
 
-def test_interference_ok(tmp_path, fake):
+@pytest.fixture(scope="module")
+def key_dir(structures):
+    """캐시 키 폴더(식 TL-2)를 입력에서 다시 계산한다. 키는 입력만의 함수라 모듈에서 공유한다."""
+    def locate(out: Path, tool: str, payload: dict) -> Path:
+        children, data = structures(tool, payload)
+        return out / "_tools" / tool / cache.cache_key(tool, data, [c.source_text for _, c, _ in children])[:16]
+
+    return locate
+
+
+def test_interference_ok(tmp_path, fake, key_dir):
     f = fake()
     out = tools.evaluate_interference(**IFR, out=tmp_path)
     assert f.labels == ["string3-s30-read-330.read", "string3-s30-read-030.read"]  # (a)
@@ -102,7 +121,7 @@ def test_interference_ok(tmp_path, fake):
     assert r["vth"] == _vth("330", "wl1") and r["vth_ref"] == _vth("030", "wl1")
     assert r["dvth"] == _vth("330", "wl1") - _vth("030", "wl1")  # (b) 식 TL-3
     assert out["units"]["dvth"] == "V" and out["units"]["i_crit"] == "A"
-    key = _key_dir(tmp_path, "evaluate_interference", IFR)
+    key = key_dir(tmp_path, "evaluate_interference", IFR)
     rel = key.relative_to(tmp_path).as_posix()
     assert out["artifacts"] == {"run_dir": f"{rel}/batch/eval", "list": None,
                                 "structures": [f"{rel}/string3-s30-read-330.yaml", f"{rel}/string3-s30-read-030.yaml"]}
@@ -114,10 +133,10 @@ def test_interference_ok(tmp_path, fake):
     assert reads == [["wl1"], ["wl1"]]
 
 
-def test_cache_hit_same_bytes(tmp_path, fake, capsys):
+def test_cache_hit_same_bytes(tmp_path, fake, capsys, key_dir):
     f = fake()
     first = tools.evaluate_interference(**IFR, out=tmp_path)
-    key = _key_dir(tmp_path, "evaluate_interference", IFR)
+    key = key_dir(tmp_path, "evaluate_interference", IFR)
     data = (key / cache.RESULT).read_bytes()
     assert b"\r\n" not in data  # (p)
     assert data == evaluate.dumps(first)
@@ -138,7 +157,7 @@ def test_reference_pattern_single_child(tmp_path, fake):
     assert len(out["artifacts"]["structures"]) == 1
 
 
-def test_read_failure(tmp_path, fake):
+def test_read_failure(tmp_path, fake, key_dir):
     fake(fail={("330", "wl1")})
     out = tools.evaluate_interference(**IFR, out=tmp_path)  # (f)
     InterferenceOutput.model_validate(out)
@@ -148,16 +167,16 @@ def test_read_failure(tmp_path, fake):
     runs = out["failure"]["runs"]
     assert [(r["role"], r["pattern"], r["cell"], r["status"]) for r in runs] == [("pattern", "330", "wl1", FAILED)]
     assert runs[0]["failure"]["reason"] == FAILED
-    assert (_key_dir(tmp_path, "evaluate_interference", IFR) / cache.RESULT).is_file()  # failed도 캐시한다
+    assert (key_dir(tmp_path, "evaluate_interference", IFR) / cache.RESULT).is_file()  # failed도 캐시한다
 
 
-def test_exception_not_cached(tmp_path, fake, capsys):
+def test_exception_not_cached(tmp_path, fake, capsys, key_dir):
     f = fake(exc=RuntimeError("가짜 실패"))
     out = tools.evaluate_interference(**IFR, out=tmp_path)  # (g)
     assert out["status"] == "error" and out["exit_code"] == 5
     assert [(e["field"], e["code"]) for e in out["errors"]] == [(None, "internal")]
     assert out["errors"][0]["reason"].startswith("RuntimeError: ")
-    key = _key_dir(tmp_path, "evaluate_interference", IFR)
+    key = key_dir(tmp_path, "evaluate_interference", IFR)
     assert not (key / cache.RESULT).exists() and not (key / cache.LOCK).exists()
     assert "Traceback" in capsys.readouterr().err
     f.exc = None
@@ -165,9 +184,9 @@ def test_exception_not_cached(tmp_path, fake, capsys):
 
 
 @pytest.mark.parametrize(("pid", "busy"), [(None, True), (DEAD_PID, False)])
-def test_lock(tmp_path, fake, pid, busy):
+def test_lock(tmp_path, fake, key_dir, pid, busy):
     f = fake()
-    key = _key_dir(tmp_path, "evaluate_interference", IFR)
+    key = key_dir(tmp_path, "evaluate_interference", IFR)
     key.mkdir(parents=True)
     (key / cache.LOCK).write_text(str(os.getpid() if pid is None else pid), encoding="ascii")  # (h)·(o)
     out = tools.evaluate_interference(**IFR, out=tmp_path)
@@ -191,10 +210,9 @@ def test_stdout_redirected(tmp_path, fake, capsys):
     assert captured.out == "" and "가짜 배치 진행" in captured.err
 
 
-def test_memory_warnings(tmp_path, fake):
+def test_memory_warnings(tmp_path, fake, structures):
     def children(payload):
-        model, _ = tools.validate_input("evaluate_interference", payload)
-        return evaluate.children_for("evaluate_interference", cache.normalized(model))
+        return structures("evaluate_interference", payload)[0]
 
     big = {"spacing_nm": 240.0, "n_wl": 8, "cell": 4, "pattern": "00030000"}
     big_children = children(big)
@@ -230,25 +248,25 @@ def test_function_signature_matches_input_model(name):
             assert list(p.default) == fields[key].get_default(call_default_factory=True)
 
 
-def test_batch_internal_error(tmp_path, fake):
+def test_batch_internal_error(tmp_path, fake, key_dir):
     fake(diagnostics="배치 추출·카드·리포트 실패: ValueError: {dir}\n둘째 줄")  # (m)
     out = tools.evaluate_interference(**IFR, out=tmp_path)
     assert out["status"] == "error" and out["exit_code"] == 5
     assert [(e["field"], e["code"]) for e in out["errors"]] == [(None, "internal")]
     reason = out["errors"][0]["reason"]
     assert "<out>" in reason and str(tmp_path.resolve()) not in reason
-    assert not (_key_dir(tmp_path, "evaluate_interference", IFR) / cache.RESULT).exists()
+    assert not (key_dir(tmp_path, "evaluate_interference", IFR) / cache.RESULT).exists()
 
 
-def test_result_independent_of_out(tmp_path, fake):
+def test_result_independent_of_out(tmp_path, fake, key_dir):
     fake()
     for sub in ("a", "b"):  # (n)
         tools.evaluate_interference(**IFR, out=tmp_path / sub)
-    a, b = (_key_dir(tmp_path / sub, "evaluate_interference", IFR) / cache.RESULT for sub in ("a", "b"))
+    a, b = (key_dir(tmp_path / sub, "evaluate_interference", IFR) / cache.RESULT for sub in ("a", "b"))
     assert a.read_bytes() == b.read_bytes()
 
 
-def test_pattern_failure_and_currents(tmp_path, fake):
+def test_pattern_failure_and_currents(tmp_path, fake, key_dir):
     f = fake(fail={("330", "wl2")})
     out = tools.evaluate_pattern(**PAT, out=tmp_path)  # (q)
     PatternOutput.model_validate(out)
@@ -259,7 +277,7 @@ def test_pattern_failure_and_currents(tmp_path, fake):
     assert r["cells"] == ["wl0", "wl1", "wl2"] and r["v_read"] == PAT["v_read"]
     assert r["vth"] == [_vth("330", "wl0"), _vth("330", "wl1"), None]
     assert r["i_read"] == [[_current("330", c, j) for j in range(2)] for c in ("wl0", "wl1")] + [[None, None]]
-    rel = _key_dir(tmp_path, "evaluate_pattern", PAT).relative_to(tmp_path).as_posix()
+    rel = key_dir(tmp_path, "evaluate_pattern", PAT).relative_to(tmp_path).as_posix()
     assert out["artifacts"]["list"] == f"{rel}/list.yaml" and (tmp_path / out["artifacts"]["list"]).is_file()
     assert out["units"]["i_read"] == "A"
 

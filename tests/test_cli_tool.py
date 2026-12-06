@@ -34,13 +34,22 @@ def one_json_line(out: str) -> dict:
     return json.loads(out)
 
 
-def key_dir(out: Path, payload: dict) -> Path:
-    """도구 캐시 키 폴더(식 TL-2)를 입력에서 다시 계산한다."""
-    model, errors = tools.validate_input("evaluate_interference", payload)
-    assert not errors
-    data = cache.normalized(model)
-    key = cache.cache_key("evaluate_interference", data, [c.source_text for _, c, _ in children_for("evaluate_interference", data)])
-    return out / "_tools" / "evaluate_interference" / key[:16]
+@pytest.fixture(scope="module")
+def key_dir():
+    """도구 캐시 키 폴더(식 TL-2)를 입력에서 다시 계산한다. 키는 입력만의 함수라 구조 생성은 모듈에서 한 번만 한다."""
+    memo: dict[str, str] = {}
+
+    def locate(out: Path, payload: dict) -> Path:
+        text = json.dumps(payload, sort_keys=True)
+        if text not in memo:
+            model, errors = tools.validate_input("evaluate_interference", payload)
+            assert not errors
+            data = cache.normalized(model)
+            memo[text] = cache.cache_key("evaluate_interference", data,
+                                         [c.source_text for _, c, _ in children_for("evaluate_interference", data)])[:16]
+        return out / "_tools" / "evaluate_interference" / memo[text]
+
+    return locate
 
 
 def test_list_is_schema_file_bytes(capsys):
@@ -125,7 +134,7 @@ def test_describe(capsys):
 
 
 @pytest.mark.parametrize("exit_code", [0, 3, 4])
-def test_cache_hit_bytes_and_exit_code(capsys, monkeypatch, tmp_path, exit_code):
+def test_cache_hit_bytes_and_exit_code(capsys, monkeypatch, tmp_path, key_dir, exit_code):
     """저장된 result.json 바이트를 그대로 stdout에 쓰고 저장된 exit_code로 끝난다(시뮬 없음)."""
     data = cache.normalized(tools.validate_input("evaluate_interference", GOOD)[0])
     status = "failed" if exit_code == 3 else "ok"
