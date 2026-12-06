@@ -722,7 +722,26 @@ class _Run:
     def _read_cell(self, entry, k: int, first: int) -> dict:
         """읽기 셀 ``entry.read.cells[k]`` 하나를 읽고 run.json 셀 결과를 돌려준다. ``first``는 이 셀 첫 평가점의 점 번호다.
 
-        새 소자에서 그 셀 = start, 나머지 oxide 고정 바이어스 전극(통과 WL) = 목표로 열평형을 다시 풀고(H-10b + B′, ``_restart_at``)
+        재시작은 H-10b + B′(``_restart_at``)이고 읽기 본문은 ``_read_one``이다.
+        """
+        return self._read_one(
+            entry.name, entry.read.cells[k], entry.read.start[k], dict(entry.bias), entry.read.at, first, self._restart_at
+        )
+
+    def _read_one(
+        self,
+        name: str,
+        cell: str,
+        start: float,
+        fixed: dict[str, float],
+        at: list[float] | None,
+        first: int,
+        restart: Callable[[str, str, float, dict[str, float]], dict | None],
+    ) -> dict:
+        """셀 ``cell`` 하나를 시작 전압 ``start``에서 읽고 run.json 셀 결과를 돌려준다. ``first``는 첫 평가점의 점 번호,
+        ``fixed``는 고정 바이어스, ``at``은 V_read 목록(없으면 None), ``restart``는 ``_restart_at``과 같은 꼴의 재시작이다.
+
+        새 소자에서 그 셀 = start, 나머지 oxide 고정 바이어스 전극(통과 WL) = 목표로 열평형을 다시 풀고(``restart``)
         나머지 고정 바이어스(drain)를 올린 뒤 start에서 한 번 풀어 첫 평가점으로 삼는다. 그다음 ``find_crossing``(run/target.md 식 T1–T4)이
         고르는 전압마다 ``ramp``로 옮겨 drain 전류를 잰다. 평가점마다 iv 행(필드 없음)과 그 점 번호의 solver_log 행을 쓴다.
         점 번호는 그 평가점에 닿아 수렴한 시도에만 붙인다(닿지 못한 시도의 번호가 다음 셀의 첫 평가점 번호와 겹치지 않게).
@@ -731,13 +750,10 @@ class _Run:
         (run/target.md 식 T6, ``read_currents``). 그 시도는 solver_log에만 point 빈 칸으로 남고 iv 행·점 번호는 없다.
         목표 풀이가 ok가 아니면 모든 at 항목이 ``skipped``다.
         """
-        name, cell, start = entry.name, entry.read.cells[k], entry.read.start[k]
-        fixed = dict(entry.bias)
         types = self.info.contact_types
         g = cell_geometry(self.structure, cell)
         i_crit = extraction.critical_current(g.L, g.W)
         n_points = 0
-        at = entry.read.at
 
         def result(status: str, failure: dict | None, currents: list[dict] | None = None) -> dict:
             points = [first, first + n_points - 1] if n_points else None
@@ -748,7 +764,7 @@ class _Run:
             return out
 
         passes = {c: v for c, v in fixed.items() if types[c] == "oxide" and c != cell}
-        stage = self._restart_at(name, cell, start, passes)
+        stage = restart(name, cell, start, passes)
         if stage is not None:
             return result(EQUILIBRIUM_AT_GATE, {"reason": EQUILIBRIUM_AT_GATE, "details": stage})
         ramped = self._ramp_bias(name, {c: v for c, v in fixed.items() if types[c] != "oxide"}, labeled=False)
