@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
+from opentcad.physics.fn_tunneling import CylStack
+from opentcad.physics.params import MATERIAL_CLASS
+
 
 def contact_density(net_doping: float, n_i: float) -> tuple[float, float]:
     """옴 접촉의 (celec, chole), cm^-3. simple_physics의 접촉 경계 조건과 같다."""
@@ -217,6 +222,80 @@ def trap_inputs(run_meta: dict) -> dict:
         return {"error": f"입력 없음 또는 형식 오류: {exc!r}"}
 
 
+def long_gate(length: float, r_g: float, r_s: float) -> str | None:
+    """Q1 긴 게이트 판정: 길이 L ≥ 10 × (r_g − r_s)이면 None, 아니면 까닭 문자열(cm). SM1 카드와 premises가 함께 쓴다."""
+    distance = r_g - r_s
+    if length < 10.0 * distance:
+        return f"Q1 긴 게이트: L {length:g} cm < 10 × {distance:g} cm"
+    return None
+
+
+# --- FN 프로그램 과도 해석식(fn_tunneling.md 식 F7) ---
+
+
+def fn_program_transient(v_g: float, v_0: float, times, a: float, b: float, stack: CylStack) -> np.ndarray:
+    """프로그램 전압 v_g에서 시각 times(s)의 ΔV_th(V) 배열. 시간 적분 없이 닫힌 꼴이다(식 F7).
+
+    E0 = (v_g − v_0)/(r_a·S'), E(t) = B/ln(e^{B/E0} + k·B·t), k = 2π·A·K_λ/S', ΔV = (E0 − E(t))·r_a·S'.
+    ln(e^{B/E0} + kBt) = B/E0 + log1p(kBt·e^{−B/E0})로 계산해 넘침을 피한다.
+    """
+    t = np.asarray(times, dtype=float)
+    scale = stack.r_a * stack.s_prime
+    e0 = (v_g - v_0) / scale
+    k = 2.0 * math.pi * a * stack.k_lambda / stack.s_prime
+    e_t = b / (b / e0 + np.log1p(k * b * t * np.exp(-b / e0)))
+    return (e0 - e_t) * scale
+
+
+def fn_v0(v_g: float, e_center0: float, stack: CylStack) -> float:
+    """(식 F7) t = 0의 V_0 = V_G − E_a(0)·r_a·S'. e_center0는 게이트 중심 r_a의 t = 0 시뮬레이션 전계(V/cm)."""
+    return v_g - e_center0 * stack.r_a * stack.s_prime
+
+
+def fn_stack_from_meta(run_meta: dict) -> CylStack:
+    """run.json 구조에서 원통 FN 스택을 만든다. 층은 structure/validate.py의 `_sequence_layer_issues`와 같은 규칙으로 찾는다.
+
+    반도체 영역 바깥면 r_a에 붙어 축 방향 전체를 덮는 SiO2가 터널 산화막(r_a..r_c), r_c에 붙어 charges가 있는 절연체가
+    트랩층(r_c..r_n), r_n에 붙은 영역이 바깥 층(r_n..r_g)이다. 0이 아닌 전하 상자는 보지 않는다(conc 0도 받는다).
+    """
+    st = run_meta["structure"]
+    params = run_meta["parameters"]
+    regions = st["regions"]
+    gate_x = next(c for c in st["contacts"] if c["name"] == st["device"]["gate"])["x"]
+    y_lo = min(r["y"][0] for r in regions)
+    y_hi = max(r["y"][1] for r in regions)
+    tol = 1e-9 * gate_x
+
+    def attached(face: float, pick) -> list[dict]:
+        return [
+            r for r in regions
+            if pick(r) and abs(r["x"][0] - face) <= tol and abs(r["y"][0] - y_lo) <= tol and abs(r["y"][1] - y_hi) <= tol
+        ]
+
+    def eps(region: dict) -> float:
+        return float(params[region["material"]]["eps_r"]["value"])
+
+    semi = next(r for r in regions if MATERIAL_CLASS.get(r["material"]) == "semiconductor")
+    r_a = semi["x"][1]
+    tox = attached(r_a, lambda r: r["material"] == "SiO2")[0]
+    r_c = tox["x"][1]
+    charged = {d["region"] for d in st.get("charges") or []}
+    trap = next(
+        r for r in attached(r_c, lambda r: MATERIAL_CLASS.get(r["material"]) == "insulator") if r["name"] in charged
+    )
+    r_n = trap["x"][1]
+    outer = attached(r_n, lambda r: True)[0]
+    return CylStack(
+        r_a=r_a,
+        r_c=r_c,
+        r_n=r_n,
+        r_g=gate_x,
+        eps_tunnel=eps(tox),
+        eps_trap=eps(trap),
+        eps_block=eps(outer),
+    )
+
+
 def premises(inputs: dict, i_crit: tuple[float, float] | None = None) -> list[str]:
     """적용 조건 위반 목록(빈 목록이면 모두 만족). `inputs`는 `trap_inputs`의 정상 결과.
 
@@ -225,9 +304,9 @@ def premises(inputs: dict, i_crit: tuple[float, float] | None = None) -> list[st
     """
     out: list[str] = []
     length = inputs["gate_y"][1] - inputs["gate_y"][0]
-    distance = inputs["r_g"] - inputs["semi_top"]
-    if length < 10.0 * distance:
-        out.append(f"Q1 긴 게이트: L {length:g} cm < 10 × {distance:g} cm")
+    cause = long_gate(length, inputs["r_g"], inputs["semi_top"])
+    if cause:
+        out.append(cause)
     if i_crit is not None and not math.isclose(i_crit[0], i_crit[1], rel_tol=1e-9):
         out.append(f"Q2 같은 정전류: I_crit {i_crit[0]:g} ≠ {i_crit[1]:g}")
     lo, hi = inputs["charge_y"]
