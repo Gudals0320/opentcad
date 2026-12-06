@@ -80,6 +80,7 @@ from opentcad.structure.batch import (
     PATTERN_CONFLICT,
     READ_CHECK_CONFLICT,
     READ_CHILD_REJECT,
+    SEQUENCE_CHILD_REJECT,
     TRAP_CONFLICT,
     InterferenceEntry,
     NanoEntry,
@@ -633,6 +634,7 @@ def run_batch(
     ``pattern: {states, judge}``·``read_check: {sweep: [{read, sweep}], order: [[a, b]]}``를 남기고 배치 추출은
     ``write_pattern_extraction``·``write_read_check_extraction``, 카드는 SM3-2·SM3-1a·SM3-1b(``verify.cards_pattern``)다. 다른 비교 키나 서로와 함께 주면 ValueError다.
     읽기(read) solve 자식이 있는데 둘 다 없으면 ValueError다(모든 자식을 돌린 뒤 추출에서 실패하지 않게).
+    동작 시퀀스(sequence) solve 자식은 어느 배치에도 두지 않는다(ValueError).
     이름·레이블·병렬 설정·mesh-check 대상이 틀리면 ValueError, 출력 폴더 거부는 OutputDirExistsError(FileExistsError)다(폴더를 건드리기 전).
     """
     _check_children(children, name)
@@ -651,6 +653,9 @@ def run_batch(
         raise ValueError(PATTERN_CONFLICT)
     if read_check is not None and others:
         raise ValueError(READ_CHECK_CONFLICT)
+    sequences = [f"children.{i}: {SEQUENCE_CHILD_REJECT}" for i, child in enumerate(children) if child.structure.solve[0].sequence is not None]
+    if sequences:
+        raise ValueError("; ".join(sequences))
     reads = [f"children.{i}: {READ_CHILD_REJECT}" for i, child in enumerate(children) if child.structure.solve[0].read is not None]
     if reads and pattern is None and read_check is None:
         raise ValueError("; ".join(reads))

@@ -117,7 +117,8 @@ class MosfetFigureData:
 
     @property
     def is_read(self) -> bool:
-        """게이트 스윕 없이 읽기 항목(format.md "셀 읽기(read)")만 있는 실행: 곡선·k* 그림(`CURVE_FIGURES`)이 없다."""
+        """게이트 스윕 없이 읽기 항목(format.md "셀 읽기(read)")이나 동작 시퀀스 항목만 있는 실행: 곡선·k* 그림(`CURVE_FIGURES`)이
+        없다(둘 다 점 0 뒤에는 읽기 평가점만 있고 필드는 점 0뿐이다)."""
         return self.sweep is None and _has_read(self.primary.meta)
 
     @classmethod
@@ -198,7 +199,8 @@ class MosfetFigureData:
 
 
 def _has_read(meta: dict) -> bool:
-    return any("read" in s for s in meta["sweeps"])
+    """읽기 항목이나 동작 시퀀스 항목(읽기 평가점을 iv.csv에 쓴다)이 있는가."""
+    return any("read" in s or "sequence" in s for s in meta["sweeps"])
 
 
 def _entry(extract: dict | None, sweep: str | None, key: str) -> dict | None:

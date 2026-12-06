@@ -1060,6 +1060,7 @@ def _limits(raw: dict, dimension: object, misplaced: set[int]) -> list[Issue]:
     # H-10b(멀티셀 M1, 사람 결정 Q1 = A, 2026-12-03): 2D 원통·전하 구조의 gate 스윕은 from ≠ 0을 받는다(runner가 스윕 시작 전에 열평형을 gate = from에서 다시 푼다, 떠 있는 몸체 축적 회피)
     gate_restart = dimension == 2 and _gate_restart(raw, gate)
     issues.extend(_read_issues(raw, dimension, gate_restart))
+    issues.extend(_sequence_issues(raw, dimension))
     for i, sweep, start, *_ in _sweeps(raw):
         on_gate = gate is not None and sweep.get("contact") == gate
         # H-10: 3D gate 스윕만 음의 시작을 받는다(runner가 열평형에서 from까지 ramp한다). 1D·2D와 다른 전극은 그대로다.
@@ -1098,6 +1099,114 @@ def _read_issues(raw: dict, dimension: object, gate_restart: bool) -> list[Issue
         bias = d.get("bias")
         if not isinstance(bias, dict) or device.get("drain") not in bias:
             issues.append(Issue(f"solve.{i}.bias", "읽기에는 drain bias가 필요하다"))
+    return issues
+
+
+def _sequence_issues(raw: dict, dimension: object) -> list[Issue]:
+    """동작 시퀀스 항목(sequence): 구조 파일의 유일한 solve 항목이고, 2D 원통 MOSFET의 gate 셀 하나(다른 oxide 전극 없음)에
+    터널 산화막(반도체 바깥면 r_a에 붙은 SiO2)과 그 바깥의 전하 상자 있는 절연체 트랩층이 소자 축 방향 전체에 있다.
+    op마다 필수 키·gate 부호·t > 0, 읽기나 decade 체크포인트가 있으면 ops[0]은 read, bias에 cell 없음·drain 있음.
+    sweep·read와의 배타와 tunneling·dvth_max의 양수는 스키마가 본다."""
+    solve = _items(raw, "solve")
+    entries = [(i, d) for i, d in solve if isinstance(d.get("sequence"), dict)]
+    if not entries:
+        return []
+    device = raw.get("device") if isinstance(raw.get("device"), dict) else {}
+    issues: list[Issue] = []
+    for i, d in entries:
+        base = f"solve.{i}.sequence"
+        seq = d["sequence"]
+        if len(solve) > 1:
+            issues.append(Issue(base, f"sequence는 구조 파일의 유일한 solve 항목이어야 한다(solve 항목 {len(solve)}개)"))
+        if dimension != 2 or raw.get("coordinates") != "cylindrical" or device.get("kind") != "mosfet":
+            issues.append(Issue(base, "sequence는 2D 원통 좌표(coordinates: cylindrical) MOSFET에만 쓴다"))
+        else:
+            issues.extend(_sequence_cell_issues(raw, device, seq.get("cell"), base))
+            issues.extend(_sequence_layer_issues(raw, base))
+        issues.extend(_sequence_op_issues(seq.get("ops"), base))
+        bias = d.get("bias")
+        cell = seq.get("cell")
+        if isinstance(bias, dict) and isinstance(cell, str) and cell in bias:
+            issues.append(Issue(f"solve.{i}.bias.{cell}", f"sequence 셀 '{cell}'에는 bias를 줄 수 없다(op가 gate 전압을 정한다)"))
+        if not isinstance(bias, dict) or device.get("drain") not in bias:
+            issues.append(Issue(f"solve.{i}.bias", "sequence에는 drain bias가 필요하다(읽기의 고정 바이어스)"))
+    return issues
+
+
+def _sequence_cell_issues(raw: dict, device: dict, cell: object, base: str) -> list[Issue]:
+    """sequence 셀은 device.gate이고 구조의 유일한 oxide 전극이다."""
+    if not isinstance(cell, str):
+        return []  # 형이 틀린 값은 스키마가 이미 말했다
+    issues: list[Issue] = []
+    if cell != device.get("gate"):
+        issues.append(Issue(f"{base}.cell", f"sequence 셀 '{cell}'은 device.gate('{device.get('gate')}')여야 한다"))
+    others = [_name(d) for _, d in _items(raw, "contacts") if d.get("type") == "oxide" and _name(d) != cell]
+    if others:
+        issues.append(Issue(f"{base}.cell", f"sequence는 oxide 전극이 셀 하나뿐인 구조에만 쓴다(다른 oxide 전극: {', '.join(map(str, others))})"))
+    return issues
+
+
+def _sequence_layer_issues(raw: dict, base: str) -> list[Issue]:
+    """터널 산화막과 트랩층: 반도체 영역 하나의 바깥면 r_a에 붙은 SiO2 영역 하나(r_a..r_c), r_c에 붙은 절연체 영역 하나에
+    charges 상자가 있고(conc 0 허용), 두 영역의 축 방향(y) 구간이 소자 전체다. 영역 상자를 읽을 수 없으면 건너뛴다."""
+    boxes = _region_boxes(raw)
+    semis = [box for _, _, material, box in boxes if _material_class(material) == "semiconductor"]
+    if not boxes or len(semis) != 1:
+        return [] if not boxes else [Issue(base, f"sequence는 반도체 영역이 하나인 구조에만 쓴다(반도체 영역 {len(semis)}개)")]
+    eps = _box_eps(raw)
+    y_lo, y_hi = min(b[1][0] for *_, b in boxes), max(b[1][1] for *_, b in boxes)
+
+    def attached(r: float, pick) -> list[tuple[str | None, Box]]:
+        return [
+            (name, box) for _, name, material, box in boxes
+            if pick(material) and abs(box[0][0] - r) <= eps and abs(box[1][0] - y_lo) <= eps and abs(box[1][1] - y_hi) <= eps
+        ]
+
+    r_a = semis[0][0][1]
+    tox = attached(r_a, lambda m: m == "SiO2")
+    if len(tox) != 1:
+        return [Issue(base, f"터널 산화막: 반도체 바깥면 r_a = {format_length(r_a)}에 붙어 소자 축 방향 전체를 덮는 SiO2 영역이 하나 있어야 한다(지금 {len(tox)}개)")]
+    r_c = tox[0][1][0][1]
+    charged = {d.get("region") for _, d in _items(raw, "charges")}
+    trap = [(name, box) for name, box in attached(r_c, lambda m: _material_class(m) == "insulator") if name in charged]
+    if len(trap) != 1:
+        return [Issue(base, f"트랩층: 터널 산화막 바깥면 r_c = {format_length(r_c)}에 붙어 소자 축 방향 전체를 덮고 charges 상자가 있는 절연체 영역이 하나 있어야 한다(지금 {len(trap)}개)")]
+    return []
+
+
+def _sequence_op_issues(ops: object, base: str) -> list[Issue]:
+    """op마다: read는 다른 키 없음, 나머지는 gate·t 필수(program gate > 0, erase gate < 0, t > 0).
+    read op나 decade 체크포인트가 하나라도 있으면 ops[0]은 read다(V_th0 기준)."""
+    if not isinstance(ops, list):
+        return []  # 형이 틀린 값은 스키마가 이미 말했다
+    issues: list[Issue] = []
+    needs_first_read = False
+    for k, d in enumerate(ops):
+        if not isinstance(d, dict) or d.get("op") not in ("program", "erase", "retain", "read"):
+            continue  # 형·op 값이 틀린 항목은 스키마가 이미 말했다
+        op, loc = d["op"], f"{base}.ops.{k}"
+        if op == "read":
+            needs_first_read = True
+            issues.extend(Issue(f"{loc}.{key}", f"read op에는 {key}를 쓰지 않는다(읽기는 sequence.start와 bias로 정해진다)")
+                          for key in ("gate", "t", "checkpoints") if key in d)
+            continue
+        checkpoints = d.get("checkpoints")
+        needs_first_read |= checkpoints == "decade" or (checkpoints is None and op in ("program", "erase"))
+        if "gate" not in d:
+            issues.append(Issue(f"{loc}.gate", f"{op} op에는 gate 전압이 필요하다"))
+        gate = _voltage(d.get("gate"))
+        if gate is not None and op == "program" and not gate > 0:
+            issues.append(Issue(f"{loc}.gate", f"program gate는 0 V보다 커야 한다(전자 주입): {d['gate']!r}"))
+        elif gate is not None and op == "erase" and not gate < 0:
+            issues.append(Issue(f"{loc}.gate", f"erase gate는 0 V보다 작아야 한다(전자 방출): {d['gate']!r}"))
+        if "t" not in d:
+            issues.append(Issue(f"{loc}.t", f"{op} op에는 시간 t(단위 s)가 필요하다"))
+        t = _lenient(lambda v: _conv("time", v), d.get("t"))
+        if t is not None and not t > 0:
+            issues.append(Issue(f"{loc}.t", f"t는 0 s보다 커야 한다: {d['t']!r}"))
+    first = ops[0] if ops else None
+    if needs_first_read and isinstance(first, dict) and first.get("op") != "read":
+        issues.append(Issue(f"{base}.ops.0.op", "read op나 decade 체크포인트가 있으면 ops[0]은 read다(초기 상태 V_th0 기준)"))
     return issues
 
 

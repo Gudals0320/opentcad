@@ -776,6 +776,8 @@ def _interference_options(batch: _BatchFile, children: dict[str, Structure]) -> 
 
 # pattern·read_check 블록(셀 읽기 배치, multicell/string.md 식 S9–S10)
 READ_CHILD_REJECT = "읽기(read) solve 자식은 pattern·read_check 목록에서만 쓴다"
+# 동작 시퀀스(sequence) 자식은 어느 배치 목록에도 두지 않는다(목록 읽기와 run_batch 둘 다 거부한다).
+SEQUENCE_CHILD_REJECT = "배치 자식은 sequence를 쓸 수 없다"
 PATTERN_CONFLICT = "pattern은 compare·reference·diagnostic·width_compare·nano·trap·interference·read_check와 함께 쓸 수 없다"
 READ_CHECK_CONFLICT = "read_check는 compare·reference·diagnostic·width_compare·nano·trap·interference·pattern과 함께 쓸 수 없다"
 STATE_RTOL = 1e-9  # WL conc를 states에 맞추는 상대 허용
@@ -962,6 +964,8 @@ def load_batch(path: str | Path) -> BatchSpec:
             # 읽기 자식은 solve[0].sweep이 없다: sweep을 읽는 비교 블록 검사보다 먼저 거부한다.
             if child.structure.solve[0].read is not None and not reads_allowed:
                 issues.append(Issue(loc, f"{child_path.name}: {READ_CHILD_REJECT}"))
+            if child.structure.solve[0].sequence is not None:
+                issues.append(Issue(loc, f"{child_path.name}: {SEQUENCE_CHILD_REJECT}"))
             if child.label in seen:
                 issues.append(Issue("children", f"자식 이름이 겹친다: {child.label}"))
             seen.add(child.label)

@@ -84,6 +84,9 @@ Voltage = Annotated[float, _quantity("voltage")]
 OptionalVoltage = Annotated[float | None, BeforeValidator(lambda v: None if v is None else _conv("voltage", v))]
 OptionalLength = Annotated[float | None, BeforeValidator(lambda v: None if v is None else _conv("length", v))]
 Temperature = Annotated[float, _quantity("temperature")]
+Energy = Annotated[float, _quantity("energy")]
+# 생략할 수 있는 시간: OptionalVoltage와 같은 까닭으로 Time | None 대신 쓴다.
+OptionalTime = Annotated[float | None, BeforeValidator(lambda v: None if v is None else _conv("time", v))]
 Concentration = Annotated[float, _quantity("concentration")]
 Interval = Annotated[tuple[float, float], BeforeValidator(_interval)]
 Extent = Annotated[float | tuple[float, float], BeforeValidator(_extent)]
@@ -359,24 +362,64 @@ class ReadSpec(_Strict):
         return _omit_none(handler(self), self, ("at",))
 
 
+class SequenceOp(_Strict):
+    """동작 시퀀스의 op 하나. program·erase·retain은 gate 전압을 시간 ``t`` 동안 건다. read는 다른 키가 없다.
+
+    ``checkpoints``는 op 도중 읽기 시각(decade: 1·10^k) 또는 none이다. 생략하면 ``checkpoint_kind``가 정한다.
+    op별 필수 키·부호 규칙은 validate.py ``_sequence_issues``가 본다.
+    """
+
+    op: Literal["program", "erase", "retain", "read"]
+    gate: OptionalVoltage = None
+    t: OptionalTime = None
+    checkpoints: Literal["decade", "none"] | None = None
+
+    @property
+    def checkpoint_kind(self) -> str:
+        """읽기 체크포인트 종류: 적은 값, 생략하면 program·erase는 decade, retain·read는 none."""
+        if self.checkpoints is not None:
+            return self.checkpoints
+        return "decade" if self.op in ("program", "erase") else "none"
+
+
+class Tunneling(_Strict):
+    """터널 산화막의 FN 터널링 파라미터: 장벽 높이(eV)와 산화막 안 전자 유효 질량(m_0 배수)."""
+
+    barrier: Energy = Field(3.1, gt=0)
+    mass: float = Field(0.42, gt=0, allow_inf_nan=False)
+
+
+class SequenceSpec(_Strict):
+    """동작 시퀀스 항목: 셀 ``cell``(device.gate)에 op를 차례로 건다. ``start``는 첫 읽기(ops[0] read)의 시작 gate 전압,
+    ``dvth_max``는 걸음 하나의 V_th 변화 상한이다. 구조와 함께 보는 규칙은 validate.py ``_sequence_issues``가 본다.
+    """
+
+    cell: Name
+    start: Voltage
+    ops: list[SequenceOp] = Field(min_length=1)
+    tunneling: Tunneling = Field(default_factory=Tunneling)
+    dvth_max: Voltage = Field(0.05, gt=0)
+
+
 class SolveStep(_Strict):
     name: Name
-    # 스윕(sweep)과 읽기(read) 가운데 하나만 쓴다.
+    # 스윕(sweep)·읽기(read)·동작 시퀀스(sequence) 가운데 하나만 쓴다.
     sweep: Sweep | None = None
     read: ReadSpec | None = None
+    sequence: SequenceSpec | None = None
     # 스윕하지 않는 전극의 고정 전압(전극 이름 -> 전압).
     bias: dict[str, Voltage] | None = None
     extract_vth_ss: bool = True
 
     @model_validator(mode="after")
     def _one_kind(self) -> SolveStep:
-        if (self.sweep is None) == (self.read is None):
-            raise ValueError("solve 항목은 sweep과 read 가운데 하나만 쓴다")
+        if sum(kind is not None for kind in (self.sweep, self.read, self.sequence)) != 1:
+            raise ValueError("solve 항목은 sweep·read·sequence 가운데 하나만 쓴다")
         return self
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler):
-        return _omit_none(handler(self), self, ("sweep", "read"))
+        return _omit_none(handler(self), self, ("sweep", "read", "sequence"))
 
 
 class Solver(_Strict):

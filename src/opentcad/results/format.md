@@ -14,6 +14,8 @@ runs/<name>/
   mesh.npz              메쉬·정적 양(영역별)
   mesh.msh              Gmsh 메쉬 경로(3D, 2D mesh.mesher: gmsh)만. msh 2.2, 같은 입력이면 바이트가 같다
   <sweep>.iv.csv        스윕별 I-V 표(수렴한 요청 점만)
+  <sweep>.seq.csv       동작 시퀀스 항목의 걸음 시계열(아래 "동작 시퀀스(sequence)")
+  <sweep>.ckpt/<index>.npz   동작 시퀀스 체크포인트 스냅샷(z, lambda, e_a)
   solver_log.csv        모든 시도의 수렴 기록(long 형식)
   engine.log            엔진 출력(선택)
   fields/<sweep>/<k:04d>.npz   점별 필드(k = 요청 격자 번호)
@@ -49,7 +51,7 @@ JSON은 `ensure_ascii=False, allow_nan=False`로 쓴다(없는 값은 null). 실
 | `structure` | 검증된 구조의 내부 단위 dump |
 | `mesh` | `{file: "mesh.npz", regions: [{name, material, n_nodes, n_edges}], contacts: [{name, type, regions, n_nodes}]}`. `contacts` 순서가 iv.csv 전극 열 순서. `n_nodes`는 전극이 영역마다 차지하는 노드 수의 합 |
 | `fields` | `{node: [...], edge: [...]}`. 실제로 저장한 양만 |
-| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], [read], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points". 읽기 항목(구조 파일 solve의 `read`)은 `contact`·`from`·`to`·`step`·`n_requested`·`segments`가 null이고 `read: {cells, start, results}`를 더한다(아래 "셀 읽기(read)"). 스윕 항목에는 `read` 키가 없다 |
+| `sweeps` | `[{name, contact, from, to, step, n_requested, bias, segments, [extract_vth_ss], [read], field_points, n_converged, status, failure, iv, fields_dir}]`. 스윕 `status`는 `running`→`ok`/`failed`. `bias`·`segments`·`field_points`는 아래 "스윕 선언의 bias·segments·field_points". 읽기 항목(구조 파일 solve의 `read`)은 `contact`·`from`·`to`·`step`·`n_requested`·`segments`가 null이고 `read: {cells, start, results}`를 더한다(아래 "셀 읽기(read)"). 스윕 항목에는 `read` 키가 없다. 동작 시퀀스 항목(구조 파일 solve의 `sequence`)도 같은 null 키에 `read` 대신 `sequence`를 더한다(아래 "동작 시퀀스(sequence)") |
 | `children` | `[{label, path, role}]` |
 | `diagnostics` | 자유 dict(선택, 예: 참조 솔버 edge_spread) |
 | `geometry_check` | 원통 좌표이거나 고정 전하(`structure.charges`)가 있는 실행에만 있는 키(그 밖의 run.json에는 없다). 소자 조립 뒤 기하 검사 값이라 run.json을 닫을 때 쓴다. 원통: `region_volume`·`contact_area`·`interface_area`(이름마다 해석 회전체 값 대비 상대 오차), `node_volume_max`(노드별 Pappus 대 중점 상자 최대 상대 차), `max_rel`(전체 최댓값), physics/cylindrical.md. 전하: `charge_total`(상자마다 총전하 항등식의 상대 오차, physics/fixed_charge.md 식 3) |
@@ -248,6 +250,42 @@ ok가 아닌 셀이 하나라도 있거나 `status`가 `ok`·`skipped`가 아닌
 달라도 같아야 한다. 목표 풀이는 전류 값만 입력으로 쓰고 벽시계·스레드 수를 쓰지 않는다. 셀마다 새 소자에서 시작하므로 한 셀의 평가 전압과
 전류는 읽는 차례와 다른 셀의 유무에 달리지 않고, 점 번호만 차례에 달린다(run/target.md "셀마다 재시작").
 
+## 동작 시퀀스(sequence)
+
+구조 파일 solve 항목이 `sweep`·`read` 대신 `sequence: {cell, start, ops[, tunneling][, dvth_max]}`를 쓰면 그 항목은 프로그램·소거·유지 op를
+차례로 시간 적분하고 op 사이에 셀 V_th를 읽는 시퀀스다(physics/fn_tunneling.md). `run.json` `sweeps[]`의 그 항목은 스윕 항목과 같은 키를 갖되
+`contact`·`from`·`to`·`step`·`n_requested`·`segments`가 null이고 `read` 키는 없으며 `sequence`를 더한다. `bias`는 읽기 때만 쓰는 고정 바이어스(drain)다.
+
+```
+"sequence": {"cell", "start": V, "ops": [{"op": "read" | "program" | "erase" | "retain", ["gate": V, "t": s, "checkpoints"]}],
+             "model": {"A", "B", "barrier", "mass", "dvth_max", "integrator": "heun", "v0": [op마다 V_0 | null]},
+             "series": "<name>.seq.csv",
+             "checkpoints": [{"index", "op_index", "t_op", "q_total", "identity_rel", "start", "tries", "result"}]}
+```
+
+`ops`는 구조 파일 항목을 내부 단위(V, s)로 푼 목록, `model`의 `A`·`B`는 FN 계수(fn_tunneling.md 식 F2), `v0`는 op마다 그 op 첫 걸음의
+V_0 = V_G − E_a(0)·r_a·S'(`e_center`가 E_a(0), 식 F7)이고 read op는 null이다. `checkpoints`는 읽기 자리마다 한 항목이다.
+`op_index`는 `ops`의 번호이고 `t_op`는 read op의 체크포인트면 null, decade 체크포인트면 그 op 안의 시각(s)이다.
+`q_total`은 그 자리 상태의 Σλ_j(C, 전자가 음수), `identity_rel`은 DEVSIM 고정 전하 합과 Σλ의 상대 차
+(Σ|λ| = 0이면 0), `start`는 마지막 읽기 시도의 시작 gate 전압, `tries`는 시도 수다. 읽지 않은 체크포인트(ops[0] read가 실패해 V_th0가 없다)는
+`start` null, `tries` 0이고 `result.status`가 `skipped`다. `result`는 셀 읽기와 같은 꼴 `{cell, status, i_crit, points, n_points, failure}`이다(위 "셀 읽기(read)"의
+`status` 표).
+
+`<name>.seq.csv`는 걸음마다 한 행이고 열은 `step, op_index, op, t_op, t_total, dt, v_gate, q_start, i_total, i_end, e_center, e_max, iterations`다(실수는 `.17g`).
+`t_op`·`t_total`·`q_start`·`i_total`·`e_center`·`e_max`는 그 걸음 시작의 값(op 안 시각, 시퀀스 시작부터의 시각, Σλ, Σ f0, 게이트 가운데 r_a의 전계,
+최대 전계)이고 `i_end`는 예측 상태의 Σ f1, `iterations`는 예측·교정 풀이의 반복 수 합이다. 걸음이 없어도(읽기뿐인 시퀀스) 머리줄만 있는 파일이 남는다.
+
+`<name>.ckpt/<index>.npz`는 체크포인트 `index`(정수)의 `z`(칸 z, cm), `lambda`(칸 총전하 λ_j, C), `e_a`(칸의 r_a 전계, V/cm)로 같은 길이의 1차원 배열이다.
+
+`<name>.iv.csv`는 점 0(0 V 열평형)과 읽기의 평가점이다. 점 번호는 항목 안에서 이어 센다(체크포인트 차례). `result.points`는 그 읽기의 [첫, 끝] 점 번호다.
+필드는 점 0만 저장한다. `n_converged` = 1 + Σ `n_points`다.
+
+solver_log.csv의 시퀀스 행은 `contact` = `@seq`, `point` 빈 칸, `bias` = gate 전압이고 걸음 풀이는 `step` = Δt다. 읽기의 재시작·평가 풀이는 셀 읽기와 같이 `contact` = 셀이다.
+실패는 항목 `failure.reason`이 `sequence-ramp`(gate ramp), `sequence-step`(걸음 풀이, `details: {op_index, t_op}`), `sequence-read`(읽기가 ok가 아닌 체크포인트 있음)이다.
+
+`Run.sequence_series(<name>)`이 seq.csv를 열 이름 -> 배열로(`op`는 문자열, `step`·`op_index`·`iterations`는 int64, 나머지는 float64), `Run.checkpoint(<name>, <index>)`가
+npz를 읽고, 파일이 없거나 형식이 틀리면 `ResultsError(path, 까닭)`이다. `load_run`은 seq.csv가 없으면 그 파일 이름을 적은 `ResultsError`를 낸다.
+
 ## 스윕 선언의 bias·segments·field_points
 
 스윕 선언(`run.json` `sweeps[]`)에 키 셋을 더한다(키 추가는 뜻을 바꾸지 않으므로 `schema_version`은 1 그대로).
@@ -317,7 +355,11 @@ ok가 아닌 셀이 하나라도 있거나 `status`가 `ok`·`skipped`가 아닌
     "vth_max_gm": {"value", "points"} | {"error"}}},
  ["reads": {<읽기 항목 이름>: {"v_d": float,
     "cells": [{"cell", "i_crit", "points": [int], "vth": {"value", "points": [k0, k1]} | {"error"},
-               ["at": [{"bias": float, "i_drain": float} | {"bias": float, "error": str}]]}]}}]}
+               ["at": [{"bias": float, "i_drain": float} | {"bias": float, "error": str}]]}]}}],
+ ["sequences": {<시퀀스 항목 이름>: {"cell", "i_crit", "v_d", "vth0": float | null,
+    "checkpoints": [{"index", "op_index", "op", "t_op", "q_total", "vth": {"value", "points"} | {"error"}}],
+    "window": {"program": float | null, "erase": float | null}, "retention_loss_ratio": float | null,
+    "fn_fit": {"n", "slope", "intercept", "slope_rel_error", "eta": [min, max], "e_range": [min, max]} | {"error"} | null}}]}
 ```
 
 `reads`는 읽기 항목(위 "셀 읽기(read)")이 있는 실행에만 있고, 스윕만 있는 실행의 extract.json은 키 추가 전과 같다.
@@ -330,6 +372,16 @@ ok가 아닌 셀이 하나라도 있거나 `status`가 `ok`·`skipped`가 아닌
 셀 `vth`는 그 평가점 행을 셀 전압 오름차순으로 정렬해 `threshold_voltage(V, I_drain, i_crit)`로 구한 값이고 `points`는 보간에 쓴
 두 점의 point 번호다. 셀 결과 `status`가 ok가 아니면 `{"error": "<status>: <failure.reason>"}`이고, ok인데 정의를 만족하지 못하면
 다른 양과 같이 `{"error": <사유 문구>}`다. 단일 실행 카드 S3-4는 값이 나온 셀 `vth.points`도 판정 점에 더한다(키 `<항목>#<point>`).
+
+`sequences`는 동작 시퀀스 항목(위 "동작 시퀀스(sequence)")이 있는 실행에만 있고, 그 밖의 extract.json은 키 추가 전과 같다. 시퀀스 항목은
+`sweeps`·`reads`에 들지 않는다. `checkpoints`는 run.json `sequence.checkpoints`와 같은 차례이고 `vth`는 셀 읽기와 같은 정의(평가점 행을 셀 전압
+오름차순으로 정렬한 `threshold_voltage`, 실패·skipped 체크포인트는 `{"error": "<status>: <failure.reason>"}`)다. `i_crit`는 `device`의 L·W로 구한 I_crit(cell = device.gate라 체크포인트 결과 값과 같다), `v_d`는 항목 `bias`의 drain 값이다. `vth0`는 ops[0]이 read일 때 그 체크포인트의 V_th(없으면 null)다.
+`window.program`은 마지막 program op 뒤 첫 체크포인트(`op_index`가 그 op보다 큰 것)의 V_th − V_th0, `window.erase`는 마지막 erase op 뒤 첫 체크포인트의 V_th −
+그 erase 직전 체크포인트(`op_index`가 그 op보다 작은 마지막 것)의 V_th(V)이고, 해당 op나 읽기가 없거나 V_th가 없으면 null이다. `retention_loss_ratio` =
+1 − Σλ(첫 retain op 끝)/Σλ(그 op 시작)이다. 시작은 그 op 첫 걸음의 `q_start`, 끝은 다음 op 첫 걸음의 `q_start`(없으면 다음 op read 체크포인트의 `q_total`)이고
+retain op나 끝 상태가 없거나 시작이 0이면 null이다. `fn_fit`은 첫 program op 걸음의 x = 1/|`e_center`|, y = ln(|`i_total`|/`e_center`²) 최소제곱 직선이다.
+`slope`가 −B면 FN(식 F1)이고, `slope_rel_error` = slope/(−B) − 1, `eta`는 걸음마다 |`i_total`|/(2π r_a L·J(`e_center`))의 [최솟값, 최댓값](J = A E² exp(−B/E),
+r_a = 반도체 영역 바깥 반지름, L = `device.L`)이다. 0인 걸음은 빼고 걸음이 3개 미만이면 `{"error": 사유 문구}`, program op가 없으면 null이다.
 
 `device.cell`은 run.json `device`에 `cell`이 있을 때(스트링)만 있다.
 스윕 직속 `points`는 고정 바이어스 행의 point 번호이고, 각 양 안의 `points`는 그 값에 쓴 point 번호다. 양을 못 구하면 `{"error": <사유 문구>}`이다.

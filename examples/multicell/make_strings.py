@@ -3,6 +3,7 @@
 템플릿은 MACARONI(간격만 바꾼 dataclasses.replace), 선택 셀은 P(-1e19), 스윕은 식 S6(sweep_window).
 M3 읽기 자식(식 S9)과 목록 셋(read_check, pattern 판정·부분)도 같이 만든다(multicell.patterns).
 V_read 자식(식 S11)과 목록 둘(WL 3 SEQ V_read, WL 6 × 상태 2 64패턴)도 만든다. V_read 값과 근거는 string.md 표 V-1.
+FN 동작 시퀀스 짧은 셀 fn-cell-short.yaml(render_fn)도 만든다.
 `--check`는 쓰지 않고, 커밋된 파일과 바이트가 다르면 종료 1(줄바꿈은 LF로 맞춰 비교: Windows autocrlf 체크아웃 대비).
 유도: src/opentcad/multicell/string.md.
 """
@@ -18,7 +19,7 @@ from pathlib import Path
 import yaml
 
 from opentcad.multicell.patterns import codes, pattern_rule, write_pattern_batch, write_read_check_batch
-from opentcad.multicell.string import MACARONI, StringRule, rule_name, string_yaml
+from opentcad.multicell.string import MACARONI, StringRule, rule_name, string_raw, string_yaml
 
 HERE = Path(__file__).parent
 P = -1e19
@@ -124,6 +125,29 @@ def render_vreads() -> dict[str, str]:
     return out
 
 
+FN_OPS = [
+    {"op": "read"},
+    {"op": "program", "gate": "18 V", "t": "1e-4 s"},
+    {"op": "read"},
+    {"op": "retain", "gate": "0 V", "t": "3.15e8 s", "checkpoints": "none"},
+    {"op": "read"},
+    {"op": "erase", "gate": "-16 V", "t": "1e-3 s"},
+    {"op": "read"},
+]
+
+
+def render_fn() -> str:
+    """fn-cell-short.yaml: WL 1 단일 셀(string_raw)의 solve를 S-1 동작 시퀀스로 바꾼다. start -0.59 V는 S-1 예시 값."""
+    raw = string_raw(MACARONI, StringRule(n_wl=1, charges=(0.0,), selected=0))
+    raw["name"] = "fn-cell-short"
+    raw["solve"] = [{"name": "pe", "bias": {"drain": "0.05 V"},
+                     "sequence": {"cell": raw["device"]["gate"], "start": "-0.59 V", "ops": FN_OPS,
+                                  "tunneling": {"barrier": "3.1 eV", "mass": 0.42}, "dvth_max": "50 mV"}}]
+    head = ("# FN 동작 시퀀스 짧은 셀 예제(make_strings.py render_fn 생성): WL 1, 질화막 전하 0, 템플릿 MACARONI.\n"
+            "# solve는 S-1 시퀀스: start -0.59 V(S-1 예시 값), 읽기 - program 18 V 1e-4 s - 읽기 - retain 0 V 3.15e8 s - 읽기 - erase -16 V 1e-3 s - 읽기, drain 0.05 V.\n")
+    return head + yaml.safe_dump(raw, allow_unicode=True, sort_keys=False)
+
+
 def _label(child: str) -> str:
     return f"{child}.idvg"
 
@@ -224,7 +248,7 @@ def main() -> int:
     stale = []
     lists = render_lists()
     assert list(lists) == LISTS
-    for name, text in {**render(), **render_reads(), **render_vreads(), **lists}.items():
+    for name, text in {**render(), **render_reads(), **render_vreads(), **lists, "fn-cell-short": render_fn()}.items():
         path = HERE / f"{name}.yaml"
         data = text.encode("utf-8")
         if args.check:

@@ -28,6 +28,7 @@ from opentcad.verify.compare import (
 )
 from opentcad.verify.cards_mosfet import run_cards_mosfet, write_verify_mosfet
 from opentcad.verify.cards_multicell import run_cards_geometry
+from opentcad.verify.cards_sequence import run_cards_sequence
 from opentcad.verify.reference import end_contacts, reference_applicable, single_region
 
 # id -> (제목, 허용치, 단위)
@@ -292,14 +293,15 @@ def _child(primary: Run, label: str) -> tuple[Run | None, str | None]:
 def run_cards(primary_dir: Path) -> list[Card]:
     """primary_dir과 그 children(ref, ref-fine)을 읽어 카드 8장을 만든다. 없는 하위 실행에 기대는 카드는 passed False.
 
-    run.json device.kind가 mosfet이면 S3 카드 7장을 만든다(cards_mosfet, D-19). 원통 실행이면 그 뒤에 SM1-2(cards_multicell)를 붙인다.
+    run.json device.kind가 mosfet이면 S3 카드 7장을 만든다(cards_mosfet, D-19). 원통 실행이면 그 뒤에 SM1-2(cards_multicell)를,
+    동작 시퀀스 항목이 있는 실행이면 그 뒤에 SM5-1·SM5-2a·SM5-2b·SM5-3(cards_sequence)을 붙인다.
 
     참조 솔버가 풀 수 없는 모델 조합이면(``reference_applicable``) 참조 솔버·해석식에 기대는 S1-1·3·4·6·7·8은
     그 까닭으로 해당 없음(None)이고, 참조 실행 없이 판정하는 S1-2·S1-5만 판정한다.
     """
     d = load_run(primary_dir)
     if d.device["kind"] == "mosfet":
-        return run_cards_mosfet(primary_dir) + run_cards_geometry(d)
+        return run_cards_mosfet(primary_dir) + run_cards_geometry(d) + run_cards_sequence(d)
     applicable, reason = reference_applicable(d)
     if not applicable:
         judged = {"S1-2": card_s1_2(d), "S1-5": card_s1_5(d)}

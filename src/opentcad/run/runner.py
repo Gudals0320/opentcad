@@ -12,6 +12,10 @@
 뒤의 고정 바이어스 ramp는 나머지(ohmic) 전극만 올린다.
 읽기 항목(solve의 ``read``, format.md "셀 읽기(read)")은 점 0 뒤 셀마다 소자를 새로 조립해 그 셀 = 시작 전압, 통과 WL = 목표에서
 열평형을 다시 풀고(H-10b + B′) 나머지 고정 바이어스를 올린 다음, ``target.find_crossing``이 고르는 전압마다 풀어 평가점을 저장한다(``_run_read``).
+동작 시퀀스 항목(solve의 ``sequence``, fn_tunneling.md 식 F3–F6)은 점 0 뒤 op마다 트랩층 칸 전하 상태로 소자를 새로 조립해(``_build``가
+상태를 FixedCharge로 덮는다) 전위만 gate 0 V → op 전압 계단 ramp → Heun 걸음으로 풀고 걸음마다 ``<name>.seq.csv`` 행을, 읽기 자리마다
+체크포인트 스냅샷을 쓴다(``_run_sequence``, ``_Sequence``). 모든 ohmic은 0 V이고 드리프트-확산 걸음은 풀지 않는다.
+op가 끝나면 그 스냅샷을 차례로 읽기 항목과 같은 본문(``_read_one``)으로 읽되, 재시작은 전위만 gate 계단 ramp 뒤 드리프트-확산이다(``_restart_ramped``).
 DEVSIM이 수렴이라 해도 해에 NaN이 있으면 직전 해로 되돌리고 미수렴으로 기록한다(``_Run._guarded``, B-11). 단자 전류는 ``get_contact_current``
 (run.json current_method ``contact_current``)다. 모든 DEVSIM 출력은 ``engine.log``로 간다.
 필드는 1D는 모든 점, 2D는 점 0·격자 마지막 점·선형 게이트 스윕의 k*만 저장한다(D-11).
@@ -33,6 +37,8 @@ from dataclasses import replace
 from importlib import metadata
 from pathlib import Path
 
+import numpy as np
+
 from opentcad.engine import (
     EXTENDED_PARAMETERS,
     MAX_MODEL_THREADS,
@@ -42,17 +48,27 @@ from opentcad.engine import (
     load_devsim,
     set_precision,
 )
-from opentcad.physics import assemble
+from opentcad.physics import assemble, cylindrical, poisson
 from opentcad.physics.contacts import set_bias
+from opentcad.physics.fn_tunneling import (
+    fn_coefficients,
+    heun_update,
+    next_dt,
+    read_times,
+    shell_fields,
+    slab_rates,
+    step_times,
+)
 from opentcad.physics.params import CONSTANTS
 from opentcad.results import RunWriter, extraction
 from opentcad.results.writer import KIND
-from opentcad.run import extract
+from opentcad.run import extract, sequence
 from opentcad.run.device import DeviceInfo, build_device, structure_spec, uses_gmsh
-from opentcad.run.sweep import SolveOutcome, grid, leading_points, ramp
+from opentcad.run.sweep import SolveOutcome, grid, leading_points, ramp, targets
 from opentcad.run.target import find_crossing, read_currents
 from opentcad.structure import Structure, mosfet_geometry
 from opentcad.structure.geometry import cell_geometry, word_lines
+from opentcad.verify.analytic import fn_stack_from_meta, fn_v0
 
 # 두 열평형 solve와 0 V 복원 solve의 반복 상한. 전위만 푸는 단계가 11회 반복하므로(lib-check)
 # 스윕용 ``solver.max_iterations``를 작게 줘도 열평형은 풀린다.
@@ -74,6 +90,12 @@ PASS_CONTACT = "@pass"
 READ = "read"
 # 목표 풀이가 ok가 아닌 셀의 V_read 항목 status(run/target.md 식 T6)
 SKIPPED = "skipped"
+# 동작 시퀀스(S-3): 전위만 풀이의 solver_log contact 칸(point 빈 칸, bias = gate 전압), 항목 failure reason
+SEQUENCE_CONTACT = "@seq"
+SEQUENCE_RAMP = "sequence-ramp"
+SEQUENCE_STEP = "sequence-step"
+SEQUENCE_READ = "sequence-read"
+INTEGRATOR = "heun"
 
 
 class _PassStepFailed(Exception):
@@ -189,6 +211,38 @@ def _read_declaration(entry) -> dict:
     }
 
 
+def _sequence_declaration(entry) -> dict:
+    """run.json 동작 시퀀스 항목 선언(S-4): 스윕 키는 모두 null이고 ``sequence``에 셀·시작 전압·op·모델이 있다(``read`` 키 없음).
+
+    model A·B는 구조 파일 ``tunneling``의 장벽·질량으로 fn_tunneling.md 식 F2에서 정한다. op는 적은 키만 쓴다.
+    """
+    spec = entry.sequence
+    a, b = fn_coefficients(spec.tunneling.barrier, spec.tunneling.mass)
+    return {
+        "name": entry.name,
+        "contact": None,
+        "from": None,
+        "to": None,
+        "step": None,
+        "n_requested": None,
+        "bias": dict(entry.bias) if entry.bias else None,
+        "segments": None,
+        "sequence": {
+            "cell": spec.cell,
+            "start": spec.start,
+            "ops": [op.model_dump(mode="json", exclude_none=True) for op in spec.ops],
+            "model": {
+                "A": a,
+                "B": b,
+                "barrier": spec.tunneling.barrier,
+                "mass": spec.tunneling.mass,
+                "dvth_max": spec.dvth_max,
+                "integrator": INTEGRATOR,
+            },
+        },
+    }
+
+
 class _Run:
     """한 번의 실행. DEVSIM 호출은 모두 ``execute`` 안(``engine.log`` 리다이렉트 아래)에서 일어난다."""
 
@@ -226,6 +280,9 @@ class _Run:
         self.info: DeviceInfo
         self.geometry_check: dict | None = None  # build 뒤에 정해지고 run.json 닫기에서 쓴다(원통·전하 실행만)
         self.state: dict | None = None
+        # 동작 시퀀스의 트랩층 상태(영역, 노드 FixedCharge 농도): None이 아니면 ``_build``가 소자를 조립할 때마다 덮는다
+        self._charge_state: tuple[str, np.ndarray] | None = None
+        self.meta: dict
         self.writer: RunWriter
         self.failed = False
         self.diagnostics: dict = {}
@@ -235,9 +292,9 @@ class _Run:
     # 실행 -----------------------------------------------------------------
 
     def execute(self) -> None:
-        meta = self._meta()
-        self.linear_sweep = extraction.linear_gate_sweep(meta) if self.structure.dimension >= 2 else None
-        self.writer = RunWriter(self.out_dir, meta)
+        self.meta = self._meta()
+        self.linear_sweep = extraction.linear_gate_sweep(self.meta) if self.structure.dimension >= 2 else None
+        self.writer = RunWriter(self.out_dir, self.meta)
         try:
             self._execute()
         except Exception as e:
@@ -319,6 +376,9 @@ class _Run:
             if entry.read is not None:
                 sweeps.append(_read_declaration(entry))
                 continue
+            if entry.sequence is not None:
+                sweeps.append(_sequence_declaration(entry))
+                continue
             points = self.grids[entry.name]
             bias = dict(entry.bias) if entry.bias else None
             sweeps.append(
@@ -391,7 +451,12 @@ class _Run:
         usable = self.state is not None
         for entry in self.structure.solve:
             if usable:
-                usable = self._run_read(entry) if entry.read is not None else self._run_sweep(entry)
+                if entry.read is not None:
+                    usable = self._run_read(entry)
+                elif entry.sequence is not None:
+                    usable = self._run_sequence(entry)
+                else:
+                    usable = self._run_sweep(entry)
             else:
                 self._fail_sweep(entry.name, _failure(EQUILIBRIUM))
         if not usable:
@@ -419,22 +484,10 @@ class _Run:
         ``passes``(B′, 통과 WL 전극 → 목표 V)가 있으면 그 전위만 solve 뒤 k = 1..4마다 모든 통과 WL을 목표·k/4에 두고 전위만 다시 풀며
         solver_log에 contact = ``@pass``, bias = k/4 행으로 남긴다. 한 계단이라도 수렴하지 않으면 ``_PassStepFailed``를 낸다.
         """
-        s = self.solver
-
-        def potential() -> SolveOutcome:
-            return self._guarded(
-                lambda: extract.dc_solve(
-                    self.ds,
-                    absolute_error=s.potential_absolute_error,
-                    relative_error=s.relative_error,
-                    maximum_iterations=EQUILIBRIUM_MAX_ITERATIONS,
-                )
-            )
-
         assemble.potential_only(self.ds, self.spec)
         if contact is not None:
             set_bias(self.ds, self.info.device, contact, bias)
-        outcome = potential()
+        outcome = self._potential(EQUILIBRIUM_MAX_ITERATIONS)
         self._record(sweep, None, contact, bias, None, outcome)
         if not outcome.converged:
             return None
@@ -442,7 +495,7 @@ class _Run:
             fraction = k / PASS_STEPS
             for name, value in passes.items():
                 set_bias(self.ds, self.info.device, name, value * fraction)
-            outcome = potential()
+            outcome = self._potential(EQUILIBRIUM_MAX_ITERATIONS)
             self._record(sweep, None, PASS_CONTACT, fraction, None, outcome)
             if not outcome.converged:
                 raise _PassStepFailed(fraction)
@@ -501,7 +554,14 @@ class _Run:
         msh_path = self.out_dir / MSH_FILE if uses_gmsh(self.structure) else None
         info = build_device(self.ds, self.structure, self.spec, mesh=self.mesh, msh_path=msh_path)
         self.geometry_check = info.geometry_check
+        if self._charge_state is not None:
+            self._apply_charge_state(info)
         return info
+
+    def _apply_charge_state(self, info: DeviceInfo) -> None:
+        """동작 시퀀스 상태(``_charge_state``)를 트랩층 노드 해 FixedCharge에 넣는다(fn_tunneling.md 식 F5)."""
+        region, conc = self._charge_state
+        self.ds.set_node_values(device=info.device, region=region, name=poisson.FIXED_CHARGE, values=[float(v) for v in conc])
 
     # 스윕 -----------------------------------------------------------------
 
@@ -597,18 +657,8 @@ class _Run:
         다음 solve 항목은 H-10b 재시작 뒤 스윕과 같이 보관한 0 V 열평형 해를 되돌려 점 0부터 푼다.
         """
         name = entry.name
-        for contact in self.info.contacts:
-            set_bias(self.ds, self.info.device, contact, 0.0)
-        extract.restore_solution(self.ds, self.info, self.state)
-        outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
-        self._record(name, 0, None, 0.0, 0.0, outcome)
-        if not outcome.converged:
-            self._rebuild()
-            if self.state is None:
-                self._fail_sweep(name, _failure(EQUILIBRIUM))
-                return False
-        zero = {c: 0.0 for c in self.info.contacts}
-        self.writer.add_point(name, 0, zero, extract.currents(self.ds, self.info), extract.fields(self.ds, self.info))
+        if not self._point_zero(name):
+            return False
         results: list[dict] = []
         for k in range(len(entry.read.cells)):
             results.append(self._read_cell(entry, k, 1 + sum(r["n_points"] for r in results)))
@@ -629,10 +679,71 @@ class _Run:
             return self.state is not None
         return True
 
+    def _point_zero(self, name: str) -> bool:
+        """읽기·동작 시퀀스 항목의 점 0: 모든 전극 0 V로 열평형 해를 되돌려 풀고 필드와 함께 저장한다.
+
+        풀리지 않으면 소자를 새로 조립해 열평형을 다시 풀고, 그것도 실패하면 항목을 ``equilibrium``으로 닫고 False다.
+        """
+        for contact in self.info.contacts:
+            set_bias(self.ds, self.info.device, contact, 0.0)
+        extract.restore_solution(self.ds, self.info, self.state)
+        outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
+        self._record(name, 0, None, 0.0, 0.0, outcome)
+        if not outcome.converged:
+            self._rebuild()
+            if self.state is None:
+                self._fail_sweep(name, _failure(EQUILIBRIUM))
+                return False
+        zero = {c: 0.0 for c in self.info.contacts}
+        self.writer.add_point(name, 0, zero, extract.currents(self.ds, self.info), extract.fields(self.ds, self.info))
+        return True
+
+    def _run_sequence(self, entry) -> bool:
+        """동작 시퀀스 항목 하나(S-3). 점 0은 읽기 항목과 같고, 그 뒤 ``_Sequence``가 op를 차례로 푼다.
+
+        실패 규칙: op 앞 gate ramp(0 V 풀이 포함)가 풀리지 않으면 ``sequence-ramp``, 걸음 풀이가 풀리지 않으면 ``sequence-step``
+        (details op_index·t_op)으로 그 자리에서 멈춘다(아직 읽지 않은 체크포인트는 result null). 읽기는 체크포인트 result에 남고
+        ok가 아닌 체크포인트가 있으면 항목이 ``sequence-read``로 실패한다(details checkpoints = 그 번호). 어떤 끝이든 상태 훅(``_charge_state``)을 None으로 돌린다.
+        sequence는 구조 파일의 유일한 solve 항목이라(구조 검사) 뒤에 풀 항목이 없다.
+        """
+        name = entry.name
+        if not self._point_zero(name):
+            return False
+        run = _Sequence(self, entry)
+        try:
+            failure = run.execute()
+        finally:
+            self._charge_state = None
+        if failure is None:
+            self._finish(name, "ok", None, checkpoints=run.checkpoints, v0=run.v0)
+        else:
+            self._fail_sweep(name, failure, checkpoints=run.checkpoints, v0=run.v0)
+        return True
+
     def _read_cell(self, entry, k: int, first: int) -> dict:
         """읽기 셀 ``entry.read.cells[k]`` 하나를 읽고 run.json 셀 결과를 돌려준다. ``first``는 이 셀 첫 평가점의 점 번호다.
 
-        새 소자에서 그 셀 = start, 나머지 oxide 고정 바이어스 전극(통과 WL) = 목표로 열평형을 다시 풀고(H-10b + B′, ``_restart_at``)
+        재시작은 H-10b + B′(``_restart_at``)이고 읽기 본문은 ``_read_one``이다.
+        """
+        return self._read_one(
+            entry.name, entry.read.cells[k], entry.read.start[k], dict(entry.bias), entry.read.at, first, self._restart_at
+        )[0]
+
+    def _read_one(
+        self,
+        name: str,
+        cell: str,
+        start: float,
+        fixed: dict[str, float],
+        at: list[float] | None,
+        first: int,
+        restart: Callable[[str, str, float, dict[str, float]], dict | None],
+    ) -> tuple[dict, tuple[tuple[float, float], ...]]:
+        """셀 ``cell`` 하나를 시작 전압 ``start``에서 읽고 (run.json 셀 결과, 목표 풀이의 평가점 (V, I_drain) 평가 차례)를 돌려준다.
+        목표 풀이에 닿기 전에 멈추면 평가점은 비었다. ``first``는 첫 평가점의 점 번호,
+        ``fixed``는 고정 바이어스, ``at``은 V_read 목록(없으면 None), ``restart``는 ``_restart_at``과 같은 꼴의 재시작이다.
+
+        새 소자에서 그 셀 = start, 나머지 oxide 고정 바이어스 전극(통과 WL) = 목표로 열평형을 다시 풀고(``restart``)
         나머지 고정 바이어스(drain)를 올린 뒤 start에서 한 번 풀어 첫 평가점으로 삼는다. 그다음 ``find_crossing``(run/target.md 식 T1–T4)이
         고르는 전압마다 ``ramp``로 옮겨 drain 전류를 잰다. 평가점마다 iv 행(필드 없음)과 그 점 번호의 solver_log 행을 쓴다.
         점 번호는 그 평가점에 닿아 수렴한 시도에만 붙인다(닿지 못한 시도의 번호가 다음 셀의 첫 평가점 번호와 겹치지 않게).
@@ -641,24 +752,23 @@ class _Run:
         (run/target.md 식 T6, ``read_currents``). 그 시도는 solver_log에만 point 빈 칸으로 남고 iv 행·점 번호는 없다.
         목표 풀이가 ok가 아니면 모든 at 항목이 ``skipped``다.
         """
-        name, cell, start = entry.name, entry.read.cells[k], entry.read.start[k]
-        fixed = dict(entry.bias)
         types = self.info.contact_types
         g = cell_geometry(self.structure, cell)
         i_crit = extraction.critical_current(g.L, g.W)
         n_points = 0
-        at = entry.read.at
 
-        def result(status: str, failure: dict | None, currents: list[dict] | None = None) -> dict:
+        def result(
+            status: str, failure: dict | None, currents: list[dict] | None = None, evaluated: tuple = ()
+        ) -> tuple[dict, tuple[tuple[float, float], ...]]:
             points = [first, first + n_points - 1] if n_points else None
             out = {"cell": cell, "status": status, "i_crit": i_crit, "points": points, "n_points": n_points, "failure": failure}
             if at is not None:  # 식 T6: 목표 풀이가 ok가 아니면 V_read를 재지 않는다
                 skipped = [{"bias": v, "status": SKIPPED, "i_drain": None, "failure": None} for v in at]
                 out["at"] = skipped if currents is None else currents
-            return out
+            return out, evaluated
 
         passes = {c: v for c, v in fixed.items() if types[c] == "oxide" and c != cell}
-        stage = self._restart_at(name, cell, start, passes)
+        stage = restart(name, cell, start, passes)
         if stage is not None:
             return result(EQUILIBRIUM_AT_GATE, {"reason": EQUILIBRIUM_AT_GATE, "details": stage})
         ramped = self._ramp_bias(name, {c: v for c, v in fixed.items() if types[c] != "oxide"}, labeled=False)
@@ -710,7 +820,7 @@ class _Run:
         found = find_crossing(evaluate, start, store(start), i_crit)
         failure = found.failure if ramp_failure is None else {**found.failure, "details": ramp_failure}
         if at is None or found.status != "ok":
-            return result(found.status, failure)
+            return result(found.status, failure, evaluated=found.points)
 
         def ramp_to(v_from: float, v: float):
             """식 T6의 한 걸음: 셀 전극을 v_from에서 v로 옮긴다(모든 시도 point 빈 칸). 닿으면 drain 전류도 돌려준다."""
@@ -726,7 +836,48 @@ class _Run:
             )
             return moved, extract.currents(self.ds, self.info)[drain][2] if moved.status == "ok" else None
 
-        return result(found.status, failure, read_currents(ramp_to, voltage, at))
+        return result(found.status, failure, read_currents(ramp_to, voltage, at), found.points)
+
+    def _gate_ramp(self, gate: str, value: float, log: Callable[[float, float | None, SolveOutcome], None]):
+        """동작 시퀀스의 전위만 gate ramp(S-3): 새 소자(상태 훅이 트랩층 FixedCharge를 덮는다)를 전위만 조립해 gate 0 V에서 풀고
+        (열평형 반복 상한) gate를 0 V → ``value``를 n = ceil(|value|) 계단으로 ``ramp``한다(``solver.max_iterations``·``min_step``·``max_retries``).
+        풀이마다 ``log(bias, step, outcome)``을 부른다. 0 V 풀이가 실패하면 None, 아니면 ramp의 ``RampResult``다.
+        """
+        self._fresh_device()
+        assemble.potential_only(self.ds, self.spec)
+        outcome = self._potential(EQUILIBRIUM_MAX_ITERATIONS)
+        log(0.0, None, outcome)
+        if not outcome.converged:
+            return None
+
+        def solve_at(v: float) -> SolveOutcome:
+            set_bias(self.ds, self.info.device, gate, v)
+            return self._potential(self.solver.max_iterations)
+
+        return ramp(
+            solve_at,
+            0.0,
+            targets(0.0, value, abs(value) / math.ceil(abs(value)))[1:] if value != 0 else [],
+            min_step=self.solver.min_step,
+            max_retries=self.solver.max_retries,
+            log=lambda point, bias, step, outcome: log(bias, step, outcome),
+            on_point=lambda point, v: None,
+        )
+
+    def _restart_ramped(self, sweep: str, gate: str, value: float, passes: dict[str, float]) -> dict | None:
+        """동작 시퀀스 체크포인트 읽기의 재시작(S-3, ``_restart_at``과 같은 꼴): ``_gate_ramp``로 전위만 gate 0 V → ``value`` 계단을
+        풀고 드리프트-확산을 조립해 푼다(열평형 반복 상한). 큰 트랩 전하에서 gate = ``value`` 열평형을 곧바로 풀면 수렴하지 않는
+        경우(fixed_charge.md 식 7)를 계단으로 피한다. 풀이는 solver_log에 contact = ``gate``, point 빈 칸으로 남는다.
+        수렴하면 None, 아니면 failure ``details``(``stage``: ``ramp`` 또는 ``drift-diffusion``)다.
+        ``passes``는 빈 dict다: sequence 구조에는 셀 밖의 oxide 전극이 없다(S-2).
+        """
+        ramped = self._gate_ramp(gate, value, lambda bias, step, outcome: self._record(sweep, None, gate, bias, step, outcome))
+        if ramped is None or ramped.status == "failed":
+            return {"stage": "ramp"}
+        assemble.drift_diffusion(self.ds, self.spec)
+        outcome = self._solve(EQUILIBRIUM_MAX_ITERATIONS)
+        self._record(sweep, None, gate, value, None, outcome)
+        return None if outcome.converged else {"stage": "drift-diffusion"}
 
     def _ramp_bias(self, sweep: str, bias: dict[str, float], labeled: bool = True):
         """D-10: 고정 바이어스를 선언 순서대로 전극마다 0 V에서 올린다. 모두 닿으면 None, 실패하면 그 ``RampResult``.
@@ -794,6 +945,17 @@ class _Run:
         self._unrecorded_change = [self.solves, None, value]
         self.parallel["thread_changes"].append(self._unrecorded_change)
 
+    def _potential(self, maximum_iterations: int) -> SolveOutcome:
+        """전위만 solve 하나(열평형 첫 단계와 같은 허용치: ``potential_absolute_error``·``relative_error``)."""
+        return self._guarded(
+            lambda: extract.dc_solve(
+                self.ds,
+                absolute_error=self.solver.potential_absolute_error,
+                relative_error=self.solver.relative_error,
+                maximum_iterations=maximum_iterations,
+            )
+        )
+
     def _solve(self, maximum_iterations: int) -> SolveOutcome:
         return self._guarded(
             lambda: extract.dc_solve(
@@ -821,13 +983,16 @@ class _Run:
                 **base, region=region, equation=equation, abs_error=abs_error, rel_error=rel_error
             )
 
-    def _finish(self, sweep: str, status: str, failure: dict | None, read_results: list[dict] | None = None) -> None:
-        self.writer.finish_sweep(sweep, status, failure, read_results)
+    def _finish(
+        self, sweep: str, status: str, failure: dict | None, read_results: list[dict] | None = None, **sequence
+    ) -> None:
+        """항목을 닫는다. ``sequence``(동작 시퀀스만)는 writer ``finish_sweep``의 ``checkpoints``·``v0``다."""
+        self.writer.finish_sweep(sweep, status, failure, read_results, **sequence)
         self._finished.add(sweep)
 
-    def _fail_sweep(self, sweep: str, failure: dict, read_results: list[dict] | None = None) -> None:
+    def _fail_sweep(self, sweep: str, failure: dict, read_results: list[dict] | None = None, **sequence) -> None:
         self.failed = True
-        self._finish(sweep, "failed", failure, read_results)
+        self._finish(sweep, "failed", failure, read_results, **sequence)
 
 
 class _FieldPoints:
@@ -915,3 +1080,201 @@ class _FieldPoints:
         else:
             return
         self.run.diagnostics["field_point"] = {"sweep": self.sweep, "reason": reason}
+
+
+class _Sequence:
+    """동작 시퀀스 항목 하나의 준정적 루프(S-3, fn_tunneling.md 식 F3–F6). 점 0(열평형) 소자에서 만든다.
+
+    상태는 트랩층 z 칸 전하 λ_j(C, ``run/sequence.py`` 칸)이고 처음 값은 트랩층 노드 초기 FixedCharge의 칸 합이다.
+    op program·erase·retain마다 상태로 소자를 새로 조립하고 전위만 gate 0 V 풀이(열평형 반복 상한) 뒤 gate를 n = ceil(|V|) 계단으로
+    ``ramp``(``solver.max_iterations``·``min_step``·``max_retries``)하고, 걸음 시각 격자를 따라 Heun 걸음(식 F6, 풀이 둘)을 간다.
+    모든 풀이는 전위만이고 solver_log에 contact ``@seq``, point 빈 칸, bias = gate 전압(걸음은 step = Δt)으로 남는다.
+    걸음마다 ``<name>.seq.csv`` 한 행(시각·전하·전류·전계는 걸음 시작 값, ``i_end``는 예측 상태의 Σf₁)을 쓴다.
+    읽기 자리(read op, decade 체크포인트)는 스냅샷 npz(z, λ, E_a)와 체크포인트 항목을 남기고, op가 끝나면(read op는 곧바로)
+    그 스냅샷 λ로 새 소자를 만들어 차례로 읽는다(``_read``). 평가점 번호는 항목 안에서 점 1부터 이어 센다.
+    """
+
+    def __init__(self, run: _Run, entry) -> None:
+        self.run = run
+        self.name = entry.name
+        self.spec = entry.sequence
+        self.fixed = dict(entry.bias)
+        self.stack = fn_stack_from_meta(run.meta)
+        self.tox, self.trap = sequence.layer_regions(run.structure, self.stack)
+        gate = next(c for c in run.structure.contacts if c.name == self.spec.cell)
+        self.gate_y = (gate.y[0], gate.y[1])
+        self.l_gate = gate.y[1] - gate.y[0]
+        g = cell_geometry(run.structure, self.spec.cell)
+        self.i_crit = extraction.critical_current(g.L, g.W)
+        self.cells = sequence.cells(
+            self._values(self.tox, "x"),
+            self._values(self.tox, "y"),
+            self._values(self.trap, "y"),
+            self._values(self.trap, cylindrical.NODE_VOLUME),
+            self.stack,
+            gate.y,
+        )
+        self.a, self.b = fn_coefficients(self.spec.tunneling.barrier, self.spec.tunneling.mass)
+        self.lam = self.cells.charge(self._values(self.trap, poisson.FIXED_CHARGE))
+        self.step = 0
+        self.t_total = 0.0
+        self.checkpoints: list[dict] = []
+        self.v0: list[float | None] = [None] * len(self.spec.ops)
+        self.pending: list[tuple[int, np.ndarray]] = []  # 아직 읽지 않은 (체크포인트 번호, 그 스냅샷 λ)
+        self.vth0: float | None = None
+        self.next_point = 1
+
+    def _values(self, region: str, name: str) -> np.ndarray:
+        run = self.run
+        return np.asarray(run.ds.get_node_model_values(device=run.info.device, region=region, name=name), dtype=np.float64)
+
+    def _rates(self) -> tuple[np.ndarray, np.ndarray]:
+        """지금 해에서 칸마다 dλ_j/dt(C/s, 식 F3·F4)와 r_a 음극 전계 E_a(V/cm)."""
+        psi = self._values(self.tox, "Potential")
+        cells, stack = self.cells, self.stack
+        e_a, e_c = shell_fields(psi[cells.inner], psi[cells.outer], stack.r_a, stack.r_c)
+        return slab_rates(e_a, e_c, cells.dz, stack.r_a, stack.r_c, self.a, self.b), e_a
+
+    def _set_charge(self, lam: np.ndarray) -> None:
+        """칸 전하 ``lam``을 상태 훅과 지금 소자의 FixedCharge에 넣는다(식 F5)."""
+        run = self.run
+        run._charge_state = (self.trap, self.cells.node_conc(lam))
+        run._apply_charge_state(run.info)
+
+    def _record(self, bias: float, step: float | None, outcome: SolveOutcome) -> None:
+        self.run._record(self.name, None, SEQUENCE_CONTACT, bias, step, outcome)
+
+    def _snapshot(self, op_index: int, t_op: float | None) -> None:
+        """읽기 자리 하나: 체크포인트 npz와 항목(``identity_rel`` = |qΣN_iV_i(DEVSIM) − Σλ| / Σ|λ|, Σ|λ| = 0이면 0)."""
+        _, e_a = self._rates()
+        q_total = float(self.lam.sum())
+        scale = float(np.abs(self.lam).sum())
+        devsim_total = float(self.cells.charge(self._values(self.trap, poisson.FIXED_CHARGE)).sum())
+        index = len(self.checkpoints)
+        self.run.writer.add_checkpoint(self.name, index, {"z": self.cells.z, "lambda": self.lam, "e_a": e_a})
+        self.pending.append((index, self.lam))
+        self.checkpoints.append(
+            {
+                "index": index,
+                "op_index": op_index,
+                "t_op": t_op,
+                "q_total": q_total,
+                "identity_rel": abs(devsim_total - q_total) / scale if scale else 0.0,
+                "start": None,
+                "tries": 0,
+                "result": None,
+            }
+        )
+
+    def execute(self) -> dict | None:
+        """op를 차례로 풀고 op마다 끝난 뒤 그 스냅샷을 읽는다. 끝까지 가고 모든 읽기가 ok면 None, 아니면 항목 failure.
+
+        op 바로 뒤가 read op면 그 read op의 스냅샷을 op가 끝난 소자(상태 λ)에서 먼저 찍고 나서 함께 읽는다. 읽기는 새 소자를
+        만들므로 먼저 읽으면 read op 스냅샷의 FixedCharge·E_a가 마지막으로 읽은 체크포인트의 것이 된다. 읽는 차례는 체크포인트 번호 그대로다.
+        """
+        ops = self.spec.ops
+        for k, op in enumerate(ops):
+            if op.op == "read":
+                self._snapshot(k, None)
+            else:
+                failure = self._op(k, op)
+                if failure is not None:
+                    return failure
+                if k + 1 < len(ops) and ops[k + 1].op == "read":
+                    continue
+            for index, lam in self.pending:
+                self.checkpoints[index].update(self._read(self.checkpoints[index], lam))
+            self.pending.clear()
+        unread = [c["index"] for c in self.checkpoints if c["result"]["status"] != "ok"]
+        if unread:
+            return {**_failure(SEQUENCE_READ), "details": {"checkpoints": unread}}
+        return None
+
+    def _read(self, checkpoint: dict, lam: np.ndarray) -> dict:
+        """체크포인트 하나를 그 스냅샷 λ로 읽고 체크포인트의 ``start``·``tries``·``result``를 돌려준다(S-3).
+
+        ops[0] read(초기 상태)는 ``sequence.start``에서 읽고 그 V_th가 V_th0다(읽기 항목 extract.json과 같은 정전류법:
+        평가점을 셀 전압 오름차순으로 정렬한 ``threshold_voltage``). 나머지는 ``sequence.read_start``(V_th0와 gate 구간 칸 전하)에서 읽고,
+        V_th0가 없으면 읽지 않고 result.status ``skipped``(start null, tries 0)다. 재시작(``_restart_ramped``)이 실패해
+        ``equilibrium-at-gate``면 start를 ``READ_RETRY_STEP``씩 올려 모두 ``READ_TRIES``번까지 시도한다. ``start``는 마지막 시도의 값이다.
+        """
+        run, cell = self.run, self.spec.cell
+        initial = checkpoint["op_index"] == 0
+        if initial:
+            start = self.spec.start
+        elif self.vth0 is None:
+            skipped = {"cell": cell, "status": SKIPPED, "i_crit": self.i_crit, "points": None, "n_points": 0, "failure": None}
+            return {"start": None, "tries": 0, "result": skipped}
+        else:
+            start = sequence.read_start(self.vth0, lam, self.cells.z, self.gate_y, self.stack.k_lambda)
+        run._charge_state = (self.trap, self.cells.node_conc(lam))
+        for tries in range(1, sequence.READ_TRIES + 1):
+            if tries > 1:
+                start = round(start + sequence.READ_RETRY_STEP, 2)
+            result, evaluated = run._read_one(self.name, cell, start, self.fixed, None, self.next_point, run._restart_ramped)
+            if result["status"] != EQUILIBRIUM_AT_GATE:
+                break
+        self.next_point += result["n_points"]
+        if initial and result["status"] == "ok":
+            v, i = zip(*sorted(evaluated, key=lambda p: p[0]), strict=True)
+            self.vth0, _ = extraction.threshold_voltage(v, i, result["i_crit"])
+        return {"start": start, "tries": tries, "result": result}
+
+    def _op(self, k: int, op) -> dict | None:
+        """op program·erase·retain 하나. 끝까지 가면 None, 아니면 항목 failure."""
+        run, v = self.run, op.gate
+        run._charge_state = (self.trap, self.cells.node_conc(self.lam))
+        ramped = run._gate_ramp(self.spec.cell, v, self._record)
+        if ramped is None:
+            return {**_failure(SEQUENCE_RAMP), "target_bias": 0.0, "attempts": 1, "details": {"op_index": k}}
+        if ramped.status == "failed":
+            cause = ramped.failure["reason"]
+            return {**ramped.failure, "reason": SEQUENCE_RAMP, "details": {"op_index": k, "cause": cause}}
+
+        reads = set(read_times(op.t)) if op.checkpoint_kind == "decade" else set()
+        f0, e_a = self._rates()
+        self.v0[k] = fn_v0(v, float(e_a[self.cells.center]), self.stack)
+        t = 0.0
+        for t_next in step_times(op.t):
+            while t < t_next:
+                q_start, i_total = float(self.lam.sum()), float(f0.sum())
+                dt = next_dt(i_total, self.spec.dvth_max, self.stack.k_lambda, self.l_gate, t, t_next)
+                self._set_charge(self.lam + f0 * dt)
+                predicted = run._potential(run.solver.max_iterations)
+                self._record(v, dt, predicted)
+                if not predicted.converged:
+                    return {**_failure(SEQUENCE_STEP), "details": {"op_index": k, "t_op": t}}
+                f1, _ = self._rates()
+                lam = heun_update(self.lam, f0, f1, dt)
+                self._set_charge(lam)
+                corrected = run._potential(run.solver.max_iterations)
+                self._record(v, dt, corrected)
+                if not corrected.converged:
+                    return {**_failure(SEQUENCE_STEP), "details": {"op_index": k, "t_op": t}}
+                run.writer.add_sequence_step(
+                    self.name,
+                    {
+                        "step": self.step,
+                        "op_index": k,
+                        "op": op.op,
+                        "t_op": t,
+                        "t_total": self.t_total + t,
+                        "dt": dt,
+                        "v_gate": v,
+                        "q_start": q_start,
+                        "i_total": i_total,
+                        "i_end": float(f1.sum()),
+                        "e_center": float(e_a[self.cells.center]),
+                        "e_max": float(e_a.max()),
+                        "iterations": predicted.iterations + corrected.iterations,
+                    },
+                )
+                self.step += 1
+                self.lam = lam
+                # 격자까지 간 걸음은 격자 리터럴에 맞춘다(반복 덧셈 반올림이 읽기 시각을 빗나가지 않게, 식 F6)
+                t = t_next if dt == t_next - t else t + dt
+                f0, e_a = self._rates()
+            if t_next in reads:
+                self._snapshot(k, t_next)
+        self.t_total += op.t
+        return None

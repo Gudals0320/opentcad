@@ -381,11 +381,108 @@ def _extract_read(run: Run, decl: Mapping) -> dict:
     return {"v_d": v_d, "cells": cells}
 
 
+def fn_fit(e_center, i_total, *, a: float, b: float, r_a: float, length: float) -> dict:
+    """FN 맞춤(fn_tunneling.md 식 F1): 걸음마다 x = 1/E, y = ln(|I|/E²)의 최소제곱 직선과 η = |I|/(2π r_a L J(E)).
+
+    J(E) = A E² exp(−B/E)이므로 직선이면 기울기가 −B다. `slope_rel_error` = slope/(−B) − 1(부호 있음), `eta`·`e_range`는
+    [최솟값, 최댓값]이다. e_center·i_total은 걸음마다의 값(부호 무관, 0인 걸음은 뺀다). 쓸 걸음이 3개 미만이면 ExtractionError다.
+    """
+    e, i = np.abs(np.asarray(e_center, dtype=float)), np.abs(np.asarray(i_total, dtype=float))
+    keep = (e > 0) & (i > 0)
+    if int(keep.sum()) < 3:
+        raise ExtractionError("FN 맞춤에 쓸 걸음(e_center, i_total이 0이 아닌 걸음)이 3개 미만이다")
+    e, i = e[keep], i[keep]
+    slope, intercept = np.polyfit(1.0 / e, np.log(i / e**2), 1)
+    eta = np.exp(np.log(i) - np.log(2.0 * math.pi * r_a * length * a) - 2.0 * np.log(e) + b / e)
+    return {
+        "n": int(keep.sum()),
+        "slope": float(slope),
+        "intercept": float(intercept),
+        "slope_rel_error": float(slope / -b - 1.0),
+        "eta": [float(eta.min()), float(eta.max())],
+        "e_range": [float(e.min()), float(e.max())],
+    }
+
+
+def _extract_sequence(run: Run, decl: Mapping) -> dict:
+    """동작 시퀀스 항목 하나의 extract.json `sequences` 값(format.md "동작 시퀀스(sequence)").
+
+    체크포인트마다 `_cell_vth`, window.program = V_th(마지막 program 뒤 첫 읽기) − V_th0, window.erase = V_th(마지막 erase 뒤
+    첫 읽기) − V_th(그 erase 직전 읽기), retention_loss_ratio = 1 − Σλ(첫 retain 끝)/Σλ(그 retain 시작), fn_fit = 첫 program op의
+    걸음에 대한 `fn_fit`이다. 필요한 V_th나 상태가 없으면 그 값은 null이다(체크포인트의 vth에 까닭이 있다).
+    """
+    sequence, device = decl["sequence"], run.device
+    ops = sequence["ops"]
+    series = run.sequence_series(decl["name"])
+    entries = sequence["checkpoints"]
+    # cell은 device.gate와 같아(구조 검사) 시퀀스의 I_crit은 이 하나다
+    i_crit = critical_current(device["L"], device["W"])
+    checkpoints = [
+        {"index": c["index"], "op_index": c["op_index"], "op": ops[c["op_index"]]["op"], "t_op": c["t_op"],
+         "q_total": c["q_total"],
+         "vth": _cell_vth(run, decl, {"cell": sequence["cell"], "i_crit": i_crit, **c["result"]})}
+        for c in entries
+    ]
+
+    def vth(checkpoint: Mapping | None) -> float | None:
+        return None if checkpoint is None else checkpoint["vth"].get("value")
+
+    def diff(after: float | None, before: float | None) -> float | None:
+        return None if after is None or before is None else after - before
+
+    def indices(kind: str) -> list[int]:
+        return [k for k, op in enumerate(ops) if op["op"] == kind]
+
+    def first_after(k: int) -> dict | None:
+        return next((c for c in checkpoints if c["op_index"] > k), None)
+
+    def q_at_start(k: int) -> float | None:
+        rows = np.flatnonzero(series["op_index"] == k)
+        return float(series["q_start"][rows[0]]) if len(rows) else None
+
+    def q_at_end(k: int) -> float | None:
+        """op k 끝의 Σλ: 다음 op의 첫 걸음 q_start, 없으면 다음 op 읽기 체크포인트의 q_total."""
+        q = q_at_start(k + 1)
+        if q is None:
+            q = next((c["q_total"] for c in checkpoints if c["op_index"] == k + 1), None)
+        return q
+
+    vth0 = vth(next((c for c in checkpoints if c["op_index"] == 0 and ops[0]["op"] == "read"), None))
+    programs, erases, retains = indices("program"), indices("erase"), indices("retain")
+    window = {"program": None, "erase": None}
+    if programs:
+        window["program"] = diff(vth(first_after(programs[-1])), vth0)
+    if erases:
+        before = next((c for c in reversed(checkpoints) if c["op_index"] < erases[-1]), None)
+        window["erase"] = diff(vth(first_after(erases[-1])), vth(before))
+    retention = None
+    if retains:
+        start, end = q_at_start(retains[0]), q_at_end(retains[0])
+        retention = None if not start or end is None else 1.0 - end / start
+    fit = None
+    if programs:
+        rows = series["op_index"] == programs[0]
+        r_a = next(r for r in run.meta["structure"]["regions"] if r["name"] == device["semiconductor_region"])["x"][1]
+        model = sequence["model"]
+        fit = _attempt(lambda: fn_fit(series["e_center"][rows], series["i_total"][rows], a=model["A"], b=model["B"],
+                                      r_a=r_a, length=device["L"]))
+    return {
+        "cell": sequence["cell"],
+        "i_crit": i_crit,
+        "v_d": float((decl.get("bias") or {}).get(device["roles"]["drain"], 0.0)),
+        "vth0": vth0,
+        "checkpoints": checkpoints,
+        "window": window,
+        "retention_loss_ratio": retention,
+        "fn_fit": fit,
+    }
+
+
 def extract_run(run: Run) -> dict:
     """MOSFET 실행에서 extract.json 내용(format.md)을 만든다. 값마다의 오류는 {"error": 까닭}이고 예외를 내지 않는다.
 
     sweeps에는 gate 역할 전극을 오름차순(마지막 목표 > from)으로 스윕하는 스윕만 든다. i_leak는 선형 게이트 스윕의
-    min |I_drain|이고 그 스윕이 없으면 null이다. 읽기 항목이 있는 실행에만 `reads`(셀 V_th)를 더한다.
+    min |I_drain|이고 그 스윕이 없으면 null이다. 읽기 항목이 있는 실행에만 `reads`(셀 V_th), 동작 시퀀스 항목이 있는 실행에만 `sequences`를 더한다.
     """
     device = run.device
     if device.get("kind") != "mosfet":
@@ -402,6 +499,7 @@ def extract_run(run: Run) -> dict:
     if linear is not None and sweeps[linear]["points"]:
         i_leak = leakage_current(sweep_curve(run, next(d for d in run.meta["sweeps"] if d["name"] == linear))[2])
     reads = {decl["name"]: _extract_read(run, decl) for decl in run.meta["sweeps"] if "read" in decl}
+    sequences = {decl["name"]: _extract_sequence(run, decl) for decl in run.meta["sweeps"] if "sequence" in decl}
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": KIND,
@@ -413,6 +511,7 @@ def extract_run(run: Run) -> dict:
         "linear_sweep": linear,
         "sweeps": sweeps,
         **({"reads": reads} if reads else {}),
+        **({"sequences": sequences} if sequences else {}),
     }
 
 
