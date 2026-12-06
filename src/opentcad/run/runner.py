@@ -1167,14 +1167,21 @@ class _Sequence:
         )
 
     def execute(self) -> dict | None:
-        """op를 차례로 풀고 op마다 끝난 뒤 그 스냅샷을 읽는다. 끝까지 가고 모든 읽기가 ok면 None, 아니면 항목 failure."""
-        for k, op in enumerate(self.spec.ops):
+        """op를 차례로 풀고 op마다 끝난 뒤 그 스냅샷을 읽는다. 끝까지 가고 모든 읽기가 ok면 None, 아니면 항목 failure.
+
+        op 바로 뒤가 read op면 그 read op의 스냅샷을 op가 끝난 소자(상태 λ)에서 먼저 찍고 나서 함께 읽는다. 읽기는 새 소자를
+        만들므로 먼저 읽으면 read op 스냅샷의 FixedCharge·E_a가 마지막으로 읽은 체크포인트의 것이 된다. 읽는 차례는 체크포인트 번호 그대로다.
+        """
+        ops = self.spec.ops
+        for k, op in enumerate(ops):
             if op.op == "read":
                 self._snapshot(k, None)
             else:
                 failure = self._op(k, op)
                 if failure is not None:
                     return failure
+                if k + 1 < len(ops) and ops[k + 1].op == "read":
+                    continue
             for index, lam in self.pending:
                 self.checkpoints[index].update(self._read(self.checkpoints[index], lam))
             self.pending.clear()

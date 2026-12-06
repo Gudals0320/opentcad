@@ -95,13 +95,23 @@ def _declaration(structure: Structure) -> dict:
     }
 
 
+def _snapshot_lambda(index: int) -> np.ndarray:
+    """체크포인트 index의 합성 칸 전하 λ_j(C)."""
+    return -np.arange(4) * 1e-19 * index
+
+
 def _step_rows(structure: Structure) -> list[dict]:
-    """program op(ops[1])의 합성 걸음 행. 값은 .17g 왕복을 보려고 유리수가 아닌 실수를 쓴다."""
+    """program op(ops[1])의 합성 걸음 행. 값은 .17g 왕복을 보려고 유리수가 아닌 실수를 쓴다.
+
+    i_end는 op 적분 Σ½(i_total + i_end)dt(식 F6)가 뒤 read 체크포인트(index 1)의 Σλ과 같게 정한다(SM5-2a 전하 항등식).
+    """
     gate = structure.solve[0].sequence.ops[1].gate
+    i_total = -math.e * 1e-9
+    i_end = 2.0 * float(_snapshot_lambda(1).sum()) / STEP_TIMES[-1] - i_total
     rows, previous = [], 0.0
     for k, t in enumerate(STEP_TIMES):
         rows.append({"step": k, "op_index": 1, "op": "program", "t_op": t, "t_total": t, "dt": t - previous,
-                     "v_gate": gate, "q_start": -math.pi * 1e-19 * k, "i_total": -math.e * 1e-9, "i_end": -math.e * 1.1e-9,
+                     "v_gate": gate, "q_start": -math.pi * 1e-19 * k, "i_total": i_total, "i_end": i_end,
                      "e_center": 1e7 / 3.0, "e_max": 1e7 / 2.9, "iterations": 3})
         previous = t
     return rows
@@ -134,7 +144,7 @@ def write_sequence_run(path: Path, structure: Structure) -> dict:
             add(point + k, {**zero, **entry.bias, spec.cell: v}, i_d, {})
         n = len(found.points)
         z = np.linspace(0.0, g.L, 4)
-        snapshots[index] = {"z": z, "lambda": -np.arange(4) * 1e-19 * index, "e_a": np.full(4, 1e6 * (index + 1))}
+        snapshots[index] = {"z": z, "lambda": _snapshot_lambda(index), "e_a": np.full(4, 1e6 * (index + 1))}
         writer.add_checkpoint(entry.name, index, snapshots[index])
         checkpoints.append({
             "index": index, "op_index": op_index, "t_op": None, "q_total": float(snapshots[index]["lambda"].sum()),

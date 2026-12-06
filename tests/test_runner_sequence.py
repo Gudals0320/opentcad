@@ -266,6 +266,8 @@ def test_read_체크포인트를_모두_읽고_점_번호를_이어_센다(read_
     expected = [(0, None)] + [(1, t) for t in fn_tunneling.read_times(program.t)] + [(2, None)]
     assert [(c["op_index"], c["t_op"]) for c in checkpoints] == expected
     assert all(c["result"]["status"] == "ok" and c["result"]["cell"] == spec.cell for c in checkpoints)
+    # 스냅샷의 DEVSIM FixedCharge 합이 상태 Σλ와 같다(decade 읽기 뒤에 오는 read op 스냅샷도, 정한 사양 J SM5-2a)
+    assert max(c["identity_rel"] for c in checkpoints) <= 1e-9
 
     # 평가점은 항목 안에서 점 1부터 이어 센다(iv.csv 점 = 0과 모든 평가점)
     spans = [c["result"]["points"] for c in checkpoints]
