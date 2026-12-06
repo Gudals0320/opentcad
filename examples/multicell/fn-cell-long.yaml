@@ -1,0 +1,68 @@
+# FN 동작 시퀀스 긴 게이트 셀 예제(M5 할 일 10): D2 L 0.5 µm 현실 셀 구조, 계산은 sim run이 한다.
+# 구조·메쉬·영역·도핑·전하 상자: examples/multicell/cell-long-q0.yaml과 같다(solve와 name만 다르다).
+# start 0.18 V 근거: records/mc-m5/cases_long.json의 read_start 0.18, vth0_est 0.477 V(전하 0)에서 0.3 V 아래(round(0.477 - 0.3, 2) = 0.18).
+#   이 0.3 V 오프셋은 plan 값을 따른 것이며 별도 유도 기록은 없다.
+# solve: 0 V 열평형 뒤 읽기 - program 18 V 1e-4 s - 읽기, drain 0.05 V. 긴 게이트 판정은 program 구간만 본다(소거·유지는 fn-cell-short).
+name: fn-cell-long
+dimension: 2
+coordinates: cylindrical
+temperature: 300 K
+
+device:
+  kind: mosfet
+  channel: n
+  gate: gate
+  source: source
+  drain: drain
+
+mesh:
+  x:
+    - {at: 0 nm, spacing: 1 nm}
+    - {at: 15 nm, spacing: 0.2 nm}
+    - {at: 20 nm, spacing: 0.5 nm}
+    - {at: 25 nm, spacing: 0.1 nm}
+    - {at: 30 nm, spacing: 0.25 nm}
+    - {at: 36 nm, spacing: 0.25 nm}
+    - {at: 44 nm, spacing: 0.5 nm}
+  y:
+    - {at: 0 nm, spacing: 2 nm}
+    - {at: 100 nm, spacing: 1 nm}
+    - {at: 350 nm, spacing: 10 nm}
+    - {at: 600 nm, spacing: 1 nm}
+    - {at: 700 nm, spacing: 5 nm}
+
+regions:
+  - {name: core, material: SiO2, x: [0 nm, 15 nm], y: [0 nm, 700 nm]}
+  - {name: ch, material: Si, x: [15 nm, 25 nm], y: [0 nm, 700 nm]}
+  - {name: tox, material: SiO2, x: [25 nm, 30 nm], y: [0 nm, 700 nm]}
+  - {name: nit, material: Si3N4, x: [30 nm, 36 nm], y: [0 nm, 700 nm]}
+  - {name: box, material: SiO2, x: [36 nm, 44 nm], y: [0 nm, 700 nm]}
+
+doping:
+  - {region: ch, species: acceptor, profile: uniform, conc: 1e17, x: [15 nm, 25 nm], y: [0 nm, 700 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [0 nm, 100 nm]}
+  - {region: ch, species: donor, profile: uniform, conc: 1e20, x: [15 nm, 25 nm], y: [600 nm, 700 nm]}
+
+charges:
+  - {region: nit, x: [30 nm, 36 nm], y: [100 nm, 600 nm], conc: 0}
+
+contacts:
+  - {name: gate, type: oxide, x: 44 nm, y: [100 nm, 600 nm]}
+  - {name: source, type: ohmic, x: [15 nm, 25 nm], y: 0 nm}
+  - {name: drain, type: ohmic, x: [15 nm, 25 nm], y: 700 nm}
+
+physics:
+  models: [poisson, continuity, srh, mobility.constant]
+
+solve:
+  - name: pe
+    bias: {drain: 0.05 V}          # 읽기 때만 쓰는 고정 바이어스. 동작 동안 ohmic은 0 V
+    sequence:
+      cell: gate                   # oxide gate 전극 = device.gate
+      start: 0.18 V                # 첫 읽기(ops[0]) 시작 gate 전압
+      ops:
+        - {op: read}                                            # V_th0
+        - {op: program, gate: 18 V, t: 1e-4 s}                  # checkpoints 생략 = decade
+        - {op: read}
+      tunneling: {barrier: 3.1 eV, mass: 0.42}
+      dvth_max: 50 mV
