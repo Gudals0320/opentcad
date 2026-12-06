@@ -2,8 +2,8 @@
 
 머리·카드 절·자식 절은 다른 배치 페이지와 같은 틀(`report.batch`)이다. 값은 batch-extract.json(kind `pattern`·`read_check`,
 format.md "패턴(pattern)"·"읽기 대조(read_check)")과 verify.json SM3 카드에서 읽기만 한다.
-패턴 페이지는 pattern 절(위치별 V_th 그림, 상태별 ΔV_th 히스토그램, 위치×상태 V_th 통계 표, 인접 상태 마진 표, 거울·중첩 진단 표,
-패턴 자식 표)을, 읽기 대조 페이지는 read-check 절(읽기 대 스윕 표, 읽는 차례 표)을 쓴다.
+패턴 페이지는 pattern 절(위치별 V_th 그림, 상태별 ΔV_th 히스토그램, 위치×상태 V_th 통계 표, 인접 상태 마진 표, `vread`가 있을 때만
+V_read 전류 표, 거울·중첩 진단 표, 패턴 자식 표)을, 읽기 대조 페이지는 read-check 절(읽기 대 스윕 표, 읽는 차례 표)을 쓴다.
 batch-extract.json을 못 읽어도 카드 절(판정 못 함과 까닭)과 빈 표로 페이지를 만든다. 같은 입력이면 바이트가 같다.
 """
 
@@ -40,6 +40,7 @@ PATTERN_CSS = "table.pattern th,table.pattern td{word-break:keep-all}\n"
 UV_PER_V = 1e6
 STATS = ("mean", "std", "min", "max", "p05", "p50", "p95")  # 통계 표의 값 열(batch-extract.json stats 키, count 다음 순서)
 MARGIN_VALUES = ("max_low", "min_high", "margin", "v_read")  # 마진 표의 값 열(batch-extract.json 마진 키)
+VREAD_VALUES = ("min_low", "max_high", "ratio")  # V_read 전류 표의 값 열(batch-extract.json vread.pairs 키)
 ALL_POSITIONS = "전체"
 UNREADABLE = "batch-extract.json을 읽지 못함: "  # batch-extract.json을 못 읽은 까닭 앞에 붙인다
 KIND_MISMATCH = "{kind} 형식이 아니다"  # UNREADABLE 뒤에 붙는 까닭이라 파일 이름을 다시 쓰지 않는다
@@ -106,6 +107,24 @@ def _margin_table(extract: dict) -> str:
             + _table(head, _rows(body, 3 + len(MARGIN_VALUES), "마진 행이 없다"), "wide xwide pattern"))
 
 
+def _vread_table(extract: dict) -> str:
+    """V_read 전류 표: V_read마다 인접 상태 쌍의 전류 비(식 S11a)와 I_crit 판별 수(식 S11b). `vread`가 없으면 빈 글이다."""
+    vread = extract.get("vread")
+    if not isinstance(vread, dict):
+        return ""
+    unit = _esc(vread.get("unit") or "-")
+    body = [f'<tr><th scope="row">{_esc(format(pair["at"], "g"))}</th><td>{_esc(pair["low"])} → {_esc(pair["high"])}</td>'
+            + "".join(_value_cell(pair[key]) for key in VREAD_VALUES)
+            + f'<td class="num">{_esc(pair["n_low_on"])}/{_esc(pair["n_low"])}</td>'
+            f'<td class="num">{_esc(pair["n_high_off"])}/{_esc(pair["n_high"])}</td></tr>'
+            for pair in vread.get("pairs") or []]
+    head = _headers("V_read (V)", "low → high", f"min I(low) ({unit})", f"max I(high) ({unit})", "비", "low ≥ I_crit", "high &lt; I_crit")
+    return ("<h3>V_read 전류</h3>\n"
+            '<p class="sub">비 = min I(low)/max I(high)(multicell/string.md 식 S11a, max I(high) ≤ 0이면 값 없음). '
+            "low ≥ I_crit·high &lt; I_crit는 그 셀 I_crit로 켜짐·꺼짐을 가른 수/전류가 있는 셀 수(식 S11b).</p>\n"
+            + _table(head, _rows(body, 7, "V_read 행이 없다"), "wide xwide pattern"))
+
+
 def _diagnostic_table(extract: dict) -> str:
     """거울 쌍 V_th 차와 중첩 잔차의 분포(진단, 판정에 쓰지 않는다). 둘 다 없으면 빈 글이다."""
     mirror, superposition = extract.get("mirror"), extract.get("superposition")
@@ -149,7 +168,7 @@ def pattern_page(batch_dir: Path, meta: dict, cards: list[dict]) -> str:
         f'<p class="sub">셀 V_th는 읽기(read) 실행의 정전류법 값이다. 상태 번호와 전하 conc(cm^-3): {_esc(legend)}.</p>',
         *([f'<p class="note">{_esc(UNREADABLE + unreadable)}</p>'] if unreadable else []),
         *(f'<p class="note">{_esc(error)}</p>' for error in extract.get("errors") or [] if error not in shown),
-        _figures(extract), _stats_table(extract), _margin_table(extract), _diagnostic_table(extract), _children_table(extract),
+        _figures(extract), _stats_table(extract), _margin_table(extract), _vread_table(extract), _diagnostic_table(extract), _children_table(extract),
         "</section>",
     ]
     subtitle = (f"셀 패턴 배치 · 패턴 {len(extract.get('children') or [])}개 · 상태 {len(states)}개 · "

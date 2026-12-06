@@ -180,16 +180,19 @@ solver_log 행은 그 마지막 전극이 목표에 닿는 시도다. 고정 바
 
 ### 셀 읽기(read)
 
-구조 파일 solve 항목이 `sweep` 대신 `read: {cells, start}`를 쓰면 그 항목은 격자 스윕이 아니라 셀(WL)마다의 V_th 목표 풀이다
+구조 파일 solve 항목이 `sweep` 대신 `read: {cells, start[, at]}`를 쓰면 그 항목은 격자 스윕이 아니라 셀(WL)마다의 V_th 목표 풀이다
 (run/target.md). `run.json` `sweeps[]`의 그 항목은 스윕 항목과 같은 키를 갖되 `contact`·`from`·`to`·`step`·`n_requested`·`segments`가
 null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 그대로다(읽는 셀을 포함한 WL의 통과 전압과 drain).
 
 ```
-"read": {"cells": [셀 이름], "start": [셀마다 시작 gate 전압 V],
-         "results": [{"cell", "status", "i_crit", "points": [첫, 끝] | null, "n_points", "failure": null | {...}}]}
+"read": {"cells": [셀 이름], "start": [셀마다 시작 gate 전압 V], "at": [V_read V],
+         "results": [{"cell", "status", "i_crit", "points": [첫, 끝] | null, "n_points", "failure": null | {...},
+                      "at": [{"bias": V, "status", "i_drain": A | null, "failure": null | {...}}]}]}
 ```
 
-`results`는 항목이 끝날 때 채우며(그 전에는 빈 목록) `cells`와 같은 차례다.
+`results`는 항목이 끝날 때 채우며(그 전에는 빈 목록) `cells`와 같은 차례다. `at`은 구조 파일 `read.at`(모든 셀에 같은 V_read 목록,
+엄격히 오름차순)이 있을 때만 선언과 셀 결과 양쪽에 있다. 셀 결과의 `at`은 선언 `at`과 같은 차례·길이다. `at`이 없는 구조 파일이면
+두 키가 모두 없고 run.json은 바이트 그대로다.
 
 순서:
 
@@ -200,7 +203,11 @@ null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 �
 4. 그 상태(셀 = `start`)에서 한 번 풀어 그 셀의 첫 평가점으로 저장한다. 그다음 목표 풀이(`find_crossing`, run/target.md 식 T1–T4)가
    고르는 전압마다 셀 전극을 지금 전압에서 그 전압으로 옮겨(스윕과 같은 반분 재시도, `min_step`·`max_retries`는 solver 값) 풀고
    평가점 하나를 저장한다. 반분 중간 시도와 그 전압에 닿지 못한 시도는 solver_log에만 `point` 빈 칸으로 남는다.
-5. 다음 solve 항목은 스윕과 같이 보관한 0 V 열평형 해에서 점 0부터 푼다.
+5. V_read(`at`이 있을 때만, run/target.md 식 T6): 목표 풀이가 `ok`이면 같은 소자에서 마지막 평가 전압부터 `at` 차례로 셀 전극을
+   옮겨(순서 4와 같은 반분 재시도) 닿으면 drain 전류를 셀 결과 `at` 항목의 `i_drain`에 적는다. 닿지 못하면 다음 V_read는 그 실패의
+   `last_converged_bias`에서 옮긴다. 셀마다 재시작하지 않는다. iv.csv 행과 점 번호는 만들지 않는다(셀 V_th의 보간 점 집합과
+   `n_converged`가 그대로다). 시도는 모두 solver_log에 그 항목 이름, `point` 빈 칸, `contact` = 셀, `bias` = 시도 전압 행으로 남는다.
+6. 다음 solve 항목은 스윕과 같이 보관한 0 V 열평형 해에서 점 0부터 푼다.
 
 점 번호: 점 0은 열평형이고, 평가점은 셀 차례·평가 차례로 1부터 이어 센다. 셀 결과의 `points`는 그 셀 평가점의 [첫, 끝] 점 번호
 (평가점이 없으면 null), `n_points`는 그 수다. iv.csv에는 점 0 행과 평가점 행이 있고, 평가점 행의 `V_<c>`는 `bias`에서 읽는 셀만
@@ -209,7 +216,9 @@ null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 �
 셀 V_th 값은 run.json에 없다. 그 셀 평가점 행을 셀 전압 오름차순으로 정렬해 `extraction.threshold_voltage(V, I_drain, i_crit)`로
 구한다(run/target.md 식 T3).
 
-필드는 점 0만 저장한다(`field_points` = [0]). 평가점은 iv.csv 행과 solver_log 행만 있다.
+필드는 점 0만 저장한다(`field_points` = [0]). 평가점은 iv.csv 행과 solver_log 행만 있다. V_read 전류는 run.json `at` 항목에만 있다.
+
+V_read 전류는 검증 카드(verify.json) 밖의 진단 값이다. 카드는 셀 V_th와 스윕 값만 판정하고 `at`을 읽지 않는다.
 
 실패 규칙: 한 셀이 실패해도 나머지 셀을 읽는다. 셀 결과의 `status`와 `failure`는 아래와 같다.
 
@@ -221,8 +230,17 @@ null이고 `read`를 더한다. `bias`는 구조 파일의 고정 바이어스 �
 | `solve_failed` | 평가점에 닿지 못했다 | `{reason, bias[, details]}`. `bias`는 닿지 못한 전압, `details`는 셀 전극 ramp의 스윕 failure 꼴 dict(첫 평가점 solve가 수렴하지 않은 경우에는 없다) |
 | `non_monotonic`·`nonpositive_current`·`max_points` | 목표 풀이가 멈추지 못했다(run/target.md "실패") | `{reason, bias}`. `bias`는 마지막 평가점 전압 |
 
-ok가 아닌 셀이 하나라도 있으면 그 항목의 `status`는 failed, `failure.reason`은 `"read"`이고(위 "run.json"의 failure) 실행 `status`도
-failed다. 실패한 셀의 평가점 행은 그때까지 저장한 것이 남는다. 점 0이 수렴하지 않고 열평형을 다시 풀어도 안 되면 스윕과 같이
+셀 결과 `at` 항목의 `status`·`i_drain`·`failure`는 아래와 같다. 셀 `status`와 평가점(셀 V_th)은 V_read와 무관하게 위 표 그대로다.
+
+| `at` 항목 `status` | 뜻 | `i_drain` | `failure` |
+| --- | --- | --- | --- |
+| `ok` | 그 V_read에 닿았다 | drain 전류(A, iv.csv `I_<drain>`과 같은 값) | null |
+| `skipped` | 셀 목표 풀이가 `ok`가 아니라 재지 않았다 | null | null |
+| `min_step`·`max_retries` | 그 V_read에 닿지 못했다(순서 5) | null | 스윕 failure와 같은 `{target_bias, last_converged_bias, last_step, attempts, reason}` |
+
+ok가 아닌 셀이 하나라도 있거나 `status`가 `ok`·`skipped`가 아닌 `at` 항목이 하나라도 있으면 그 항목의 `status`는 failed,
+`failure.reason`은 `"read"`이고(위 "run.json"의 failure) 실행 `status`도 failed다. `failure.details`는 `{"cells": [ok가 아닌 셀]}`이고
+(셀 실패가 없으면 빈 목록) 닿지 못한 V_read가 있을 때만 `"at": [{"cell", "bias"}]`(셀 차례·at 차례)을 더한다. 실패한 셀의 평가점 행은 그때까지 저장한 것이 남는다. 점 0이 수렴하지 않고 열평형을 다시 풀어도 안 되면 스윕과 같이
 `failure.reason`이 `"equilibrium"`이고 `results`는 빈 목록이다. 마지막 셀의 재시작이 실패하면 다음 solve 항목이 쓸 0 V 열평형을
 다시 푼다(solver_log `equilibrium` 행이 더 생긴다. 재시작이 실패한 스윕과 같다).
 
@@ -298,12 +316,17 @@ failed다. 실패한 셀의 평가점 행은 그때까지 저장한 것이 남�
     "mu_ext": {"value", "gm", "point", "points", "vg"} | {"error"},
     "vth_max_gm": {"value", "points"} | {"error"}}},
  ["reads": {<읽기 항목 이름>: {"v_d": float,
-    "cells": [{"cell", "i_crit", "points": [int], "vth": {"value", "points": [k0, k1]} | {"error"}}]}}]}
+    "cells": [{"cell", "i_crit", "points": [int], "vth": {"value", "points": [k0, k1]} | {"error"},
+               ["at": [{"bias": float, "i_drain": float} | {"bias": float, "error": str}]]}]}}]}
 ```
 
 `reads`는 읽기 항목(위 "셀 읽기(read)")이 있는 실행에만 있고, 스윕만 있는 실행의 extract.json은 키 추가 전과 같다.
 읽기 항목은 `sweeps`에 들지 않고 `linear_sweep`이 될 수 없다. `cells`는 run.json `read.results`와 같은 차례다. `v_d`는 그 항목
 `bias`의 drain 값, `i_crit`는 run.json 셀 결과 값 그대로, `points`는 그 셀 평가점의 point 번호(평가점이 없으면 빈 목록)다.
+`at`은 그 셀 결과(run.json `read.results[]`)에 `at`이 있을 때만 있고(읽기 선언에 `at`이 없으면 키가 없다) 같은 차례의 V_read마다 한 항목이다.
+닿았으면(`status` `ok`) `{"bias", "i_drain"}`(A, run.json 값 그대로), 아니면 `{"bias", "error": <status>}`
+(`skipped`·`min_step`·`max_retries`)이다. V_th 값은 `at`과 무관하다. 리포트 "셀 읽기" 표는 V_read마다 `I_d @ <V> V` 칸을 더하고,
+`sim run`의 읽기 줄은 `, V_read <닿은 수>/<셀 수 × V_read 수>`를 더한다.
 셀 `vth`는 그 평가점 행을 셀 전압 오름차순으로 정렬해 `threshold_voltage(V, I_drain, i_crit)`로 구한 값이고 `points`는 보간에 쓴
 두 점의 point 번호다. 셀 결과 `status`가 ok가 아니면 `{"error": "<status>: <failure.reason>"}`이고, ok인데 정의를 만족하지 못하면
 다른 양과 같이 `{"error": <사유 문구>}`다. 단일 실행 카드 S3-4는 값이 나온 셀 `vth.points`도 판정 점에 더한다(키 `<항목>#<point>`).
@@ -695,6 +718,7 @@ batch.json에는 `pattern: {"states": [float], "judge": bool}`이 남는다. 자
 | `WL '<wl>' conc <c>가 states에 없다` | WL conc가 어느 상태와도 상대 1e-9 안에 없다 |
 | `첫 자식과 charges conc·name·solve·device.gate 밖에서 다르다: <키 경로>` | 첫 읽기 자식과 구조 dump가 다르다 |
 | `패턴 '<코드>'이 '<레이블>'과 겹친다` | 같은 코드의 자식이 둘이다 |
+| `읽기 at이 첫 자식과 다르다` | 읽기 `read.at`(V_read 목록)이 첫 읽기 자식과 다르다(한쪽만 at이 있어도 다르다) |
 
 기준 패턴 p_k(식 S10a)가 목록에 없어도 거부하지 않는다(추출이 null과 까닭을 낸다).
 
@@ -706,10 +730,16 @@ batch.json에는 `pattern: {"states": [float], "judge": bool}`이 남는다. 자
  "positions": [{"cell", "vth": {"<상태 번호>": stats}, "dvth": {"<상태 번호>": stats}}],
  "states_summary": {"vth": {"<상태>": stats}, "dvth": {"<상태>": stats}},
  "margin": {"positions": [{"cell", "pairs": [m]}], "all": [m]},
- "mirror": {"pairs": int, "diff": stats} | null, "superposition": {"count": int, "residual": stats} | null, "errors": [str]}
+ "mirror": {"pairs": int, "diff": stats} | null, "superposition": {"count": int, "residual": stats} | null,
+ ["vread": {"at": [V], "unit": str | null, "positions": [{"cell", "i": {"<상태>": [stats … at 차례]}}],
+            "states_summary": {"<상태>": [stats … at 차례]}, "pairs": [r]},]
+ "errors": [str]}
 stats = {"count", "n_missing", "min", "max", "mean", "std", "p05", "p25", "p50", "p75", "p95"}
 m = {"low": i, "high": i+1, "max_low", "min_high", "margin": min_high − max_low, "v_read": (min_high + max_low)/2, "complete": bool}
+r = {"at": V, "low": i, "high": i+1, "min_low", "max_high", "ratio", "n_low", "n_low_on", "n_high", "n_high_off"}
 ```
+
+`vread`가 있으면 `children` 행마다 `n_points` 다음에 `"i_read": [[A | null … at 차례] … 셀 차례] | null`이 붙는다.
 
 - `children`: batch.json `children` 순서(목록 순서). `cells`는 첫으로 읽힌 자식 run.json `device.cells`이고 모든 목록은 이 차례다.
   `code`는 자식 run.json `structure`의 WL conc를 states에 맞춘 코드(못 맞추면 null). 셀 `vth`·`i_crit`·`n_points`(평가점 수)는
@@ -729,9 +759,25 @@ m = {"low": i, "high": i+1, "max_low", "min_high", "margin": min_high − max_lo
   V_th(c, k) − V_th(뒤집은 c, n−1−k) stats. `pairs`는 쌍 수. 쌍이 없으면 null.
 - `superposition`(진단): 셀 k 말고 지움이 아닌 셀이 둘 이상인 (c, k)마다 잔차 = ΔV_th(c, k) − Σ_j ΔV_th(q_kj, k)
   (q_kj = 셀 k와 j만 c와 같고 나머지가 0인 코드). 항이 하나라도 없으면 뺀다. `count`는 계산한 잔차 수, 하나도 없으면 null.
+- `vread`(V_read 전류, multicell/string.md 식 S11): 자식 run.json 읽기 선언에 `read.at`이 있는 자식이 하나라도 있을 때만 있다.
+  at이 있는 자식이 없으면 `vread` 키도 자식 행의 `i_read` 키도 없다(at 없는 배치의 batch-extract.json은 이 키를 더하기 전과 같다).
+  `at`과 `unit`은 batch.json `children` 차례로 at이 있는 첫 자식의 run.json `read.at`과 `units.terminal_current`(원통 스트링은 `A`)다.
+  자식 `i_read`는 셀(`cells` 차례) × at 차례의 drain 전류로, 자식 extract.json `reads` 셀 `at`의 `i_drain`이다.
+  자식 at이 `vread.at`과 다르거나 없으면 `i_read`는 null이고 까닭 `<레이블>: 읽기 at이 vread.at과 다르다(<V>, … V)`·
+  `<레이블>: 읽기 at이 없다`가 `errors`에 든다(목록 검사가 거부하므로 손으로 고친 폴더에서만 생긴다).
+  못 구한 전류(`at` 항목이 `error`, 셀 `at`이 없거나 전압이 다름)는 null이고 까닭 `<레이블> <셀> V_read <V> V: <까닭>`이 든다
+  (닿지 못한 V_read는 status, V_th가 실패한 셀은 `skipped`). 셀이 reads에 없거나 extract.json을 못 읽으면 전류는 null이고 까닭은 V_th 쪽 하나다.
+  `positions`·`states_summary`는 i_read가 있고 코드가 있는 자식만으로 V_read마다(at 차례 목록) 위 stats를 낸다.
+  `pairs`는 at 차례 × 상태 쌍 (i, i+1) 차례이고 모든 위치를 합친다. `min_low` = 상태 i 셀 전류의 min, `max_high` = 상태 i+1 셀 전류의 max
+  (null은 빼고, 값이 없으면 null). `ratio` = min_low/max_high(식 S11a)이고 둘 중 null이거나 max_high ≤ 0이거나 몫이 유한하지 않으면 null이다
+  (JSON에 NaN·inf가 없다). `n_low`·`n_high`는 전류가 있는 셀 수, `n_low_on` = 상태 i 셀 가운데 I ≥ 그 셀 `i_crit`인 수,
+  `n_high_off` = 상태 i+1 셀 가운데 I < 그 셀 `i_crit`인 수(식 S11b, `i_crit`가 null인 셀은 세지 않는다).
+  min·max·셈과 stats는 자식 순서와 무관하다(`vread`는 batch.json `children` 순서를 바꿔도 바이트가 같다).
 - `errors`: 자식 `errors`를 차례로 잇고 배치 수준 까닭(WL 목록을 읽은 자식이 없다, 같은 코드의 자식이 둘이다: 앞 자식을 쓴다)을 더한다.
 
-batch.json의 `pattern`이 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다. 카드·리포트는 아직 없다.
+batch.json의 `pattern`이 없거나 형식이 틀리면 `ResultsError`다. 시각·호스트·절대 경로는 쓰지 않는다. 판정 카드 SM3-2는
+`verify/cards_pattern.py`, report.html 패턴 절(`vread`가 있으면 "V_read 전류" 표: V_read마다 상태 쌍의 min I(low), max I(high), 비,
+켜짐·꺼짐 판별 수)은 `report/batch_pattern.py`가 쓴다.
 
 ### 읽기 대조(read_check)
 

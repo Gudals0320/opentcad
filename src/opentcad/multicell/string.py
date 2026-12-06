@@ -91,6 +91,7 @@ class StringRule:
     name: str | None = None
     wl_names: tuple[str, ...] | None = None
     read: tuple[int, ...] | None = None  # 읽을 WL 번호(읽는 차례). 주면 solve가 읽기 항목 하나다(식 S9)
+    at: tuple[float, ...] | None = None  # V_read 목록(V, 오름차순). 읽기 규칙에서만, solve read.at(식 S11)
 
 
 def _cells(length: float, p: float) -> int | None:
@@ -124,6 +125,11 @@ def _check(t: CellTemplate, r: StringRule) -> None:
             problems.append("read 규칙의 selected는 read[0]이어야 한다")
         if r.sweep is not None:
             problems.append("read 규칙에는 sweep을 줄 수 없다")
+    if r.at is not None:
+        if r.read is None:
+            problems.append("at은 read 규칙에서만 줄 수 있다")
+        if not r.at or any(b <= a for a, b in zip(r.at, r.at[1:])):
+            problems.append(f"at {r.at}는 비어 있지 않은 엄격한 오름차순이어야 한다")
     if z.style == "m1" and r.n_wl != 1:
         problems.append(f"z 메쉬 m1은 WL 하나만 받는다(WL {r.n_wl})")
     if problems:
@@ -136,7 +142,7 @@ def _wl_names(r: StringRule) -> tuple[str, ...]:
 
 def rule_name(t: CellTemplate, r: StringRule) -> str:
     pattern = "".join("p" if c != 0 else "e" for c in r.charges)
-    kind = "read" if r.read is not None else f"c{r.selected}"
+    kind = ("vread" if r.at is not None else "read") if r.read is not None else f"c{r.selected}"
     return r.name or f"string{r.n_wl}-s{t.spacing:g}-{kind}-{pattern}"
 
 
@@ -268,8 +274,10 @@ def _solve(t: CellTemplate, r: StringRule, names: tuple[str, ...]) -> dict:
         bias = {name: f"{r.pass_bias:g} V" for name in names}
         bias["drain"] = f"{r.drain_bias:g} V"
         starts = [round(vth_estimate(t, r, k) - 0.3, 2) + 0.0 for k in r.read]  # 식 S9(+0.0: −0 표기 없음)
-        return {"name": "read", "bias": bias, "read": {"cells": [names[k] for k in r.read],
-                                                     "start": [f"{v:g} V" for v in starts]}}
+        read = {"cells": [names[k] for k in r.read], "start": [f"{v:g} V" for v in starts]}
+        if r.at is not None:
+            read["at"] = [f"{v:g} V" for v in r.at]  # 식 S11
+        return {"name": "read", "bias": bias, "read": read}
     start, stop, step = r.sweep or sweep_window(t, r)
     bias = {names[k]: f"{r.pass_bias:g} V" for k in range(r.n_wl) if k != r.selected}
     bias["drain"] = f"{r.drain_bias:g} V"
@@ -317,6 +325,8 @@ def _header(t: CellTemplate, r: StringRule, raw: dict) -> str:
         estimates = ", ".join(f"{vth_estimate(t, r, k):.4f}" for k in r.read)
         window = (f"읽기: 셀 {step['read']['cells']} 차례, 시작 {step['read']['start']}"
                   f" (식 S9: start_k = round(V_est(k) − 0.3, 2), V_est(k) = [{estimates}] V, 셀마다 새 소자 재시작).")
+        if r.at is not None:
+            window += f" V_read(식 S11): {step['read']['at']}."
     else:
         source = "규칙이 준 값" if r.sweep else "식 S6: from = round(V_est − 0.3, 2), to = from + 0.6 V"
         window = f"스윕: from {step['sweep']['from']}, to {step['sweep']['to']}, step {step['sweep']['step']} ({source})."

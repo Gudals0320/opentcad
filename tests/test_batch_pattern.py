@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import re
 import statistics
@@ -16,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import yaml
-from _pattern_synth import FAILED, STATES, label, make_batch, read_structure, sweep_structure
+from _pattern_synth import AT_FAILED, FAILED, STATES, label, make_batch, read_structure, sweep_structure
 
 from opentcad import batch, cli
 from opentcad.multicell.patterns import codes, pattern_rule, write_pattern_batch
@@ -28,8 +29,10 @@ from opentcad.results.batch_pattern import (
     write_pattern_extraction,
 )
 from opentcad.results.batch_read_check import READ_CHECK_KIND, extract_read_check
+from opentcad.results.extraction import critical_current
 from opentcad.structure import PatternEntry, ReadCheckEntry, StructureError, load_batch
 from opentcad.structure.batch import PATTERN_CONFLICT, READ_CHECK_CONFLICT, READ_CHILD_REJECT
+from opentcad.structure.geometry import cell_geometry
 
 CODES = codes(3, 2)
 P = {code: f"string3-s30-read-{code}" for code in CODES}  # 읽기 자식 구조 이름(레이블은 `.read`)
@@ -52,6 +55,9 @@ def pool(tmp_path_factory) -> Path:
         "sw0": (MACARONI, StringRule(3, (0.0, 0.0, 0.0), 0, name="sw0")),
         "sw2": (MACARONI, StringRule(3, (0.0, 0.0, 0.0), 2, name="sw2")),
         "sw0-p": (MACARONI, StringRule(3, (0.0, 0.0, STATES[1]), 0, name="sw0-p")),
+        "vread-000": (MACARONI, pattern_rule(MACARONI, "000", STATES, name="vread-000", at=(0.59, 0.69))),
+        "vread-001": (MACARONI, pattern_rule(MACARONI, "001", STATES, name="vread-001", at=(0.59, 0.69))),
+        "vread-001-other": (MACARONI, pattern_rule(MACARONI, "001", STATES, name="vread-001-other", at=(0.59, 0.79))),
     }
     for name, (t, r) in extra.items():
         (out / f"{name}.yaml").write_text(string_yaml(t, r), encoding="utf-8")
@@ -67,6 +73,7 @@ def _list(tmp_path: Path, pool: Path, names: list[str], keys: dict) -> Path:
 
 
 PATTERN = {"pattern": {"states": list(STATES)}}
+AT_DIFFERS = "읽기 at이 첫 자식과 다르다"
 ALL = [P[c] for c in CODES]
 R000, SW0 = f"{P['000']}.read", "sw0.idvg"
 
@@ -95,6 +102,9 @@ REJECTIONS = [
     ([P["000"], "part"], _rc(order=[(R000, "part.read")]), "read_check.order.0", "읽기 cells 집합이 다르다"),
     ([P["000"], P["001"]], _rc(order=[(R000, f"{P['001']}.read")]), "read_check.order.0", "두 자식 구조가 다르다: charges.2.conc"),
     ([P["000"]], {"pattern": {"states": list(STATES), "extra": 1}}, "pattern", "모르는 키"),
+    (["vread-000", "vread-001-other"], PATTERN, "pattern.children.1", AT_DIFFERS),
+    (["vread-000", P["001"]], PATTERN, "pattern.children.1", AT_DIFFERS),
+    ([P["000"], "vread-001"], PATTERN, "pattern.children.1", AT_DIFFERS),
 ]
 
 
@@ -112,6 +122,10 @@ def test_pattern_list_accepted_and_summarized(tmp_path, pool, capsys):
     assert spec.pattern == PatternEntry(STATES, True) and spec.read_check is None
     assert cli.main(["check", str(path)]) == 0
     assert "  pattern: 상태 2(0, -1e+19), 읽기 자식 8, judge" in capsys.readouterr().out.splitlines()
+
+
+def test_pattern_list_with_same_at_accepted(tmp_path, pool):
+    assert load_batch(_list(tmp_path, pool, ["vread-000", "vread-001"], PATTERN)).pattern == PatternEntry(STATES)
 
 
 def test_read_check_list_accepted_and_summarized(tmp_path, pool, capsys):
@@ -257,6 +271,114 @@ def test_write_pattern_extraction(tmp_path):
     batch_dir = make_batch(tmp_path, _children({"000": VTH["000"], "100": VTH["100"]}), BLOCK)
     path = write_pattern_extraction(batch_dir)
     assert json.loads(path.read_text(encoding="utf-8")) == extract_pattern(batch_dir)
+
+
+# --- batch-extract: pattern vread(V_read 전류, 식 S11) -------------------------------------------
+
+AT = (0.69, 1.7)  # 1.7 V는 P 셀 일부의 V_th보다 높아 꺼짐 판별 수가 n_high보다 작다
+SWING = 0.1  # 합성 전류의 지수 기울기(V): I = I_crit·exp((V − V_th)/SWING)라 I ≥ I_crit ⇔ V_th ≤ V(식 S11b)
+
+
+def _i_crit(code: str) -> list[float]:
+    """셀 I_crit(정전류법 문턱, 셀 L·W에서)."""
+    s = read_structure(code)
+    return [critical_current(g.L, g.W) for g in (cell_geometry(s, f"wl{k}") for k in range(3))]
+
+
+def _currents(vth: dict[str, list[float]]) -> dict[str, list[list[float]]]:
+    return {code: [[ic * math.exp((v - vth[code][k]) / SWING) for v in AT] for k, ic in enumerate(_i_crit(code))]
+            for code in vth}
+
+
+def _vread_children(vth: dict, currents: dict, at=AT) -> list:
+    return [(read_structure(code, at=at), {f"wl{k}": v for k, v in enumerate(vth[code])},
+             {f"wl{k}": currents[code][k] for k in range(3)}) for code in vth]
+
+
+@pytest.fixture(scope="module")
+def vread_case(tmp_path_factory):
+    currents = _currents(VTH)
+    return currents, extract_pattern(make_batch(tmp_path_factory.mktemp("vread"), _vread_children(VTH, currents), BLOCK))
+
+
+def _state_currents(currents: dict, j: int, s: str, positions) -> list[float]:
+    return [currents[c][k][j] for c in CODES for k in positions if c[k] == s]
+
+
+def test_extract_pattern_vread(vread_case):
+    currents, out = vread_case
+    vread = out["vread"]
+    assert (vread["at"], vread["unit"], out["errors"]) == (list(AT), "A", [])
+    assert [row["i_read"] for row in out["children"]] == [currents[c] for c in CODES]
+    for k, position in enumerate(vread["positions"]):
+        assert position["cell"] == f"wl{k}"
+        for s in ("0", "1"):
+            assert position["i"][s] == [_expected_stats(_state_currents(currents, j, s, [k])) for j in range(len(AT))]
+    for s in ("0", "1"):
+        assert vread["states_summary"][s] == [_expected_stats(_state_currents(currents, j, s, range(3))) for j in range(len(AT))]
+    expected = []
+    for j, v in enumerate(AT):
+        low, high = _state_currents(currents, j, "0", range(3)), _state_currents(currents, j, "1", range(3))
+        on = sum(1 for c in CODES for k in range(3) if c[k] == "0" and VTH[c][k] <= v)  # 식 S11b: V_th ≤ V_read
+        off = sum(1 for c in CODES for k in range(3) if c[k] == "1" and not VTH[c][k] <= v)
+        expected.append({"at": v, "low": 0, "high": 1, "min_low": min(low), "max_high": max(high), "ratio": min(low) / max(high),
+                         "n_low": len(low), "n_low_on": on, "n_high": len(high), "n_high_off": off})
+    assert vread["pairs"] == expected
+    assert [p["n_high_off"] < p["n_high"] for p in vread["pairs"]] == [False, True]  # 1.7 V에서 켜진 P 셀이 있다
+
+
+def test_extract_pattern_vread_independent_of_child_order(tmp_path, vread_case):
+    currents, out = vread_case
+    reordered = extract_pattern(make_batch(tmp_path, _vread_children(dict(reversed(VTH.items())), currents), BLOCK))
+    assert json.dumps(reordered["vread"]).encode() == json.dumps(out["vread"]).encode()
+
+
+def test_extract_pattern_without_at_has_no_vread_keys(doc):
+    assert "vread" not in doc and all("i_read" not in row for row in doc["children"])
+
+
+def test_extract_pattern_vread_nonpositive_and_missing_currents(tmp_path, vread_case):
+    currents = {code: [list(values) for values in rows] for code, rows in vread_case[0].items()}
+    for code in CODES:
+        for k in range(3):
+            if code[k] == "1":
+                currents[code][k][0] = 0.0  # 0.69 V: P 셀 전류 0 → max_high 0
+                currents[code][k][1] = -abs(currents[code][k][1])  # 1.7 V: 음수 → max_high < 0
+    currents["000"][1][0] = None  # 닿지 못한 V_read
+    batch_dir = make_batch(tmp_path, _vread_children(VTH, currents), BLOCK)
+    out = extract_pattern(batch_dir)
+    assert [(p["max_high"] is not None, p["ratio"]) for p in out["vread"]["pairs"]] == [(True, None), (True, None)]
+    rows = {row["code"]: row for row in out["children"]}
+    assert rows["000"]["i_read"][1][0] is None
+    assert f"{rows['000']['label']} wl1 V_read {AT[0]:g} V: {AT_FAILED}" in rows["000"]["errors"]
+    assert out["vread"]["positions"][1]["i"]["0"][0]["n_missing"] == 1
+    json.loads(write_pattern_extraction(batch_dir).read_text(encoding="utf-8"))  # allow_nan=False로 써진다
+    assert "NaN" not in json.dumps(out, allow_nan=False) and "Infinity" not in json.dumps(out, allow_nan=False)
+
+
+def test_extract_pattern_vread_failed_cell_is_null(tmp_path, vread_case):
+    vth = {code: list(values) for code, values in VTH.items()}
+    vth["011"][1] = None
+    out = extract_pattern(make_batch(tmp_path, _vread_children(vth, vread_case[0]), BLOCK))
+    row = next(row for row in out["children"] if row["code"] == "011")
+    assert row["i_read"][1] == [None, None] and row["i_read"][0] == vread_case[0]["011"][0]
+    assert row["label"] == "string3-s30-vread-011.read"  # at이 있으면 생성기 이름이 vread다(multicell/string.md 식 S11)
+    assert f"{row['label']} wl1 V_read {AT[1]:g} V: skipped" in row["errors"]
+
+
+def test_extract_pattern_child_with_other_at_has_null_i_read(tmp_path, vread_case):
+    currents = vread_case[0]
+    children = _vread_children(VTH, currents)
+    other = (0.5, 1.5)
+    children[3] = (read_structure(CODES[3], at=other), children[3][1], children[3][2])
+    children[5] = (read_structure(CODES[5]), children[5][1])  # at 없는 자식
+    out = extract_pattern(make_batch(tmp_path, children, BLOCK))
+    assert out["vread"]["at"] == list(AT)
+    rows = out["children"]
+    assert rows[3]["i_read"] is None and rows[5]["i_read"] is None
+    assert [len([e for e in r["errors"] if e.startswith(f"{r['label']}: 읽기 at이 ")]) for r in rows] == [
+        1 if i in (3, 5) else 0 for i in range(len(rows))]
+    assert out["vread"]["pairs"][0]["n_low"] + out["vread"]["pairs"][0]["n_high"] == 3 * (len(CODES) - 2)
 
 
 # --- batch-extract: read_check, 배치 자식 줄 ---------------------------------------------------

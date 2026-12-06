@@ -145,3 +145,23 @@ def test_write_string_batch(tmp_path: Path, interference: dict | None) -> None:
     assert batch["children"] == ["string3-s30-c1-epe.yaml", "string3-s30-c1-ppe.yaml"]
     assert all((tmp_path / child).is_file() for child in batch["children"])
     assert batch.get("interference") == interference
+
+
+@pytest.mark.parametrize("at", [(0.69, 0.59), (0.5, 0.5), ()])
+def test_read_at_must_ascend(at: tuple[float, ...]) -> None:
+    """식 S11: at은 엄격히 오름차순(빈 목록 포함해 어기면 ValueError)."""
+    rule = s.StringRule(3, (0.0, -1e19, 0.0), 1, read=(1,), at=at)
+    with pytest.raises(ValueError, match="오름차순"):
+        s.string_raw(s.MACARONI, rule)
+
+
+def test_at_only_on_read_rule() -> None:
+    rule = s.StringRule(3, (0.0, -1e19, 0.0), 1, at=(0.5, 0.6))
+    with pytest.raises(ValueError, match="read 규칙"):
+        s.string_raw(s.MACARONI, rule)
+
+
+def test_read_at_name_and_solve() -> None:
+    rule = s.StringRule(3, (0.0, -1e19, 0.0), 1, read=(1,), at=(0.5, 0.6))
+    assert s.rule_name(s.MACARONI, rule) == "string3-s30-vread-epe"
+    assert s.string_raw(s.MACARONI, rule)["solve"][0]["read"]["at"] == ["0.5 V", "0.6 V"]

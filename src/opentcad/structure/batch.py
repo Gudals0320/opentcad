@@ -829,6 +829,7 @@ def _pattern_child_issues(loc: str, structure: Structure, states: tuple[float, .
 def _pattern_options(batch: _BatchFile, children: Sequence[BatchChild]) -> tuple[PatternEntry | None, list[Issue]]:
     """pattern 블록을 검사한다. 위치는 ``pattern``(다른 비교 키와 함께 씀), ``pattern.states``, ``pattern.children.<i>``(자식 번호)다.
 
+    읽기 자식의 ``read.at``(V_read 목록, multicell/string.md 식 S11)은 첫 읽기 자식과 같아야 한다(없음도 같은 값이다).
     기대 패턴 p_k(식 S10a)가 목록에 없어도 거부하지 않는다(추출이 null과 까닭을 낸다).
     """
     block = batch.pattern
@@ -843,6 +844,7 @@ def _pattern_options(batch: _BatchFile, children: Sequence[BatchChild]) -> tuple
         return entry, [Issue("pattern.states", f"states는 {_MAX_STATES}개 이하다(코드 한 자리 = 상태 하나)")]
     issues: list[Issue] = []
     first: dict | None = None
+    first_at: list[float] | None = None
     seen: dict[str, str] = {}
     for i, child in enumerate(children):
         loc = f"pattern.children.{i}"
@@ -850,11 +852,14 @@ def _pattern_options(batch: _BatchFile, children: Sequence[BatchChild]) -> tuple
         issues.extend(problems)
         if child.structure.solve[0].read is None:
             continue
-        view = _pattern_view(child.structure)
+        view, at = _pattern_view(child.structure), child.structure.solve[0].read.at
         if first is None:
-            first = view
-        elif (diff := _first_difference(first, view)) is not None:
-            issues.append(Issue(loc, f"첫 자식과 charges conc·name·solve·device.gate 밖에서 다르다: {diff}"))
+            first, first_at = view, at
+        else:
+            if (diff := _first_difference(first, view)) is not None:
+                issues.append(Issue(loc, f"첫 자식과 charges conc·name·solve·device.gate 밖에서 다르다: {diff}"))
+            if at != first_at:
+                issues.append(Issue(loc, "읽기 at이 첫 자식과 다르다"))
         if code is not None and code in seen:
             issues.append(Issue(loc, f"패턴 '{code}'이 '{seen[code]}'과 겹친다"))
         elif code is not None:

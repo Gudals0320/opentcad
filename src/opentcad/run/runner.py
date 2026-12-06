@@ -50,7 +50,7 @@ from opentcad.results.writer import KIND
 from opentcad.run import extract
 from opentcad.run.device import DeviceInfo, build_device, structure_spec, uses_gmsh
 from opentcad.run.sweep import SolveOutcome, grid, leading_points, ramp
-from opentcad.run.target import find_crossing
+from opentcad.run.target import find_crossing, read_currents
 from opentcad.structure import Structure, mosfet_geometry
 from opentcad.structure.geometry import cell_geometry, word_lines
 
@@ -72,6 +72,8 @@ PASS_STEPS = 4
 PASS_CONTACT = "@pass"
 # 읽기 항목에 ok가 아닌 셀이 있을 때의 항목 failure reason(셀마다의 까닭은 run.json read.results)
 READ = "read"
+# 목표 풀이가 ok가 아닌 셀의 V_read 항목 status(run/target.md 식 T6)
+SKIPPED = "skipped"
 
 
 class _PassStepFailed(Exception):
@@ -167,7 +169,13 @@ def _segments(entry) -> list[dict] | None:
 
 
 def _read_declaration(entry) -> dict:
-    """run.json 읽기 항목 선언(format.md "셀 읽기(read)"): 스윕 키는 모두 null이고 ``read``에 셀과 시작 전압이 있다."""
+    """run.json 읽기 항목 선언(format.md "셀 읽기(read)"): 스윕 키는 모두 null이고 ``read``에 셀과 시작 전압이 있다.
+
+    V_read 목록(구조 파일 ``read.at``)이 있을 때만 ``read.at``을 더한다(없으면 바이트 그대로).
+    """
+    read = {"cells": list(entry.read.cells), "start": list(entry.read.start)}
+    if entry.read.at is not None:
+        read["at"] = list(entry.read.at)
     return {
         "name": entry.name,
         "contact": None,
@@ -177,7 +185,7 @@ def _read_declaration(entry) -> dict:
         "n_requested": None,
         "bias": dict(entry.bias) if entry.bias else None,
         "segments": None,
-        "read": {"cells": list(entry.read.cells), "start": list(entry.read.start)},
+        "read": read,
     }
 
 
@@ -584,7 +592,8 @@ class _Run:
 
         점 0은 스윕과 같이 모든 전극 0 V로 열평형 해를 되돌려 풀어 필드와 함께 저장한다. 그 뒤 셀마다 ``_read_cell``이 새 소자에서 읽고,
         평가점은 셀 차례로 점 1부터 이어 센다. 한 셀이 실패해도 나머지 셀을 읽고, ok가 아닌 셀이 있으면 항목이 failure reason ``read``로
-        실패한다. 셀마다 새 소자라 셀 결과는 읽는 차례와 무관하고, 벽시계·스레드 수는 입력이 아니다(run/target.md "셀마다 재시작").
+        실패한다. V_read 항목(``at``)이 ok·skipped가 아니어도 항목이 같은 reason으로 실패하고 details에 ``at: [{cell, bias}]``을 더한다
+        (run/target.md 식 T6). 셀마다 새 소자라 셀 결과는 읽는 차례와 무관하고, 벽시계·스레드 수는 입력이 아니다(run/target.md "셀마다 재시작").
         다음 solve 항목은 H-10b 재시작 뒤 스윕과 같이 보관한 0 V 열평형 해를 되돌려 점 0부터 푼다.
         """
         name = entry.name
@@ -604,8 +613,14 @@ class _Run:
         for k in range(len(entry.read.cells)):
             results.append(self._read_cell(entry, k, 1 + sum(r["n_points"] for r in results)))
         failed = [r["cell"] for r in results if r["status"] != "ok"]
-        if failed:
-            self._fail_sweep(name, {**_failure(READ), "details": {"cells": failed}}, results)
+        at_failed = [
+            {"cell": r["cell"], "bias": a["bias"]} for r in results for a in r.get("at", ()) if a["status"] not in ("ok", SKIPPED)
+        ]
+        if failed or at_failed:
+            details: dict = {"cells": failed}
+            if at_failed:
+                details["at"] = at_failed
+            self._fail_sweep(name, {**_failure(READ), "details": details}, results)
         else:
             self._finish(name, "ok", None, results)
         if results[-1]["status"] == EQUILIBRIUM_AT_GATE:
@@ -622,6 +637,9 @@ class _Run:
         고르는 전압마다 ``ramp``로 옮겨 drain 전류를 잰다. 평가점마다 iv 행(필드 없음)과 그 점 번호의 solver_log 행을 쓴다.
         점 번호는 그 평가점에 닿아 수렴한 시도에만 붙인다(닿지 못한 시도의 번호가 다음 셀의 첫 평가점 번호와 겹치지 않게).
         I_crit는 그 셀의 기하(``cell_geometry``)에서 정한다.
+        V_read 목록(``read.at``)이 있으면 목표 풀이가 ok일 때만 같은 소자에서 마지막 평가 전압부터 at 차례로 옮겨 drain 전류를 잰다
+        (run/target.md 식 T6, ``read_currents``). 그 시도는 solver_log에만 point 빈 칸으로 남고 iv 행·점 번호는 없다.
+        목표 풀이가 ok가 아니면 모든 at 항목이 ``skipped``다.
         """
         name, cell, start = entry.name, entry.read.cells[k], entry.read.start[k]
         fixed = dict(entry.bias)
@@ -629,10 +647,15 @@ class _Run:
         g = cell_geometry(self.structure, cell)
         i_crit = extraction.critical_current(g.L, g.W)
         n_points = 0
+        at = entry.read.at
 
-        def result(status: str, failure: dict | None) -> dict:
+        def result(status: str, failure: dict | None, currents: list[dict] | None = None) -> dict:
             points = [first, first + n_points - 1] if n_points else None
-            return {"cell": cell, "status": status, "i_crit": i_crit, "points": points, "n_points": n_points, "failure": failure}
+            out = {"cell": cell, "status": status, "i_crit": i_crit, "points": points, "n_points": n_points, "failure": failure}
+            if at is not None:  # 식 T6: 목표 풀이가 ok가 아니면 V_read를 재지 않는다
+                skipped = [{"bias": v, "status": SKIPPED, "i_drain": None, "failure": None} for v in at]
+                out["at"] = skipped if currents is None else currents
+            return out
 
         passes = {c: v for c, v in fixed.items() if types[c] == "oxide" and c != cell}
         stage = self._restart_at(name, cell, start, passes)
@@ -686,7 +709,24 @@ class _Run:
 
         found = find_crossing(evaluate, start, store(start), i_crit)
         failure = found.failure if ramp_failure is None else {**found.failure, "details": ramp_failure}
-        return result(found.status, failure)
+        if at is None or found.status != "ok":
+            return result(found.status, failure)
+
+        def ramp_to(v_from: float, v: float):
+            """식 T6의 한 걸음: 셀 전극을 v_from에서 v로 옮긴다(모든 시도 point 빈 칸). 닿으면 drain 전류도 돌려준다."""
+            moved = ramp(
+                solve_at,
+                v_from,
+                [v],
+                min_step=self.solver.min_step,
+                max_retries=self.solver.max_retries,
+                first_point=0,
+                log=lambda point, bias, step, outcome: self._record(name, None, cell, bias, step, outcome),
+                on_point=lambda point, value: None,
+            )
+            return moved, extract.currents(self.ds, self.info)[drain][2] if moved.status == "ok" else None
+
+        return result(found.status, failure, read_currents(ramp_to, voltage, at))
 
     def _ramp_bias(self, sweep: str, bias: dict[str, float], labeled: bool = True):
         """D-10: 고정 바이어스를 선언 순서대로 전극마다 0 V에서 올린다. 모두 닿으면 None, 실패하면 그 ``RampResult``.

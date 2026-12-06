@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import test_runner_read
-from test_runner_read import N_NODES, READ3, _writer, synthetic_points, write_read_run
+from test_runner_read import AT, N_NODES, READ3, _writer, read3_at, synthetic_current, synthetic_points, write_read_run
 
 from opentcad import pipeline
 from opentcad.report import build_report
@@ -61,12 +61,8 @@ def _fill_run_meta(run_dir: Path, structure) -> None:
     path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-@pytest.fixture(scope="module")
-def read_run(tmp_path_factory) -> tuple[Path, list[dict], str]:
-    """셀 셋 중 가운데 셀이 재시작 실패인 읽기 실행 폴더와 셀 결과, 실패 셀 이름. extract·verify·report까지 쓴다."""
-    structure = load_structure(READ3)
-    failed = structure.solve[0].read.cells[1]
-    run_dir = tmp_path_factory.mktemp("read") / "run"
+def _make_run(run_dir: Path, structure, failed: str) -> list[dict]:
+    """가운데 셀(`failed`)이 재시작 실패인 합성 읽기 실행 폴더를 쓰고 셀 결과를 돌려준다. extract·verify·report까지 쓴다."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(test_runner_read, "_region", _triangle_region)
         results = write_read_run(run_dir, structure, failed=frozenset({failed}))
@@ -74,7 +70,37 @@ def read_run(tmp_path_factory) -> tuple[Path, list[dict], str]:
     write_extraction(run_dir)
     write_verify(run_dir, run_cards(run_dir))
     build_report(run_dir)
-    return run_dir, results, failed
+    return results
+
+
+@pytest.fixture(scope="module")
+def read_run(tmp_path_factory) -> tuple[Path, list[dict], str]:
+    """셀 셋 중 가운데 셀이 재시작 실패인 읽기 실행 폴더와 셀 결과, 실패 셀 이름."""
+    structure = load_structure(READ3)
+    failed = structure.solve[0].read.cells[1]
+    run_dir = tmp_path_factory.mktemp("read") / "run"
+    return run_dir, _make_run(run_dir, structure, failed), failed
+
+
+@pytest.fixture(scope="module")
+def read_at_run(tmp_path_factory) -> tuple[Path, list[dict], str, str]:
+    """V_read 목록(`read.at`)이 있는 읽기 실행. 가운데 셀은 재시작 실패(at 전부 skipped), 첫 셀의 둘째 V_read는 max_retries로 바꾼
+    사본(스윕 failure도 같은 꼴)이다. extract·verify·report까지 다시 쓴다. (실행 폴더, 셀 결과, 재시작 실패 셀, at 실패 셀)."""
+    structure = read3_at()
+    first, failed = structure.solve[0].read.cells[:2]
+    run_dir = tmp_path_factory.mktemp("read-at") / "run"
+    _make_run(run_dir, structure, failed)
+    path = run_dir / "run.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    sweep = meta["sweeps"][0]
+    entry = next(r for r in sweep["read"]["results"] if r["cell"] == first)["at"][1]
+    entry |= {"status": "max_retries", "i_drain": None, "failure": {"reason": "max_retries", "last_converged_bias": 0.0}}
+    sweep["failure"]["details"]["at"] = [{"cell": first, "bias": entry["bias"]}]
+    path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_extraction(run_dir)
+    write_verify(run_dir, run_cards(run_dir))
+    build_report(run_dir)
+    return run_dir, sweep["read"]["results"], failed, first
 
 
 def _extract(run_dir: Path) -> dict:
@@ -160,3 +186,49 @@ def test_읽기_실패_문구는_실패_셀을_적는다(read_run):
     (sweep,) = load_run(run_dir).meta["sweeps"]
 
     assert pipeline.failure_reason(sweep) == f"{runner.READ}({failed})"
+
+
+def _header_count(run_dir: Path) -> int:
+    html = (run_dir / "report.html").read_text(encoding="utf-8")
+    section = re.search(r'<section id="reads">(.*?)</section>', html, re.S).group(1)
+    return re.search(r"<thead>(.*?)</thead>", section, re.S).group(1).count("<th>")
+
+
+def test_at가_있는_셀_읽기는_extract에_V_read_전류와_까닭을_적는다(read_at_run):
+    run_dir, results, failed, first = read_at_run
+    entry = read3_at().solve[0]
+    cells = _extract(run_dir)["reads"][entry.name]["cells"]
+    by_cell = {c["cell"]: c for c in cells}
+    start = dict(zip(entry.read.cells, entry.read.start, strict=True))
+
+    current = synthetic_current(start[first], next(r["i_crit"] for r in results if r["cell"] == first))
+    assert by_cell[first]["at"][0] == {"bias": entry.read.at[0], "i_drain": current(entry.read.at[0])}
+    assert by_cell[first]["at"][1] == {"bias": entry.read.at[1], "error": "max_retries"}
+    assert by_cell[failed]["at"] == [{"bias": v, "error": "skipped"} for v in entry.read.at]
+    assert all(len(c["at"]) == len(entry.read.at) for c in cells)
+
+
+def test_at가_없는_실행의_extract_셀에는_at_키가_없다(read_run):
+    run_dir, _, _ = read_run
+
+    assert all("at" not in c for read in _extract(run_dir)["reads"].values() for c in read["cells"])
+
+
+def test_리포트_셀_읽기_표는_V_read마다_칸_하나를_더하고_까닭을_적는다(read_run, read_at_run):
+    plain_dir, _, _ = read_run
+    at_dir, _, _, first = read_at_run
+    html = (at_dir / "report.html").read_text(encoding="utf-8")
+
+    assert _header_count(at_dir) == _header_count(plain_dir) + len(AT)
+    for v in read3_at().solve[0].read.at:
+        assert f"I_d @ {v:g} V" in html
+    row = re.search(rf'<tr[^>]*><th scope="row">{first}.*?</tr>', html, re.S).group(0)
+    assert "max_retries" in row and row.count('<td class="num">') == 3 + len(AT)
+
+
+def test_읽기_실패_문구는_닿지_못한_V_read를_셀과_함께_적는다(read_at_run):
+    run_dir, _, failed, first = read_at_run
+    (sweep,) = load_run(run_dir).meta["sweeps"]
+    bias = read3_at().solve[0].read.at[1]
+
+    assert pipeline.failure_reason(sweep) == f"{runner.READ}({failed}, {first}@{bias:g} V)"

@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 
 from opentcad import cli
 from opentcad.multicell.string import MACARONI, StringRule, string_yaml
@@ -22,8 +24,10 @@ from opentcad.results import RunWriter, load_run
 from opentcad.results.extraction import critical_current, threshold_voltage
 from opentcad.results.writer import SWEEP_DECLARATION_KEYS
 from opentcad.run import runner
+from opentcad.run.sweep import SolveOutcome
 from opentcad.run.target import SETTINGS, TargetResult, find_crossing
 from opentcad.structure import Structure, load_structure
+from opentcad.structure.validate import validate_structure
 from opentcad.structure.geometry import cell_geometry
 
 READ3 = Path(__file__).resolve().parent / "data" / "multicell" / "string3-read.yaml"
@@ -100,17 +104,20 @@ def _i_crit(structure: Structure, cell: str) -> float:
     return critical_current(g.L, g.W)
 
 
-def synthetic_points(start: float, i_crit: float) -> TargetResult:
-    """합성 I(V)에 목표 풀이를 돌린 평가점(실행이 저장하는 것과 같은 꼴).
-
-    x = V − (start + MARGIN)에서 log10(I/I_crit) = x/S · (1 − κ x/2), S = ``SETTINGS.slope``: V_th = start + MARGIN이고 근에서
-    f″/f′ = −κ인 오목 곡선이다(|x| < 1/κ에서 단조 증가).
-    """
+def synthetic_current(start: float, i_crit: float):
+    """합성 I(V). x = V − (start + MARGIN)에서 log10(I/I_crit) = x/S · (1 − κ x/2), S = ``SETTINGS.slope``: V_th = start + MARGIN이고
+    근에서 f″/f′ = −κ인 오목 곡선이다(|x| < 1/κ에서 단조 증가)."""
 
     def current(v: float) -> float:
         x = v - start - MARGIN
         return i_crit * 10.0 ** (x / SETTINGS.slope * (1.0 - KAPPA * x / 2.0))
 
+    return current
+
+
+def synthetic_points(start: float, i_crit: float) -> TargetResult:
+    """합성 I(V)(``synthetic_current``)에 목표 풀이를 돌린 평가점(실행이 저장하는 것과 같은 꼴)."""
+    current = synthetic_current(start, i_crit)
     return find_crossing(current, start, current(start), i_crit)
 
 
@@ -118,7 +125,9 @@ def write_read_run(path: Path, structure: Structure, failed: frozenset[str] = fr
     """읽기 항목 하나(``structure.solve[0]``)의 합성 실행 폴더를 쓰고 셀 결과 목록을 돌려준다(DEVSIM 없음).
 
     점 0(필드 포함) 뒤 셀마다 ``synthetic_points``의 평가점을 이어 쓴다. ``failed``의 셀은 재시작 실패(평가점 없음)로 쓴다.
+    읽기에 V_read 목록(``read.at``)이 있으면 셀 결과에 ``at``을 더한다: 성공 셀은 합성 곡선 전류, 실패 셀은 skipped(iv 행 없음).
     """
+    at = structure.solve[0].read.at
     entry = structure.solve[0]
     drain, source = structure.device.drain, structure.device.source
     zero = {c.name: 0.0 for c in structure.contacts}
@@ -137,12 +146,17 @@ def write_read_run(path: Path, structure: Structure, failed: frozenset[str] = fr
         if cell in failed:
             reason = runner.EQUILIBRIUM_AT_GATE
             result |= {"status": reason, "points": None, "n_points": 0, "failure": {"reason": reason, "details": {}}}
+            if at is not None:
+                result["at"] = [{"bias": v, "status": runner.SKIPPED, "i_drain": None, "failure": None} for v in at]
         else:
             found = synthetic_points(start, result["i_crit"])
             for k, (v, i_d) in enumerate(found.points):
                 add(point + k, {**zero, **entry.bias, cell: v}, i_d, {})
             n = len(found.points)
             result |= {"status": found.status, "points": [point, point + n - 1], "n_points": n, "failure": found.failure}
+            if at is not None:
+                current = synthetic_current(start, result["i_crit"])
+                result["at"] = [{"bias": v, "status": "ok", "i_drain": current(v), "failure": None} for v in at]
             point += n
         results.append(result)
     bad = [r["cell"] for r in results if r["status"] != "ok"]
@@ -219,6 +233,131 @@ def test_스윕_항목에는_read_키가_없고_셀_결과를_받지_않는다(t
     (meta,) = load_run(tmp_path / "run").meta["sweeps"]
     assert "read" not in meta
     assert meta["contact"] == gate
+
+
+# V_read 목록(read.at, run/target.md 식 T6): string3-read.yaml 셀 시작(−0.69·1.46 V) 사이의 엄격한 오름차순
+AT = ["0.6 V", "0.7 V"]
+
+
+def read3_at() -> Structure:
+    data = yaml.safe_load(READ3.read_text(encoding="utf-8"))
+    data["solve"][0]["read"]["at"] = AT
+    return validate_structure(data, READ3.name)
+
+
+def test_읽기_항목_선언에_at은_있을_때만_있다():
+    plain, with_at = (runner._read_declaration(s.solve[0]) for s in (load_structure(READ3), read3_at()))
+    entry = read3_at().solve[0]
+    assert "at" not in plain["read"]
+    assert with_at["read"] == {"cells": entry.read.cells, "start": entry.read.start, "at": entry.read.at}
+    assert {k: v for k, v in with_at.items() if k != "read"} == {k: v for k, v in plain.items() if k != "read"}
+
+
+def test_V_read_결과가_writer에서_reader로_왕복하고_iv_행은_그대로다(tmp_path):
+    structure = read3_at()
+    entry = structure.solve[0]
+    failed = entry.read.cells[1]
+
+    results = write_read_run(tmp_path / "at", structure, failed=frozenset({failed}))
+    write_read_run(tmp_path / "plain", load_structure(READ3), failed=frozenset({failed}))
+
+    run, plain = load_run(tmp_path / "at"), load_run(tmp_path / "plain")
+    (meta,), (plain_meta,) = run.meta["sweeps"], plain.meta["sweeps"]
+    assert meta["read"] == {"cells": entry.read.cells, "start": entry.read.start, "at": entry.read.at, "results": results}
+    assert "at" not in plain_meta["read"] and all("at" not in r for r in plain_meta["read"]["results"])
+    by_cell = {r["cell"]: r for r in meta["read"]["results"]}
+    assert [a["status"] for a in by_cell[failed]["at"]] == [runner.SKIPPED] * len(AT)
+    for cell, start in zip(entry.read.cells, entry.read.start, strict=True):
+        if cell != failed:
+            current = synthetic_current(start, by_cell[cell]["i_crit"])
+            assert [(a["bias"], a["i_drain"]) for a in by_cell[cell]["at"]] == [(v, current(v)) for v in entry.read.at]
+    # V_read는 iv 행·점 번호를 만들지 않는다: 행 수·n_converged가 at 없는 실행과 같다
+    sweep, plain_sweep = run.sweeps[entry.name], plain.sweeps[entry.name]
+    assert meta["n_converged"] == plain_meta["n_converged"]
+    assert sweep.columns["point"].tolist() == plain_sweep.columns["point"].tolist()
+
+
+class _Finished:
+    """``_run_read``이 쓰는 writer 메서드만 가진 기록기(점은 버리고 항목 닫기만 남긴다)."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def add_point(self, *args) -> None:
+        pass
+
+    def finish_sweep(self, name: str, status: str, failure: dict | None = None, read_results: list[dict] | None = None) -> None:
+        self.calls.append((name, status, failure, read_results))
+
+
+def _cell(cell: str, status: str, at: list[float] | None = None, at_status: tuple[str, ...] = ()) -> dict:
+    """가짜 ``_read_cell`` 결과(format.md "셀 읽기(read)" 꼴). at 항목은 at_status 차례."""
+    out = {"cell": cell, "status": status, "i_crit": 1e-7, "points": None, "n_points": 0,
+           "failure": None if status == "ok" else {"reason": status, "bias": 0.0}}
+    if at is not None:
+        out["at"] = [
+            {"bias": v, "status": s, "i_drain": 1e-6 if s == "ok" else None,
+             "failure": None if s in ("ok", runner.SKIPPED) else {"reason": s, "last_converged_bias": 0.0}}
+            for v, s in zip(at, at_status, strict=True)
+        ]
+    return out
+
+
+def run_read_with(monkeypatch, structure: Structure, cells: list[dict]) -> tuple[bool, bool, str, dict | None, list[dict]]:
+    """가짜 ``_read_cell``(셀 결과 ``cells``)로 진짜 ``_run_read``를 돌린다(DEVSIM 없음).
+
+    (이어 풀 수 있는지, 실행 failed, 항목 status, 항목 failure, 셀 결과)를 돌려준다.
+    """
+    run = runner._Run(None, structure, Path("."), "", mesh="base", role="primary", parallel={})
+    run.info = SimpleNamespace(contacts=[c.name for c in structure.contacts], device="device")
+    run.state = {}
+    run.writer = _Finished()
+    run._solve = lambda maximum_iterations: SolveOutcome(converged=True, iterations=1)
+    run._record = lambda *args: None
+    run._read_cell = lambda entry, k, first: cells[k]
+    monkeypatch.setattr(runner, "set_bias", lambda *args: None)
+    for name in ("restore_solution", "currents", "fields"):
+        monkeypatch.setattr(runner.extract, name, lambda *args: {})
+    proceed = run._run_read(structure.solve[0])
+    ((_, status, failure, results),) = run.writer.calls
+    return proceed, run.failed, status, failure, results
+
+
+def test_V_read_실패만_있어도_항목이_실패하고_details에_at이_남는다(monkeypatch):
+    structure = read3_at()
+    entry = structure.solve[0]
+    at, (c0, c1, c2) = entry.read.at, entry.read.cells
+    cells = [_cell(c0, "ok", at, ("ok", "ok")), _cell(c1, "ok", at, ("ok", "min_step")), _cell(c2, "ok", at, ("max_retries", "ok"))]
+
+    proceed, failed, status, failure, results = run_read_with(monkeypatch, structure, cells)
+
+    assert (proceed, failed, status, results) == (True, True, "failed", cells)
+    assert failure == {**runner._failure(runner.READ), "details": {"cells": [], "at": [{"cell": c1, "bias": at[1]}, {"cell": c2, "bias": at[0]}]}}
+
+
+def test_skipped_V_read는_실패로_세지_않는다(monkeypatch):
+    structure = read3_at()
+    entry = structure.solve[0]
+    at, (c0, c1, c2) = entry.read.at, entry.read.cells
+    skipped = (runner.SKIPPED,) * len(at)
+    cells = [_cell(c0, "solve_failed", at, skipped), _cell(c1, "ok", at, ("ok", "ok")), _cell(c2, "ok", at, ("ok", "ok"))]
+
+    _, failed, status, failure, _ = run_read_with(monkeypatch, structure, cells)
+
+    assert (failed, status) == (True, "failed")
+    assert failure["details"] == {"cells": [c0]}
+
+    ok = [_cell(c, "ok", at, ("ok", "ok")) for c in entry.read.cells]
+    assert run_read_with(monkeypatch, structure, ok)[1:4] == (False, "ok", None)
+
+
+def test_at이_없으면_실패_규칙과_details가_그대로다(monkeypatch):
+    structure = load_structure(READ3)
+    c0, c1, c2 = structure.solve[0].read.cells
+
+    assert run_read_with(monkeypatch, structure, [_cell(c, "ok") for c in (c0, c1, c2)])[1:4] == (False, "ok", None)
+    _, failed, status, failure, _ = run_read_with(monkeypatch, structure, [_cell(c0, "ok"), _cell(c1, "max_points"), _cell(c2, "ok")])
+    assert (failed, status, failure) == (True, "failed", {**runner._failure(runner.READ), "details": {"cells": [c1]}})
 
 
 @pytest.mark.slow

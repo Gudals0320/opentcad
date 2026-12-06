@@ -2,6 +2,7 @@
 
 템플릿은 MACARONI(간격만 바꾼 dataclasses.replace), 선택 셀은 P(-1e19), 스윕은 식 S6(sweep_window).
 M3 읽기 자식(식 S9)과 목록 셋(read_check, pattern 판정·부분)도 같이 만든다(multicell.patterns).
+V_read 자식(식 S11)과 목록 둘(WL 3 SEQ V_read, WL 6 × 상태 2 64패턴)도 만든다. V_read 값과 근거는 string.md 표 V-1.
 `--check`는 쓰지 않고, 커밋된 파일과 바이트가 다르면 종료 1(줄바꿈은 LF로 맞춰 비교: Windows autocrlf 체크아웃 대비).
 유도: src/opentcad/multicell/string.md.
 """
@@ -63,7 +64,7 @@ def render() -> dict[str, str]:
     return out
 
 
-CHILDREN: list[str] = list(render())
+CHILDREN: list[str] = [name for name, _, _ in specs()]  # 렌더는 main()에서(import 비용 R14)
 
 
 def _read_rule(
@@ -89,6 +90,17 @@ PATTERN_CODES: list[str] = codes(3, len(STATES))  # 판정 목록 64 자식(코�
 PATTERN_CHILDREN: list[str] = [f"string3-s30-read-{c}" for c in PATTERN_CODES]
 READ_CHILDREN: list[str] = [*READ_SPECS, *PATTERN_CHILDREN]  # 읽기 자식 전부(대조 7 + 판정 64)
 
+# V_read 상수(값과 근거는 string.md 표 V-1)
+STATES2 = (0.0, -1e19)  # WL 6 목록 상태 0(지움)·1(P)
+VREAD_WL1 = (1.70, 1.85, 2.00)
+VREAD_SEQ = (-0.0786, 0.6343, 1.3474)
+VREAD_WL6 = (0.59, 0.69, 0.79)
+WL6_CODES: list[str] = codes(6, len(STATES2))
+VREAD_WL1_CHILD = "string1-s30-vread-p"
+VREAD_SEQ_CHILDREN: list[str] = [f"string3-s30-vread-{c}" for c in SEQ]
+VREAD_WL6_CHILDREN: list[str] = [f"string6-s30-vread-{c}" for c in WL6_CODES]
+VREAD_CHILDREN: list[str] = [VREAD_WL1_CHILD, *VREAD_SEQ_CHILDREN, *VREAD_WL6_CHILDREN]  # V_read 자식 전부(1 + 16 + 64)
+
 
 def render_reads() -> dict[str, str]:
     """읽기 자식 이름 -> YAML 문자열(대조 7 + 판정 64)."""
@@ -97,6 +109,18 @@ def render_reads() -> dict[str, str]:
         rule = pattern_rule(MACARONI, code, STATES)
         out[rule_name(MACARONI, rule)] = string_yaml(MACARONI, rule)
     assert list(out)[len(READ_SPECS):] == PATTERN_CHILDREN
+    return out
+
+
+def render_vreads() -> dict[str, str]:
+    """V_read 자식 이름 -> YAML 문자열(WL1 1 + SEQ 16 + WL6 64, 식 S11)."""
+    wl1 = pattern_rule(MACARONI, "3", STATES, name=VREAD_WL1_CHILD, at=VREAD_WL1)
+    out = {VREAD_WL1_CHILD: string_yaml(MACARONI, wl1)}
+    for states, code_list, at in ((STATES, SEQ, VREAD_SEQ), (STATES2, WL6_CODES, VREAD_WL6)):
+        for code in code_list:
+            rule = pattern_rule(MACARONI, code, states, at=at)
+            out[rule_name(MACARONI, rule)] = string_yaml(MACARONI, rule)
+    assert list(out) == VREAD_CHILDREN
     return out
 
 
@@ -170,19 +194,27 @@ def render_lists() -> dict[str, str]:
         out[doc["name"]] = head + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
     head, text = _read_check_list()
     out["string-read-check"] = head + text
-    for name, code_list, judge, head in (
-        ("string-patterns", PATTERN_CODES, True,
+    for name, code_list, states, at, judge, head in (
+        ("string-patterns", PATTERN_CODES, STATES, None, True,
          "# 패턴 판정 목록(SM3-2 판정 64패턴 = WL 3 × 상태 4, make_strings.py 생성). 실행은 tests/multicell/test_sm3.py.\n"),
-        ("string-patterns-seq", list(SEQ), False,
+        ("string-patterns-seq", list(SEQ), STATES, None, False,
          "# 패턴 부분 목록(SM3-3 병렬 = 순차 대조용 16패턴, 판정 목록과 같은 자식 파일, make_strings.py 생성). "
          "실행은 tests/multicell/test_sm3.py.\n"),
+        ("string-patterns-seq-vread", list(SEQ), STATES, VREAD_SEQ, False,
+         "# 패턴 부분 목록 V_read판(WL 3 SEQ 16패턴, 읽기 자식마다 V_read 전류 at, 판정 없음, make_strings.py 생성). "
+         "V_read 값은 string.md 표 V-1.\n"),
+        ("string6-patterns", WL6_CODES, STATES2, VREAD_WL6, False,
+         "# 패턴 목록 WL 6 × 상태 2(0, -1e19) 64패턴(읽기 자식마다 V_read 전류 at, 판정 없음, make_strings.py 생성). "
+         "V_read 값은 string.md 표 V-1.\n"),
     ):
         out[name] = head + _written(
-            lambda d, n=name, c=code_list, j=judge: write_pattern_batch(d, MACARONI, c, STATES, name=n, judge=j))
+            lambda d, n=name, c=code_list, st=states, a=at, j=judge: write_pattern_batch(
+                d, MACARONI, c, st, name=n, judge=j, at=a))
     return out
 
 
-LISTS: list[str] = list(render_lists())  # 목록 파일 이름(자식이 아님)
+LISTS: list[str] = ["string-spacing", "string-wl5", "string-wl8-cells", "string-read-check", "string-patterns",
+                    "string-patterns-seq", "string-patterns-seq-vread", "string6-patterns"]  # 목록 파일 이름(자식이 아님)
 
 
 def main() -> int:
@@ -190,7 +222,9 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="쓰지 않고 커밋된 파일과 비교, 다르면 종료 1")
     args = parser.parse_args()
     stale = []
-    for name, text in {**render(), **render_reads(), **render_lists()}.items():
+    lists = render_lists()
+    assert list(lists) == LISTS
+    for name, text in {**render(), **render_reads(), **render_vreads(), **lists}.items():
         path = HERE / f"{name}.yaml"
         data = text.encode("utf-8")
         if args.check:

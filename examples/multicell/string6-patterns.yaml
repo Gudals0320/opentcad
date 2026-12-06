@@ -1,0 +1,73 @@
+# 패턴 목록 WL 6 × 상태 2(0, -1e19) 64패턴(읽기 자식마다 V_read 전류 at, 판정 없음, make_strings.py 생성). V_read 값은 string.md 표 V-1.
+batch_version: 1
+name: string6-patterns
+children:
+- string6-s30-vread-000000.yaml
+- string6-s30-vread-000001.yaml
+- string6-s30-vread-000010.yaml
+- string6-s30-vread-000011.yaml
+- string6-s30-vread-000100.yaml
+- string6-s30-vread-000101.yaml
+- string6-s30-vread-000110.yaml
+- string6-s30-vread-000111.yaml
+- string6-s30-vread-001000.yaml
+- string6-s30-vread-001001.yaml
+- string6-s30-vread-001010.yaml
+- string6-s30-vread-001011.yaml
+- string6-s30-vread-001100.yaml
+- string6-s30-vread-001101.yaml
+- string6-s30-vread-001110.yaml
+- string6-s30-vread-001111.yaml
+- string6-s30-vread-010000.yaml
+- string6-s30-vread-010001.yaml
+- string6-s30-vread-010010.yaml
+- string6-s30-vread-010011.yaml
+- string6-s30-vread-010100.yaml
+- string6-s30-vread-010101.yaml
+- string6-s30-vread-010110.yaml
+- string6-s30-vread-010111.yaml
+- string6-s30-vread-011000.yaml
+- string6-s30-vread-011001.yaml
+- string6-s30-vread-011010.yaml
+- string6-s30-vread-011011.yaml
+- string6-s30-vread-011100.yaml
+- string6-s30-vread-011101.yaml
+- string6-s30-vread-011110.yaml
+- string6-s30-vread-011111.yaml
+- string6-s30-vread-100000.yaml
+- string6-s30-vread-100001.yaml
+- string6-s30-vread-100010.yaml
+- string6-s30-vread-100011.yaml
+- string6-s30-vread-100100.yaml
+- string6-s30-vread-100101.yaml
+- string6-s30-vread-100110.yaml
+- string6-s30-vread-100111.yaml
+- string6-s30-vread-101000.yaml
+- string6-s30-vread-101001.yaml
+- string6-s30-vread-101010.yaml
+- string6-s30-vread-101011.yaml
+- string6-s30-vread-101100.yaml
+- string6-s30-vread-101101.yaml
+- string6-s30-vread-101110.yaml
+- string6-s30-vread-101111.yaml
+- string6-s30-vread-110000.yaml
+- string6-s30-vread-110001.yaml
+- string6-s30-vread-110010.yaml
+- string6-s30-vread-110011.yaml
+- string6-s30-vread-110100.yaml
+- string6-s30-vread-110101.yaml
+- string6-s30-vread-110110.yaml
+- string6-s30-vread-110111.yaml
+- string6-s30-vread-111000.yaml
+- string6-s30-vread-111001.yaml
+- string6-s30-vread-111010.yaml
+- string6-s30-vread-111011.yaml
+- string6-s30-vread-111100.yaml
+- string6-s30-vread-111101.yaml
+- string6-s30-vread-111110.yaml
+- string6-s30-vread-111111.yaml
+pattern:
+  states:
+  - 0.0
+  - -1.0e+19
+  judge: false

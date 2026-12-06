@@ -378,6 +378,13 @@ def _extraction_section(run: Run, data: MosfetFigureData, cards: list[dict]) -> 
             f"</table>\n</div>\n</section>")
 
 
+def _at_cell(entry: dict | None) -> str:
+    """셀 읽기 표의 V_read 칸: 전류, 닿지 못했으면 그 까닭(extract.json `reads` 셀의 `at` 항목), 항목에 없는 V_read는 -."""
+    if entry is None:
+        return "-"
+    return _esc(entry["error"]) if "error" in entry else _sci(entry["i_drain"])
+
+
 def _reads_section(run: Run, data: MosfetFigureData) -> str:
     """읽기 실행의 "셀 읽기" 표 절(셀마다 한 행). V_th는 extract.json `reads`, 상태·평가점 수는 run.json에서 읽는다.
     `reads`가 없으면(스윕 실행) 빈 문자열이다."""
@@ -385,6 +392,7 @@ def _reads_section(run: Run, data: MosfetFigureData) -> str:
     if not reads:
         return ""
     rows = []
+    at_biases = sorted({v for decl in run.meta["sweeps"] if decl["name"] in reads for v in decl["read"].get("at", ())})
     for decl in run.meta["sweeps"]:
         if decl["name"] not in reads:
             continue
@@ -392,14 +400,18 @@ def _reads_section(run: Run, data: MosfetFigureData) -> str:
             kind, label = STATUS_LABEL[result["status"] == "ok"]
             vth = cell["vth"]
             note = "" if result["status"] == "ok" else f"<small>{_esc(result['status'])}</small>"
+            by_bias = {a["bias"]: a for a in cell.get("at", ())}
+            at_cells = "".join(
+                f'<td class="num">{_at_cell(by_bias.get(v))}</td>' for v in at_biases)
             rows.append(
                 f'<tr class="{kind if kind == "fail" else ""}"><th scope="row">{_esc(cell["cell"])}<small>{_esc(decl["name"])}</small></th>'
                 f'<td class="num">{_sci(cell["i_crit"])}</td>'
                 f'<td class="num">{_num(vth["value"]) if "error" not in vth else _esc(vth["error"])}</td>'
-                f'<td class="num">{result["n_points"]}</td><td>{_badge(kind, label)}{note}</td></tr>')
+                f'<td class="num">{result["n_points"]}</td>{at_cells}<td>{_badge(kind, label)}{note}</td></tr>')
     body = "\n".join(rows)
+    at_heads = "".join(f"<th>I_d @ {v:g} V ({_esc(data.unit)})</th>" for v in at_biases)
     return (f'\n<section id="reads">\n<h2>셀 읽기</h2>\n<div style="overflow-x:auto">\n<table class="wide">\n'
-            f"<thead><tr><th>셀</th><th>I_crit ({_esc(data.unit)})</th><th>V_th (V)</th><th>평가점 수</th><th>상태</th></tr></thead>\n"
+            f"<thead><tr><th>셀</th><th>I_crit ({_esc(data.unit)})</th><th>V_th (V)</th><th>평가점 수</th>{at_heads}<th>상태</th></tr></thead>\n"
             f"<tbody>\n{body}\n</tbody>\n</table>\n</div>\n</section>")
 
 

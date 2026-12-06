@@ -13,11 +13,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from _pattern_synth import make_batch
+from test_batch_pattern import AT, BLOCK, VTH, _currents, _vread_children
 from test_cards_pattern import JUDGE, STATES, _pattern_batch, _read_check_batch
 from test_report_multicell import SHOWN_RTOL, _card_row_ids, _figure_texts, _ids, _records, _svgs, section_tables
 
 from opentcad.report import build_batch_report
 from opentcad.report.figures_pattern import BIN_MV, GROUP_WIDTH, dvth_by_state, histogram_edges, position_points
+from opentcad.results.batch_pattern import write_pattern_extraction
 from opentcad.verify.cards_pattern import (
     CARDS_SM3,
     run_cards_pattern,
@@ -60,6 +63,35 @@ def pattern_html(pattern_batch) -> str:
 
 def _shown(text: str, value: float) -> bool:
     return float(text) == pytest.approx(value, rel=SHOWN_RTOL)
+
+
+VREAD_HEAD = "V_read (V)"  # V_read 전류 표의 첫 열 머리(마진 표의 V_read 열은 첫 열이 아니다)
+
+
+def _vread_tables(html: str) -> list[list[list[str]]]:
+    return [table for table in section_tables(html, "pattern") if table[0][0] == VREAD_HEAD]
+
+
+def test_pattern_report_vread_table(tmp_path):
+    batch_dir = make_batch(tmp_path, _vread_children(VTH, _currents(VTH)), BLOCK)
+    write_pattern_extraction(batch_dir)
+    write_verify_pattern(batch_dir, run_cards_pattern(batch_dir))
+    html = build_batch_report(batch_dir).read_text(encoding="utf-8")
+    vread = _extract(batch_dir)["vread"]
+    (table,) = _vread_tables(html)
+    unit = vread["unit"]
+    assert table[0] == [VREAD_HEAD, "low → high", f"min I(low) ({unit})", f"max I(high) ({unit})", "비", "low ≥ I_crit", "high < I_crit"]
+    rows = _records(table)
+    assert len(rows) == len(vread["pairs"]) == len(AT)
+    for row, pair in zip(rows, vread["pairs"], strict=True):
+        assert (float(row[VREAD_HEAD]), row["low → high"]) == (pair["at"], f"{pair['low']} → {pair['high']}")
+        assert _shown(row[f"min I(low) ({unit})"], pair["min_low"]) and _shown(row[f"max I(high) ({unit})"], pair["max_high"])
+        assert _shown(row["비"], pair["ratio"])
+        assert row["low ≥ I_crit"] == f"{pair['n_low_on']}/{pair['n_low']}" and row["high < I_crit"] == f"{pair['n_high_off']}/{pair['n_high']}"
+
+
+def test_pattern_report_without_vread_has_no_vread_table(pattern_html):
+    assert _vread_tables(pattern_html) == [] and "V_read 전류" not in pattern_html
 
 
 def test_pattern_report_sections_figures_and_tables(pattern_batch, pattern_html):

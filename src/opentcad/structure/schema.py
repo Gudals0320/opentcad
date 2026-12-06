@@ -329,16 +329,34 @@ class Sweep(_Strict):
 
 
 class ReadSpec(_Strict):
-    """읽기 항목: 셀(WL)마다 V_th를 찾는다. ``start``는 셀마다의 시작 gate 전압(cells와 같은 순서·길이)."""
+    """읽기 항목: 셀(WL)마다 V_th를 찾는다. ``start``는 셀마다의 시작 gate 전압(cells와 같은 순서·길이).
+
+    ``at``(생략 가능)은 모든 셀에 같은 V_read 목록이다. 셀 목표 풀이 뒤 같은 소자에서 차례로 옮겨 drain 전류를 잰다(run/target.md 식 T6).
+    경로가 한 가지로 정해지게 엄격히 오름차순이어야 한다.
+    """
 
     cells: list[Name] = Field(min_length=1)
     start: list[Voltage] = Field(min_length=1)
+    at: list[Voltage] | None = Field(None, min_length=1)
 
     @model_validator(mode="after")
     def _same_length(self) -> ReadSpec:
         if len(self.start) != len(self.cells):
             raise ValueError(f"start는 cells와 같은 길이여야 한다(cells {len(self.cells)}개, start {len(self.start)}개)")
         return self
+
+    @model_validator(mode="after")
+    def _ascending(self) -> ReadSpec:
+        for j in range(1, len(self.at or ())):
+            if self.at[j] <= self.at[j - 1]:
+                raise ValueError(
+                    f"at은 엄격히 오름차순이어야 한다(겹치지 않게): at.{j} = {self.at[j]} V ≤ at.{j - 1} = {self.at[j - 1]} V"
+                )
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        return _omit_none(handler(self), self, ("at",))
 
 
 class SolveStep(_Strict):

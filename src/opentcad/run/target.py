@@ -1,6 +1,6 @@
 """V_th 목표 풀이: I_d = I_target인 게이트 전압을 기울기 외삽 구간 잡기와 할선으로 찾는다(DEVSIM 없이 시험할 수 있는 순수 로직).
 
-유도와 상수 출처는 같은 폴더의 target.md(식 T1–T5)다. 호출한 쪽이 ``evaluate(v)``로 그 바이어스까지 풀고 drain 전류를 돌려준다
+유도와 상수 출처는 같은 폴더의 target.md(식 T1–T6)다. ``read_currents``는 목표 풀이 뒤 V_read 전류 경로(식 T6)다. 호출한 쪽이 ``evaluate(v)``로 그 바이어스까지 풀고 drain 전류를 돌려준다
 (수렴 못 하면 None). 결과는 평가점의 전류 값에만 달린다(시간·스레드 수·난수를 쓰지 않는다). 보고값 V*는 평가점에
 ``crossing_estimate``를 부른 값으로, docs/testing.md §0.8과 같은 ``threshold_voltage`` 보간이다.
 """
@@ -132,3 +132,25 @@ def find_crossing(
         points.append((trial, current))
         if not _monotonic(points):
             return stop("non_monotonic", trial)
+
+
+def read_currents(
+    ramp_to: Callable[[float, float], tuple[object, float | None]], start: float, at: Sequence[float]
+) -> list[dict]:
+    """식 T6: 목표 풀이가 끝난 전압 start에서 V_read 목록 at을 차례로 옮겨 가며 drain 전류를 잰다.
+
+    ``ramp_to(v_from, v)``는 호출한 쪽이 v_from에서 v로 옮겨 (``RampResult``, 닿으면 I_d 아니면 None)을 돌려준다.
+    닿으면 다음 출발은 v, 못 닿으면 그 failure의 ``last_converged_bias``(해가 그 전압의 수렴 값이다)다.
+    항목은 at과 같은 차례의 {"bias", "status": "ok" | ramp failure reason, "i_drain", "failure"}다.
+    """
+    rows: list[dict] = []
+    v_from = start
+    for v in at:
+        moved, current = ramp_to(v_from, v)
+        if moved.status == "ok":
+            rows.append({"bias": v, "status": "ok", "i_drain": current, "failure": None})
+            v_from = v
+        else:
+            rows.append({"bias": v, "status": moved.failure["reason"], "i_drain": None, "failure": moved.failure})
+            v_from = moved.failure["last_converged_bias"]
+    return rows
