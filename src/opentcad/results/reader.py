@@ -14,10 +14,11 @@ from pathlib import Path
 
 import numpy as np
 
-from opentcad.results.writer import KIND, SCHEMA_VERSION, SOLVER_LOG_COLUMNS
+from opentcad.results.writer import CHECKPOINT_ARRAYS, KIND, SCHEMA_VERSION, SEQUENCE_COLUMNS, SOLVER_LOG_COLUMNS
 
 _STATIC_KEYS = ("NetDoping", "Donors", "Acceptors")
 _LOG_INT = ("attempt", "point", "iterations")  # 빈 칸 -> -1
+_SEQUENCE_INT = ("step", "op_index", "iterations")
 _LOG_FLOAT = ("bias", "step", "abs_error", "rel_error")  # 빈 칸 -> nan, inf·nan은 그대로
 
 
@@ -125,6 +126,56 @@ class Run:
         except (zipfile.BadZipFile, EOFError, OSError, ValueError) as exc:
             raise ResultsError(path, f"필드 파일을 읽을 수 없다(손상된 npz): {type(exc).__name__}: {exc}") from None
         return Fields(meta=meta, node=node, edge=edge)
+
+    def sequence_series(self, sweep: str) -> dict[str, np.ndarray]:
+        """동작 시퀀스 항목의 걸음 시계열 ``<name>.seq.csv``를 열 이름 -> 배열로 읽는다(행 순서 그대로, format.md "동작 시퀀스").
+
+        op는 문자열, step·op_index·iterations는 int64, 나머지는 float64다. 파일이 없거나 머리줄·칸 수·값이 틀리면 ResultsError다."""
+        entry = next((s for s in self.meta["sweeps"] if s["name"] == sweep and "sequence" in s), None)
+        if entry is None:
+            raise ResultsError(self.path, f"스윕 {sweep}은 동작 시퀀스 항목이 아니다")
+        path = self.path / entry["sequence"]["series"]
+        if not path.is_file():
+            raise ResultsError(path, "run.json이 가리키는 파일이 없다")
+        with path.open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.reader(fh))
+        if not rows or tuple(rows[0]) != SEQUENCE_COLUMNS:
+            raise ResultsError(path, f"머리줄이 {','.join(SEQUENCE_COLUMNS)}가 아니다")
+        body = rows[1:]
+        for lineno, row in enumerate(body, start=2):
+            if len(row) != len(SEQUENCE_COLUMNS):
+                raise ResultsError(path, f"배열 길이 불일치: {lineno}번 줄 칸 수 {len(row)}, 머리줄 {len(SEQUENCE_COLUMNS)}")
+        columns: dict[str, np.ndarray] = {}
+        for j, name in enumerate(SEQUENCE_COLUMNS):
+            values = [row[j] for row in body]
+            try:
+                if name == "op":
+                    columns[name] = np.array(values, dtype=np.str_)
+                elif name in _SEQUENCE_INT:
+                    columns[name] = np.array([int(v) for v in values], dtype=np.int64)
+                else:
+                    columns[name] = np.array([float(v) for v in values], dtype=np.float64)
+            except ValueError as exc:
+                raise ResultsError(path, f"{name} 열을 읽을 수 없다: {exc}") from None
+        return columns
+
+    def checkpoint(self, sweep: str, index: int) -> dict[str, np.ndarray]:
+        """동작 시퀀스 체크포인트 ``<name>.ckpt/<index>.npz``의 z·lambda·e_a 배열(format.md "동작 시퀀스")."""
+        path = self.path / f"{sweep}.ckpt" / f"{index}.npz"
+        if not path.is_file():
+            raise ResultsError(path, "체크포인트 파일이 없다")
+        try:
+            with np.load(path, allow_pickle=False) as npz:
+                if sorted(npz.files) != sorted(CHECKPOINT_ARRAYS):
+                    raise ResultsError(path, f"배열이 {sorted(CHECKPOINT_ARRAYS)}가 아니다: {sorted(npz.files)}")
+                arrays = {key: npz[key] for key in CHECKPOINT_ARRAYS}
+        except ResultsError:
+            raise
+        except (zipfile.BadZipFile, EOFError, OSError, ValueError) as exc:
+            raise ResultsError(path, f"체크포인트 파일을 읽을 수 없다(손상된 npz): {type(exc).__name__}: {exc}") from None
+        if len({a.shape for a in arrays.values()}) != 1 or arrays["z"].ndim != 1:
+            raise ResultsError(path, f"배열 길이 불일치: {({k: a.shape for k, a in arrays.items()})}")
+        return arrays
 
     def solver_log(self) -> dict[str, np.ndarray]:
         """solver_log.csv를 열 이름 -> 배열로 읽는다(행 순서 그대로).
