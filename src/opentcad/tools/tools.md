@@ -67,9 +67,29 @@
 
 식 TL-1(정규화): `spacing_nm` → `round(2·s)/2`(float), `n_wl`·`cell` → int, `v_read` 각 값 → `float(f"{v:g}")`(생성기가 V_read를 6자리 `{v:g}`로 쓴다, string.py `_solve`). 정규 JSON = `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)`.
 
-식 TL-2(캐시 키): key = sha256(정규 JSON `{"cache_version": 1, "tool", "input": <TL-1 정규화 입력>, "structures": [자식 구조 원문 sha256 … 돌리는 차례]}`), 폴더 이름은 앞 16자. 결과는 시간·스레드·jobs·난수·절대 경로에 달리지 않는다(jobs는 키에 들지 않는다).
+식 TL-2(캐시 키): key = sha256(정규 JSON `{"cache_version": 1, "tool", "input": <TL-1 정규화 입력>, "structures": [자식 구조 원문(`BatchChild.source_text`) sha256 … 돌리는 차례]}`), 폴더 이름 key16은 앞 16자(`cache.cache_key`). 결과는 시간·스레드·jobs·난수·절대 경로에 달리지 않는다(jobs는 키에 들지 않는다).
 
-식 TL-3(간섭): ΔV_th = V_th(pattern, 셀 k) − V_th(reference_code(pattern, k), 셀 k). pattern = 기준이면 자식 하나만 돌리고 ΔV_th = 0.
+자식(`evaluate.children_for`, DEVSIM 없음): `pattern_rule(replace(MACARONI, spacing=s), code, STATES, order=(k,))`(interference) 또는 `order=None, at=v_read 또는 None`(pattern) → `string_raw` → `structure.batch.split_by_solve`. 레이블은 `<구조 이름>.read`, 구조 이름은 생성기 규칙 이름(`string{n}-s{s}-read-{코드}`, v_read가 있으면 `-vread-`). interference는 [pattern, 기준] 차례이고 pattern = 기준(이웃이 모두 0)이면 자식 하나다. pattern은 모든 셀을 wl0부터 읽는 자식 하나다. 생성기 ValueError·StructureError는 `invalid_input`, code `not_constructible`, field null.
+
+### 실행 순서와 캐시 폴더
+
+`run_tool(tool, payload, *, out, jobs)`: 입력 검사(틀리면 `invalid_input`, 폴더를 만들지 않는다) → 자식 → 키 → `<out>/_tools/<tool>/<key16>/result.json`이 있으면 그 바이트를 파싱해 돌려주고 stderr에 `sim tool: cache hit <key16>` → 없으면 잠금 → 잠금 아래 남은 부분 폴더 내용을 지움 → `input.json`(정규 JSON), 자식 구조 YAML(`string_yaml` 원문, `<구조 이름>.yaml`), (pattern만) 목록 `list.yaml`(`write_pattern_batch(..., name="list")`, pattern 키 states·judge false) → `batch.run_batch(자식, <키 폴더>/batch, name="eval", jobs, pattern=PatternEntry(STATES, False))` → 조립(식 TL-3) → ok·failed면 result.json → 잠금 풀기. jobs 기본은 돌릴 자식 수(interference 2, pattern 1)다.
+
+- stdout 돌리기: `run_batch`는 jobs를 명시하면 메모리 예산 경고를 stdout에 `print`한다(batch.py `run_batch`). 도구 stdout은 봉투 한 줄뿐이어야 하므로 배치 호출 동안 `contextlib.redirect_stdout(sys.stderr)`로 돌린다.
+- 캐시하는 것: status ok·failed만 result.json으로 쓴다(바이너리, 임시 파일 뒤 `os.replace`, 내용 = 봉투 한 줄 + `\n`, CLI stdout과 같은 바이트). error(예외, 배치 종료 코드 5, busy)는 쓰지 않고 다음 호출이 다시 돈다.
+- 잠금: `<key16>/.lock`을 배타 생성(`O_CREAT | O_EXCL`)하고 pid를 적는다. 이미 있으면 적힌 pid가 살아 있는지 본다(Windows `OpenProcess` + `GetExitCodeProcess`, `os.kill(pid, 0)`은 Windows에서 프로세스를 끝내므로 쓰지 않는다). 살아 있으면 기다리지 않고 `status: error`, code `busy`(종료 5), reason에 `<out>` 기준 상대 잠금 경로. 죽었으면 잠금을 가져가고 부분 폴더를 지운 뒤 돈다.
+- 부분 폴더: result.json 없이 남은 키 폴더(예외·중단 뒤)는 잠금을 잡은 뒤 내용을 지우고 다시 돈다.
+- 예외: `status: error`, code `internal`, reason `<예외 이름>: <한 줄>`(`<out>` 절대 경로는 `<out>`으로), traceback은 stderr.
+
+### 식 TL-3: 조립·상태·종료 코드
+
+값은 자식마다 `<배치 폴더>/<레이블>/extract.json` `reads`의 유일 항목에서 셀 `vth.value`·`i_crit`·`at[].i_drain`을 읽는다(`results.batch_pattern`의 읽기 함수). 실패는 batch.json 자식 status와 run.json 읽기 선언의 `read.results[]` status·failure로 정한다. batch-extract.json `errors`는 읽지 않은 셀 때문에 늘 차 있어 쓰지 않는다.
+
+- 간섭: ΔV_th = V_th(pattern, 셀 k) − V_th(reference_code(pattern, k), 셀 k). pattern = 기준이면 자식 하나만 돌리고 ΔV_th = 0. 한쪽 V_th가 없으면 dvth는 null이고 다른 쪽 값은 남긴다.
+- pattern: `vth`·`i_crit`는 셀 차례, `i_read`는 셀 × v_read 차례(못 구한 값 null, v_read가 비면 []).
+- status: 배치 종료 코드가 5(batch.json `diagnostics`, 추출·카드·리포트 예외)면 자식이 모두 ok여도 `error`, code `internal`, reason = diagnostics 첫 줄(`<out>` 절대 경로를 `<out>`으로). 아니면 읽는 셀마다 run.json 결과 status(없으면 batch.json 자식 status)가 ok이고 V_th가 있으면 ok, 하나라도 아니면 `failed`다. `failure.runs`는 그런 셀마다 `{role, pattern, cell: "wl<k>", status, failure}`(failure = run.json 셀 failure dict, 셀 결과가 없으면 `{reason: batch.json 자식 까닭}`)이고, 셀 결과 없이 batch.json 자식만 ok가 아니면 그 자식의 읽는 셀마다 하나다.
+- exit_code: ok → `BatchResult.exit_code`(0 또는 4), failed → 3, error → 5.
+- artifacts: `run_dir` = `_tools/<tool>/<key16>/batch/eval`, `structures` = 자식 YAML, `list` = pattern이면 `_tools/<tool>/<key16>/list.yaml`, interference면 null(셀 하나만 읽는 자식은 `sim batch` 목록 검사가 WL 전부 읽기를 요구해 거부한다, structure/batch.py `_pattern_child_issues`). 모든 경로는 `<out>` 기준 posix다.
 
 ## 7. 메모리 어림 (식 TL-4)
 

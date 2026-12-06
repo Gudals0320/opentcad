@@ -239,12 +239,14 @@
             "failure": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "additionalProperties": true,
+                  "type": "object"
                 },
                 {
                   "type": "null"
                 }
               ],
+              "description": "run.json read.results[]의 failure(모양은 status마다 다르다) 또는 셀 결과가 없을 때 {reason: batch.json 자식 까닭}",
               "title": "Failure"
             }
           },
@@ -718,12 +720,14 @@
             "failure": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "additionalProperties": true,
+                  "type": "object"
                 },
                 {
                   "type": "null"
                 }
               ],
+              "description": "run.json read.results[]의 failure(모양은 status마다 다르다) 또는 셀 결과가 없을 때 {reason: batch.json 자식 까닭}",
               "title": "Failure"
             }
           },
@@ -1166,12 +1170,14 @@
             "failure": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "additionalProperties": true,
+                  "type": "object"
                 },
                 {
                   "type": "null"
                 }
               ],
+              "description": "run.json read.results[]의 failure(모양은 status마다 다르다) 또는 셀 결과가 없을 때 {reason: batch.json 자식 까닭}",
               "title": "Failure"
             }
           },

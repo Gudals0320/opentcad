@@ -7,7 +7,7 @@ devsim을 import하지 않는다.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -87,7 +87,9 @@ class FailureRun(BaseModel):
     pattern: str
     cell: str = Field(description="읽은 셀(wl<k>)")
     status: str
-    failure: str | None
+    failure: dict[str, Any] | None = Field(
+        description="run.json read.results[]의 failure(모양은 status마다 다르다) 또는 셀 결과가 없을 때 {reason: batch.json 자식 까닭}"
+    )
 
 
 class Failure(BaseModel):
