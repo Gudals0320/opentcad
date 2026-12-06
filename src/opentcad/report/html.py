@@ -5,6 +5,7 @@
 소자 종류(run.json device)가 MOSFET이면 그림 묶음·추출값 표·경고 표시를 더하고, 다이오드 출력은 그대로다.
 3D MOSFET(dimension 3)은 채널 가로 단면 맵 둘과 요약의 W·z 층을 더하고 전류 단위(A)는 run.json units에서 읽는다.
 원통 MOSFET(device.coordinates cylindrical)은 단면 맵 축이 r·z이고 W는 W_eff = 2π·r(전류 A)이며, 고정 전하 영역이 있으면 고정 전하 맵을 더한다.
+동작 시퀀스 실행(format.md "동작 시퀀스")은 V_th–log t·FN 그림 둘과 op별 표를 "동작 시퀀스" 절로 더한다.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from string import Template
 from opentcad.report.figures import FIGURES, FigureData
 from opentcad.report.figures import UM_PER_CM
 from opentcad.report.figures_mosfet import CURVE_FIGURES, READ_NO_CURVE, MosfetFigureData, mosfet_figures
+from opentcad.report.figures_sequence import fn_figure, vth_time_figure
 from opentcad.results import Run, load_run
 
 VERIFY_SCHEMA_VERSION = 1
@@ -39,6 +41,14 @@ CAPTIONS = (
     ("점별 Newton 반복 수 그래프", "점별 Newton 반복 수(DEVSIM 실행). 스윕마다 한 선."),
     ("점별 마지막 rel_error 로그 그래프",
      "점별 마지막 반복의 rel_error(영역·방정식 중 최댓값, 로그, DEVSIM 실행)."),
+)
+
+# 동작 시퀀스 절의 그림 둘(figures_sequence 순서)
+SEQUENCE_CAPTIONS = (
+    ("V_th 대 시간 로그 그래프",
+     "V_th(op 안 시각 t, 로그). op마다 선이고 점은 체크포인트(decade 읽기와 op 끝 읽기)다. 점선은 초기 상태의 V_th0."),
+    ("FN 그림 ln(|I|/E²) 대 1/E 그래프",
+     "첫 program op의 걸음별 ln(|I|/E²)–1/E(E는 게이트 가운데 r_a의 전계). 점선은 기울기 −B 직선(점 평균을 지난다)."),
 )
 
 CSS = """
@@ -87,6 +97,11 @@ tr.warn td,tr.warn th{background:var(--warn-bg)}
 .badge.warn{background:var(--warn-bg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warn-line)}
 .ext tbody th{white-space:normal}
 .note{margin:var(--s1) 0 0;color:var(--warn);font-size:var(--fs-s)}
+"""
+
+# 동작 시퀀스 실행에만 더하는 스타일(공유 CSS의 바이트를 지키려고 따로 둔다)
+SEQUENCE_CSS = """#sequence .figs{margin-bottom:var(--s4)}
+#sequence td.num{white-space:nowrap}
 """
 
 PAGE = Template("""<!doctype html>
@@ -425,6 +440,50 @@ def _reads_section(run: Run, data: MosfetFigureData) -> str:
             f"<tbody>\n{body}\n</tbody>\n</table>\n</div>\n</section>")
 
 
+def _end_vth(ops: list[dict], checkpoints: list[dict], k: int) -> float | None:
+    """op k 끝의 V_th: read op는 자기 체크포인트, 그 밖은 바로 뒤 read op의 체크포인트. 없거나 읽지 못했으면 None."""
+    read = k if ops[k]["op"] == "read" else k + 1
+    if read >= len(ops) or ops[read]["op"] != "read":
+        return None
+    return next((c["vth"].get("value") for c in checkpoints if c["op_index"] == read and c["t_op"] is None), None)
+
+
+def _sequence_section(run: Run, data: MosfetFigureData) -> str:
+    """동작 시퀀스 항목의 "동작 시퀀스" 절: V_th–log t·FN 그림 둘과 op별 표(끝 V_th·창·유지 손실). 값은 extract.json `sequences`와
+    seq.csv에서 읽기만 한다. 시퀀스 항목이 없거나 extract.json에 `sequences`가 없으면 빈 문자열이다."""
+    sequences = (data.extract or {}).get("sequences")
+    if not sequences:
+        return ""
+    parts = []
+    for decl in run.meta["sweeps"]:
+        if "sequence" not in decl or decl["name"] not in sequences:
+            continue
+        sequence, seq = decl["sequence"], sequences[decl["name"]]
+        ops, checkpoints = sequence["ops"], seq["checkpoints"]
+        series = run.sequence_series(decl["name"])
+        first = next((k for k, op in enumerate(ops) if op["op"] == "program"), None)
+        rows = series["op_index"] == (-1 if first is None else first)
+        figures = (vth_time_figure(ops, checkpoints, seq["vth0"]),
+                   fn_figure(series["e_center"][rows], series["i_total"][rows], sequence["model"]["B"]))
+        figure_html = "\n".join(_figure(svg, caption) for svg, caption in zip(figures, SEQUENCE_CAPTIONS, strict=True))
+        last = {kind: max((k for k, op in enumerate(ops) if op["op"] == kind), default=None) for kind in ("program", "erase")}
+        first_retain = next((k for k, op in enumerate(ops) if op["op"] == "retain"), None)
+        body = []
+        for k, op in enumerate(ops):
+            window = seq["window"].get(op["op"]) if last.get(op["op"]) == k else None
+            loss = seq["retention_loss_ratio"] if k == first_retain else None
+            body.append(
+                f'<tr><th scope="row">{k} {_esc(op["op"])}</th><td class="num">{_num(op.get("gate"))}</td>'
+                f'<td class="num">{_num(op.get("t"))}</td><td class="num">{_num(_end_vth(ops, checkpoints, k))}</td>'
+                f'<td class="num">{_num(window)}</td><td class="num">{_num(loss)}</td></tr>')
+        parts.append(
+            f'\n<section id="sequence">\n<h2>동작 시퀀스 {_esc(decl["name"])}</h2>\n<div class="figs">\n{figure_html}\n</div>\n'
+            f'<div style="overflow-x:auto">\n<table class="wide">\n'
+            f"<thead><tr><th>op</th><th>gate (V)</th><th>t (s)</th><th>끝 V_th (V)</th><th>창 (V)</th><th>유지 손실</th></tr></thead>\n"
+            f"<tbody>\n{chr(10).join(body)}\n</tbody>\n</table>\n</div>\n</section>")
+    return "".join(parts)
+
+
 def build_report(run_dir: Path) -> Path:
     """run_dir/report.html을 쓰고 경로를 돌려준다. run_dir에 run.json과 verify.json이 있어야 한다."""
     run_dir = Path(run_dir)
@@ -440,7 +499,9 @@ def build_report(run_dir: Path) -> Path:
             run.meta["dimension"], fixed_charge=any(r.fixed_charge is not None for r in run.mesh.regions.values()),
             cylindrical=run.device.get("coordinates") == "cylindrical")
         notes, css = data.notes, CSS + MOSFET_CSS
-        extraction = _extraction_section(run, data, cards) + _reads_section(run, data)
+        extraction = _extraction_section(run, data, cards) + _reads_section(run, data) + _sequence_section(run, data)
+        if any("sequence" in s for s in run.meta["sweeps"]):
+            css += SEQUENCE_CSS
         if data.is_read:  # 곡선·k* 그림 대신 한 줄(단면 맵은 점 0 필드)
             kept = [(fig, caption) for fig, caption in zip(figures, captions, strict=True) if fig.__name__ not in CURVE_FIGURES]
             figures, captions = tuple(f for f, _ in kept), tuple(c for _, c in kept)
