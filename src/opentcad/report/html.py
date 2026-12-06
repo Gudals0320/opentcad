@@ -239,7 +239,8 @@ def _sweep_step(sweep: dict) -> object:
 
 
 def _sweep_row(sweep: dict) -> str:
-    """스윕 표 한 행. 읽기 항목(format.md "셀 읽기(read)")은 전극·격자 칸 대신 읽는 셀과 평가점 수다."""
+    """스윕 표 한 행. 읽기 항목(format.md "셀 읽기(read)")은 전극·격자 칸 대신 읽는 셀과 평가점 수,
+    동작 시퀀스 항목은 셀·op 차례·체크포인트 수와 실패 사유(있으면 details)다."""
     kind, label = SWEEP_STATUS[sweep["status"]]
     bias = sweep.get("bias")
     fixed = "<small>고정 " + ", ".join(f"{_esc(c)} {v:.6g} V" for c, v in bias.items()) + "</small>" if bias else ""
@@ -249,6 +250,15 @@ def _sweep_row(sweep: dict) -> str:
         requested = "-"
         failure = (f"실패 셀 {', '.join(sweep['failure']['details']['cells'])}(셀 읽기 표)"
                    if sweep["failure"] and "details" in sweep["failure"] else _failure_text(sweep["failure"]))
+    elif "sequence" in sweep:
+        sequence = sweep["sequence"]
+        ops = " → ".join(op["op"] for op in sequence["ops"])
+        cells = (f'<td colspan="4">시퀀스 {_esc(sequence["cell"])} · {_esc(ops)} · '
+                 f'체크포인트 {len(sequence["checkpoints"])}{fixed}</td>')
+        requested, failure = "-", "-"
+        if sweep["failure"]:
+            details = sweep["failure"].get("details") or {}
+            failure = ", ".join([f"사유 {sweep['failure']['reason']}", *(f"{k} {v}" for k, v in details.items())])
     else:
         cells = (f"<td>{_esc(sweep['contact'])}{fixed}</td><td>{_esc(sweep['from'])}</td><td>{_esc(sweep['to'])}</td>"
                  f"<td>{_esc(_sweep_step(sweep))}</td>")

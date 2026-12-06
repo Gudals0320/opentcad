@@ -52,7 +52,8 @@ class Mesh:
 
 @dataclass
 class Sweep:
-    """run.json sweeps 항목 하나와 그 iv.csv. 읽기 항목(format.md "셀 읽기(read)")은 스윕 전극이 없어 ``contact``가 None이다."""
+    """run.json sweeps 항목 하나와 그 iv.csv. 읽기 항목(format.md "셀 읽기(read)")과 동작 시퀀스 항목은 스윕 전극이 없어
+    ``contact``가 None이다."""
 
     name: str
     contact: str | None
@@ -233,6 +234,10 @@ def _load_sweep(path: Path, entry: dict) -> Sweep:
                          else np.array([float(v) for v in values], dtype=np.float64))
     if entry["status"] != "running" and entry["n_converged"] != len(body):
         raise ResultsError(iv_path, f"배열 길이 불일치: run.json n_converged {entry['n_converged']}, 행 수 {len(body)}")
+    if "sequence" in entry:  # 동작 시퀀스 항목은 걸음 시계열 <name>.seq.csv가 있어야 한다
+        series = path / entry["sequence"]["series"]
+        if not series.is_file():
+            raise ResultsError(series, "run.json이 가리키는 파일이 없다")
     return Sweep(name=entry["name"], contact=entry["contact"], status=entry["status"],
                  failure=entry["failure"], columns=columns)
 

@@ -41,6 +41,14 @@ SOLVER_LOG_COLUMNS = (
     "iterations", "region", "equation", "abs_error", "rel_error",
 )
 
+# 동작 시퀀스 항목(format.md "동작 시퀀스")의 걸음 시계열 `<name>.seq.csv` 열(걸음마다 한 행)과 체크포인트 npz 배열.
+# sequence 항목이 없는 실행에는 이 파일들이 없다.
+SEQUENCE_COLUMNS = (
+    "step", "op_index", "op", "t_op", "t_total", "dt", "v_gate", "q_start", "i_total", "i_end",
+    "e_center", "e_max", "iterations",
+)
+CHECKPOINT_ARRAYS = ("z", "lambda", "e_a")
+
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -105,6 +113,14 @@ def register_child(parent_dir: str | Path, label: str, path: str | Path, role: s
     register_children(parent_dir, [(label, path, role)])
 
 
+def _sequence_block(name: str, sequence: dict) -> dict:
+    """run.json sweeps 항목의 ``sequence``: 선언(cell·start·ops·model)에 시계열 파일 이름과 빈 체크포인트 목록을 더한다.
+    ``model.v0``(op마다 V_0 또는 null)가 선언에 없으면 null 목록으로 두고 finish_sweep이 채운다."""
+    model = dict(sequence["model"])
+    model.setdefault("v0", [None] * len(sequence["ops"]))
+    return {**sequence, "model": model, "series": f"{name}.seq.csv", "checkpoints": []}
+
+
 def _as_array(label: str, value: object, *, integer: bool = False) -> np.ndarray:
     arr = np.asarray(value, dtype=np.int64 if integer else None)
     if arr.dtype.kind not in "biuf":
@@ -155,6 +171,8 @@ class RunWriter:
                 **({"extract_vth_ss": False} if decl.get("extract_vth_ss", True) is False else {}),
                 # 읽기 항목만(format.md "셀 읽기(read)"): 셀 결과 목록은 finish_sweep이 채운다. 스윕 항목에는 키가 없다
                 **({"read": {**decl["read"], "results": []}} if decl.get("read") else {}),
+                # 동작 시퀀스 항목만(format.md "동작 시퀀스"): 체크포인트 목록은 finish_sweep이 채운다. 다른 항목에는 키가 없다
+                **({"sequence": _sequence_block(name, decl["sequence"])} if decl.get("sequence") else {}),
                 "field_points": [],
                 "n_converged": 0,
                 "status": "running",
@@ -376,10 +394,64 @@ class RunWriter:
             self._fields_seen[kind] |= seen[kind]
         self._sweeps[sweep]["field_points"] = sorted({*self._sweeps[sweep]["field_points"], point})
 
+    # 동작 시퀀스 ------------------------------------------------------------
+
+    def _sequence(self, sweep: str) -> dict:
+        if sweep not in self._sweeps:
+            raise ValueError(f"선언하지 않은 스윕: {sweep}")
+        if "sequence" not in self._sweeps[sweep]:
+            raise ValueError(f"스윕 {sweep}은 동작 시퀀스 항목이 아니다")
+        return self._sweeps[sweep]["sequence"]
+
+    def _seq_path(self, sweep: str) -> Path:
+        path = self.path / self._sequence(sweep)["series"]
+        if not path.exists():
+            with path.open("w", encoding="utf-8", newline="") as fh:
+                csv.writer(fh).writerow(SEQUENCE_COLUMNS)
+        return path
+
+    def add_sequence_step(self, sweep: str, row: dict[str, object]) -> None:
+        """동작 시퀀스 걸음 하나를 ``<name>.seq.csv``에 덧붙인다(실수는 .17g). row의 키는 SEQUENCE_COLUMNS와 같아야 한다."""
+        path = self._seq_path(sweep)
+        if set(row) != set(SEQUENCE_COLUMNS):
+            raise ValueError(f"seq.csv 열이 {SEQUENCE_COLUMNS}와 다르다: {sorted(row)}")
+        with path.open("a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow([format_value(row[c]) for c in SEQUENCE_COLUMNS])
+
+    def add_checkpoint(self, sweep: str, index: int, arrays: dict[str, np.ndarray]) -> Path:
+        """체크포인트 스냅샷 ``<name>.ckpt/<index>.npz``(z, lambda, e_a: 같은 길이의 1차원 배열)를 쓰고 경로를 돌려준다.
+
+        임시 파일에 쓴 뒤 os.replace로 이름을 붙이므로 반쯤 쓴 npz가 남지 않는다. 같은 index를 두 번 쓰지 않는다.
+        """
+        self._sequence(sweep)
+        if set(arrays) != set(CHECKPOINT_ARRAYS):
+            raise ValueError(f"체크포인트 배열이 {CHECKPOINT_ARRAYS}와 다르다: {sorted(arrays)}")
+        staged = {key: _as_array(f"체크포인트 {index}/{key}", arrays[key]) for key in CHECKPOINT_ARRAYS}
+        if any(arr.ndim != 1 or arr.shape != staged["z"].shape for arr in staged.values()):
+            raise ValueError(f"체크포인트 {index}의 배열은 같은 길이의 1차원이어야 한다: "
+                             f"{ {key: arr.shape for key, arr in staged.items()} }")
+        cdir = self.path / f"{sweep}.ckpt"
+        cdir.mkdir(exist_ok=True)
+        path = cdir / f"{index}.npz"
+        if path.exists():
+            raise ValueError(f"스윕 {sweep}의 체크포인트 {index}가 이미 쓰였다")
+        tmp = cdir / f"{index}.npz.tmp"
+        try:
+            with tmp.open("wb") as fh:
+                np.savez(fh, **staged)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        os.replace(tmp, path)
+        return path
+
     def finish_sweep(
-        self, name: str, status: str, failure: dict | None = None, read_results: list[dict] | None = None
+        self, name: str, status: str, failure: dict | None = None, read_results: list[dict] | None = None,
+        *, checkpoints: list[dict] | None = None, v0: list[float | None] | None = None,
     ) -> None:
-        """스윕(또는 읽기 항목)을 닫는다. ``read_results``는 읽기 항목의 셀 결과 목록(run.json ``read.results``)이다."""
+        """스윕(또는 읽기·동작 시퀀스 항목)을 닫는다. ``read_results``는 읽기 항목의 셀 결과 목록(run.json ``read.results``),
+        ``checkpoints``·``v0``는 동작 시퀀스 항목의 체크포인트 목록(``sequence.checkpoints``)과 op마다의 V_0(``sequence.model.v0``)다.
+        동작 시퀀스 항목은 걸음이 없어도 머리줄만 있는 ``<name>.seq.csv``를 남긴다."""
         if name not in self._sweeps:
             raise ValueError(f"선언하지 않은 스윕: {name}")
         if status not in ("ok", "failed"):
@@ -388,6 +460,17 @@ class RunWriter:
             if "read" not in self._sweeps[name]:
                 raise ValueError(f"스윕 {name}은 읽기 항목이 아니라 셀 결과를 쓸 수 없다")
             self._sweeps[name]["read"]["results"] = read_results
+        if "sequence" in self._sweeps[name]:
+            sequence = self._sequence(name)
+            if checkpoints is not None:
+                sequence["checkpoints"] = checkpoints
+            if v0 is not None:
+                if len(v0) != len(sequence["ops"]):
+                    raise ValueError(f"v0는 op마다 하나여야 한다(op {len(sequence['ops'])}개, v0 {len(v0)}개)")
+                sequence["model"]["v0"] = list(v0)
+            self._seq_path(name)
+        elif checkpoints is not None or v0 is not None:
+            raise ValueError(f"스윕 {name}은 동작 시퀀스 항목이 아니라 체크포인트·v0를 쓸 수 없다")
         self._iv_path(name)
         self._sweeps[name]["status"] = status
         self._sweeps[name]["failure"] = failure

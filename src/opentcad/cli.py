@@ -407,6 +407,8 @@ def _run(args: argparse.Namespace) -> int:
             if "at" in sweep["read"]:  # V_read 전류: 닿은 (셀, V_read) 수 / 셀 수 × V_read 수
                 n_at = sum(1 for r in results for a in r["at"] if a["status"] == "ok")
                 line += f", V_read {n_at}/{len(results) * len(sweep['read']['at'])}"
+        elif "sequence" in sweep:  # 동작 시퀀스 항목: op 수와 읽은 체크포인트 수
+            line = f"시퀀스 {sweep['name']}: {sweep['status']}, {_sequence_counts(sweep)}(평가 {sweep['n_converged']}점)"
         else:
             line = f"스윕 {sweep['name']}: {sweep['status']}, {sweep['n_converged']}/{sweep['n_requested']}점"
         print(f"{line}  ({reason})" if reason else line)
@@ -417,8 +419,18 @@ def _run(args: argparse.Namespace) -> int:
     return pipeline.exit_code(meta["status"], cards, mesh_half_failed)
 
 
+def _sequence_counts(sweep: dict) -> str:
+    """동작 시퀀스 항목의 `op <op 수>개, 읽기 <ok 체크포인트>/<체크포인트 수>`(아직 읽지 않은 체크포인트는 result가 null)."""
+    sequence = sweep["sequence"]
+    n_ok = sum(1 for c in sequence["checkpoints"] if (c["result"] or {}).get("status") == "ok")
+    return f"op {len(sequence['ops'])}개, 읽기 {n_ok}/{len(sequence['checkpoints'])}"
+
+
 def _sweep_points(sweep: dict) -> str:
-    """스윕은 `<수렴>/<요청>점`, 읽기 항목(n_requested null)은 `읽기 <ok 셀>/<셀 수>셀, <저장 점>점`."""
+    """스윕은 `<수렴>/<요청>점`, 읽기 항목(n_requested null)은 `읽기 <ok 셀>/<셀 수>셀, <저장 점>점`,
+    동작 시퀀스 항목(n_requested null)은 `시퀀스 op <op 수>개, 읽기 <ok>/<체크포인트 수>, <저장 점>점`."""
+    if "sequence" in sweep:
+        return f"시퀀스 {_sequence_counts(sweep)}, {sweep['n_converged']}점"
     if sweep["n_requested"] is None:
         read = sweep["read"]
         n_ok = sum(1 for r in read["results"] if r["status"] == "ok")
