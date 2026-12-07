@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+message: "If you use opentcad in your work, please cite it using these metadata, and please also cite DEVSIM."
+title: "opentcad: a semiconductor device simulator with an owned physics layer and built-in verification on DEVSIM"
+type: software
+authors:
+  - name: "opentcad contributors"
+version: 0.0.1
+license: Apache-2.0
+repository-code: "https://github.com/Gudals0320/opentcad"
+url: "https://github.com/Gudals0320/opentcad"
+abstract: >-
+  opentcad is a semiconductor device simulator (TCAD) built on the DEVSIM 2.12.0
+  engine. It adds a documented physics layer with derivation notes, one YAML
+  structure format and one command-line tool for 1D, 2D (Cartesian and
+  cylindrical) and 3D devices, verification cards attached to every result,
+  independent reference solvers, offline HTML reports, and a JSON tool interface
+  for evaluating 3D NAND string interference.
+keywords:
+  - TCAD
+  - semiconductor device simulation
+  - drift-diffusion
+  - DEVSIM
+  - MOSFET
+  - 3D NAND
+  - verification
+references:
+  - type: software
+    title: DEVSIM
+    authors:
+      - name: "DEVSIM LLC"
+    version: 2.12.0
+    license: Apache-2.0
+    repository-code: "https://github.com/devsim/devsim"
