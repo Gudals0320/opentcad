@@ -123,6 +123,7 @@ def test_mkl_is_one_inside_run_when_environment_asks_for_four(runs, tmp_path):
             assert (one / name).read_bytes() == (out / name).read_bytes(), name
 
 
+@pytest.mark.skipif((os.cpu_count() or 1) < 3, reason="논리 코어가 3개보다 적으면 DEVSIM·MKL이 스레드 수를 코어 수로 줄인다")
 def test_configure_threads_dimension_3_keys_and_share():
     """3D: threads_available = MKL = threads, mkl_cbwr 키가 붙는다. 2D는 키가 늘지 않는다(하위 프로세스: CBWR은 프로세스 전역)."""
     script = (

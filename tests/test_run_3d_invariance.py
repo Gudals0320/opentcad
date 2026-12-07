@@ -12,6 +12,7 @@ slow 매개변수로 비교한다(둘 다 한 번에 약 50초라 기본 묶음 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -104,6 +105,7 @@ def test_3d_result_bytes_equal_across_threads(runs):
     _assert_bytes_equal(runs)
 
 
+@pytest.mark.skipif((os.cpu_count() or 1) < 4, reason="논리 코어가 4개보다 적으면 DEVSIM·MKL이 스레드 수를 코어 수로 줄인다")
 def test_3d_run_json_parallel_threads_and_cbwr(runs):
     _assert_run_json_parallel(runs)
 

@@ -59,7 +59,7 @@ def pid_alive(pid: int) -> bool:
     if os.name != "nt":
         try:
             os.kill(pid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, OverflowError):  # OverflowError: pid_t 범위 밖 pid는 있을 수 없다
             return False
         except PermissionError:
             return True
