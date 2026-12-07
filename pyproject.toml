@@ -1,11 +1,39 @@
 [project]
 name = "opentcad"
 version = "0.0.1"
-description = "DEVSIM 기반 반도체 소자 시뮬레이터: 소유한 물리 레이어, 하나의 1D/2D/3D 흐름, 내장 검증"
+description = "Semiconductor device simulator (TCAD) on DEVSIM: an owned, documented physics layer, one 1D/2D/3D workflow, and built-in verification on every result"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "opentcad contributors" }]
+keywords = [
+    "TCAD",
+    "semiconductor",
+    "device simulation",
+    "drift-diffusion",
+    "DEVSIM",
+    "MOSFET",
+    "FinFET",
+    "nanosheet",
+    "3D NAND",
+    "verification",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Education",
+    "Natural Language :: English",
+    "Natural Language :: Korean",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
 dependencies = [
     "devsim==2.12.0",
     "mkl; sys_platform == 'win32' or sys_platform == 'linux'",
@@ -16,6 +44,13 @@ dependencies = [
     "pydantic>=2.7",
     "matplotlib>=3.8",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Gudals0320/opentcad"
+Repository = "https://github.com/Gudals0320/opentcad"
+Issues = "https://github.com/Gudals0320/opentcad/issues"
+Documentation = "https://github.com/Gudals0320/opentcad/blob/main/docs/guide/README.md"
+Changelog = "https://github.com/Gudals0320/opentcad/blob/main/CHANGELOG.md"
 
 [project.scripts]
 sim = "opentcad.cli:main"

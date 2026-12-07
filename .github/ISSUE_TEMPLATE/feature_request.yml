@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest a new capability, model, device type or improvement.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the scope and non-goals in docs/BRIEF.md first.
+        한국어로 써도 됩니다.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to simulate or do, and what is missing?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should opentcad do? For physics models, include equations and references if you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How could it be verified?
+      description: An analytic limit, a reference result, a conservation check or a comparison that a verification card could use.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
