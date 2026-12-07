@@ -1,0 +1,65 @@
+name: Bug report
+description: Something does not work, gives a wrong result, or crashes.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Please do not report security problems here; see SECURITY.md.
+        한국어로 써도 됩니다.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command(s) you ran.
+      render: shell
+      placeholder: uv run sim run examples/diode1d.yaml
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Structure file, batch list or tool input
+      description: Paste the YAML or JSON (or name the example file you used). Attach larger files.
+      render: yaml
+  - type: textarea
+    id: output
+    attributes:
+      label: Console output
+      description: The full output, including the card lines and any traceback.
+      render: text
+  - type: textarea
+    id: files
+    attributes:
+      label: Run files (optional)
+      description: If a run folder was written, attach run.json, solver_log.csv and verify.json. You may remove the host name from run.json.
+  - type: input
+    id: version
+    attributes:
+      label: opentcad version or commit
+      placeholder: "output of: uv run sim --version, and git rev-parse --short HEAD"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment details (optional)
+      description: Python version, CPU cores, memory, anything unusual.
