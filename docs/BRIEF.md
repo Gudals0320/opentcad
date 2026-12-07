@@ -64,7 +64,7 @@ TCAD 결과는 흔히 블랙박스다. opentcad는 검증된 오픈 엔진(DEVSI
 | 1D 모델 조합 검증 | 참조 솔버는 기본 모델 넷만 푼다. 다른 1D 조합은 참조 비교 카드를 "해당 없음"으로 둔다 | 참조 솔버에 새 물리를 넣지 않는다(독립 기준점) |
 | 기준 계산 독립성 | `refsolver`(1D 참조 솔버)와 `paosah`(장채널 Pao–Sah)는 numpy/scipy만 쓰고, devsim도 다른 opentcad 모듈도 import하지 않는다 | 교차 확인이 같은 코드를 두 번 재는 일이 되지 않게 |
 | 라이선스 | Apache-2.0, 저작권 표기는 "opentcad contributors" | DEVSIM과 같은 라이선스라 가져온 코드와 섞기 쉽다 |
-| 문서 언어 | 한국어(식별자·기술 용어는 원문) | 사용자가 정함 |
+| 문서 언어 | 한국어(식별자·기술 용어는 원문). README·사용자 가이드·오픈소스 프로젝트 파일은 영어 기본에 한국어판 | 사용자가 정함 |
 | 1D 참조 솔버 | 기존 프로토타입 없이 새로 작성한다. box 방법 + Scharfetter–Gummel + 완전 결합 Newton, 물리식과 상수는 DEVSIM `simple_physics`와 같게 | 같은 식을 독립 구현해야 교차 확인이 된다 |
 | 판정 기준 | `docs/testing.md`의 정의(S1-1…S6-4)와 멀티셀 `docs/testing-multicell.md`의 정의(SM1-1…SM3-6, SM4-1…SM4-4, SM5-1…SM5-4)를 따른다. 상수·재료값은 DEVSIM `simple_physics` 기본값을 쓴다. 비교·검증용 DEVSIM 실행은 extended(float128) 정밀도로 돌린다 | 완료 기준을 시험으로 재고 비교하는 쪽이 모두 같은 값을 쓰게. double 단자 전류는 역방향에서 1% 넘게 흔들린다 |
 | 검증 카드 | run.json `device.kind`로 묶음을 고른다(diode → S1, mosfet → S3). S3-6은 경고라 종료 코드에 들지 않고, 해석식 전제를 어긴 카드는 해당 없음과 까닭을 적는다. 배치는 S4-1…S4-3(같은 소자 계열 전제), 단채널 자식의 S3-5는 해당 없음(S4-3이 판정), 폭 비교 배치는 S5-1…S5-4(S5-4는 진단), 나노 배치(`nano:`)는 S6-1…S6-4(S6-4는 진단), 갇힌 전하 배치(`trap:`)는 SM1-1·SM1-3(SM1-1d는 진단), 간섭 배치(`interference:`)는 SM2-1a…SM2-3(SM2-3은 하한), 읽기 대조 배치(`read_check:`)는 SM3-1a·SM3-1b, 패턴 배치(`pattern:`)는 SM3-2(하한). 원통 실행은 SM1-2를 S3 뒤에 붙이고 S3 해석식 카드는 P7 위반으로 해당 없음이다 | 전제 밖 소자에 해석식 판정을 내리지 않는다 |

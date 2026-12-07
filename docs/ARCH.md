@@ -2,7 +2,7 @@
 
 코드·데이터·흐름의 지금 구조. 길을 찾는 데 필요한 것만 적고, 조율 값(수치·상한)과 지난 경위는 적지 않는다.
 
-6단계까지 구현되어 있다: 1D·2D·3D 구조 검사, DEVSIM 1D 실행과 2D 내장 메셔 실행, Gmsh 메쉬(2D 단면, 3D Kuhn 사면체) 실행과 3D 실행의 MKL CBWR, 1D 참조 솔버, 공통 결과 형식(2D 메쉬·extract.json 포함), 파라미터 추출, 장채널 Pao–Sah 계산, 검증 카드 S1-1…S1-8·S3-1…S3-7, report.html(다이오드·MOSFET), L 스윕 배치 실행(프로세스 풀)과 배치 카드 S4-1…S4-3·배치 리포트, 모델 카탈로그(DEVSIM 물리 8개, 확장 모델 다섯)와 조립 API, 켬·끔 비교 배치(S4-4·S4-5), 3D = 2D × 폭 비교 배치(S5-1…S5-4), 3D 상자 모드 GAA 나노시트·FinFET과 나노 배치(S6-1…S6-4), 멀티셀 M1(원통 좌표 2D, Si3N4·절연체 고정 전하, 실행 카드 SM1-2, 갇힌 전하 배치와 배치 카드 SM1-1·SM1-3)과 M2(접합형 NAND 스트링 생성기, 스트링 기하와 통과 WL 계단 재시작 B′, 간섭 배치와 배치 카드 SM2-1a…SM2-3)과 M3(셀 읽기 목표 풀이, 셀 패턴 배치와 V_th 분포·마진, 배치 카드 SM3-1a·SM3-1b·SM3-2)과 M3 뒤 진단(셀 읽기 V_read 전류 `read.at`, 패턴 분포)과 M4(도구 호출 `opentcad.tools`의 `evaluate_interference`·`evaluate_pattern`·`describe`, `sim tool`, 입력 캐시, 스크립트 에이전트 `examples/agent/`).
+6단계까지 구현되어 있다: 1D·2D·3D 구조 검사, DEVSIM 1D 실행과 2D 내장 메셔 실행, Gmsh 메쉬(2D 단면, 3D Kuhn 사면체) 실행과 3D 실행의 MKL CBWR, 1D 참조 솔버, 공통 결과 형식(2D 메쉬·extract.json 포함), 파라미터 추출, 장채널 Pao–Sah 계산, 검증 카드 S1-1…S1-8·S3-1…S3-7, report.html(다이오드·MOSFET), L 스윕 배치 실행(프로세스 풀)과 배치 카드 S4-1…S4-3·배치 리포트, 모델 카탈로그(DEVSIM 물리 8개, 확장 모델 다섯)와 조립 API, 켬·끔 비교 배치(S4-4·S4-5), 3D = 2D × 폭 비교 배치(S5-1…S5-4), 3D 상자 모드 GAA 나노시트·FinFET과 나노 배치(S6-1…S6-4), 멀티셀 M1(원통 좌표 2D, Si3N4·절연체 고정 전하, 실행 카드 SM1-2, 갇힌 전하 배치와 배치 카드 SM1-1·SM1-3)과 M2(접합형 NAND 스트링 생성기, 스트링 기하와 통과 WL 계단 재시작 B′, 간섭 배치와 배치 카드 SM2-1a…SM2-3)과 M3(셀 읽기 목표 풀이, 셀 패턴 배치와 V_th 분포·마진, 배치 카드 SM3-1a·SM3-1b·SM3-2)과 M3 뒤 진단(셀 읽기 V_read 전류 `read.at`, 패턴 분포)과 M4(도구 호출 `opentcad.tools`의 `evaluate_interference`·`evaluate_pattern`·`describe`, `sim tool`, 입력 캐시, 스크립트 에이전트 `examples/agent/`)과 M5(국소 FN 터널링·준정적 Heun 전하 적분, 동작 시퀀스 `sequence`, 카드 SM5-1…SM5-3).
 
 ## 흐름
 
@@ -53,6 +53,8 @@ run이 results writer로 점마다 저장하고, verify·report는 results reade
 | `.omo/omo.jsonc` | OMO 워커의 프로젝트 설정: 모델 배정(Claude 지휘·구현, GPT-6.2 검토)과 동시 실행 수 |
 | `docs/research/omo-workflow.md` | OMO 워커 운용: 역할, 모델 배정, 계획→실행 흐름, 주의 |
 | `NOTICE` | DEVSIM·devsim_density_gradient·devsim_3dmos 출처 표기 |
+| `README.md`·`README.ko.md`·`docs/guide/` | 사용자 입구(영어 기본, 한국어판): 설치, 빠른 시작, 구조 파일, 결과·카드 읽기, 따라 하기. 그림은 `docs/images/` |
+| `CONTRIBUTING.md`·`CODE_OF_CONDUCT.md`·`SECURITY.md`·`CHANGELOG.md`·`CITATION.cff`·`.github/` | 오픈소스 프로젝트 파일: 기여 안내, 행동 강령, 보안 신고(GitHub 비공개 신고), 변경 기록, 인용 정보, 이슈·PR 템플릿, CI(ubuntu·windows 기본 묶음) |
 
 ## 확장 모델
 
