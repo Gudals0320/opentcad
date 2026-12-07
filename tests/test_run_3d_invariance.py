@@ -105,7 +105,7 @@ def test_3d_result_bytes_equal_across_threads(runs):
     _assert_bytes_equal(runs)
 
 
-@pytest.mark.skipif((os.cpu_count() or 1) < 4, reason="논리 코어가 4개보다 적으면 DEVSIM·MKL이 스레드 수를 코어 수로 줄인다")
+@pytest.mark.skipif((os.cpu_count() or 1) < 8, reason="물리 코어(SMT면 논리의 절반)가 4개보다 적으면 DEVSIM·MKL이 스레드 수를 줄인다(GitHub 러너 4논리·2물리)")
 def test_3d_run_json_parallel_threads_and_cbwr(runs):
     _assert_run_json_parallel(runs)
 
